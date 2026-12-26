@@ -1,0 +1,7 @@
+# The in-game name of the companion. Microsoft accounts use the actual profile name.
+bot-name: MinePartner
+# Optional additional check. Enter the hyphenated UUID reported by this server.
+bot-uuid: ''
+# Enable only after players agree to forward chat visible to the companion.
+# /mpwhisper and /mpchat send only the invoking player's own explicit message.
+forward-visible-chat: false

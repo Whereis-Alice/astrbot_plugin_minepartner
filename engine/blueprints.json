@@ -1,0 +1,197 @@
+{
+  "cabin": {
+    "palette": {
+      "A": "oak_log",
+      "B": "oak_planks",
+      "C": "glass",
+      "D": "cobblestone"
+    },
+    "layers": [
+      [
+        "AB.BA",
+        "B...B",
+        "B...B",
+        "B...B",
+        "ABBBA"
+      ],
+      [
+        "AB.BA",
+        "B...B",
+        "C...C",
+        "B...B",
+        "ABCBA"
+      ],
+      [
+        "ABBBA",
+        "B...B",
+        "B...B",
+        "B...B",
+        "ABBBA"
+      ],
+      [
+        "DDDDD",
+        "DDDDD",
+        "DDDDD",
+        "DDDDD",
+        "DDDDD"
+      ]
+    ]
+  },
+  "pavilion": {
+    "palette": {
+      "A": "oak_log",
+      "B": "oak_planks"
+    },
+    "layers": [
+      [
+        "A...A",
+        "B...B",
+        "B...B",
+        "B...B",
+        "A...A"
+      ],
+      [
+        "A...A",
+        "B...B",
+        ".....",
+        "B...B",
+        "A...A"
+      ],
+      [
+        "A...A",
+        ".....",
+        ".....",
+        ".....",
+        "A...A"
+      ],
+      [
+        "BBBBB",
+        "BBBBB",
+        "BBBBB",
+        "BBBBB",
+        "BBBBB"
+      ]
+    ]
+  },
+  "bridge": {
+    "palette": {
+      "A": "oak_planks",
+      "B": "oak_fence"
+    },
+    "layers": [
+      [
+        "AAA",
+        "AAA",
+        "AAA",
+        "AAA",
+        "AAA",
+        "AAA",
+        "AAA",
+        "AAA"
+      ],
+      [
+        "B.B",
+        "B.B",
+        "B.B",
+        "B.B",
+        "B.B",
+        "B.B",
+        "B.B",
+        "B.B"
+      ]
+    ]
+  },
+  "wall": {
+    "palette": {
+      "A": "cobblestone"
+    },
+    "layers": [
+      [
+        "AAAAAAAAA"
+      ],
+      [
+        "AAAAAAAAA"
+      ],
+      [
+        "A.A.A.A.A"
+      ]
+    ]
+  },
+  "tower": {
+    "palette": {
+      "A": "stone_bricks",
+      "B": "cobblestone"
+    },
+    "layers": [
+      [
+        "AA.AA",
+        "A...A",
+        "AB..A",
+        "ABBBA",
+        "AAAAA"
+      ],
+      [
+        "AA.AA",
+        "A...A",
+        "A...A",
+        "ABBBA",
+        "AAAAA"
+      ],
+      [
+        "AAAAA",
+        "A...A",
+        "A...A",
+        "A.BBA",
+        "AAAAA"
+      ],
+      [
+        "AA.AA",
+        "A...A",
+        ".....",
+        "A..BA",
+        "AA.AA"
+      ],
+      [
+        "BBBBB",
+        "B...B",
+        "B...B",
+        "B...B",
+        "BBBBB"
+      ],
+      [
+        "BB.BB",
+        "B...B",
+        "B...B",
+        ".....",
+        "B.B.B"
+      ]
+    ]
+  },
+  "camp": {
+    "palette": {
+      "A": "oak_planks",
+      "B": "cobblestone",
+      "C": "oak_log"
+    },
+    "layers": [
+      [
+        "C...C",
+        ".....",
+        "B...B",
+        "BBBBB"
+      ],
+      [
+        "C...C",
+        ".....",
+        ".....",
+        "C...C"
+      ],
+      [
+        "AAAAA",
+        "AAAAA",
+        "AAAAA",
+        "AAAAA"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,1 @@
+# Python dependencies are provided by AstrBot. Node dependencies live in engine/package-lock.json.

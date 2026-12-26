@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "minepartner_bridge",
+  "version": "1.0.0",
+  "name": "MinePartner Bridge",
+  "description": "Explicit player messages for the MinePartner companion on a dedicated Fabric server.",
+  "authors": [
+    "Whereis-Alice"
+  ],
+  "license": "AGPL-3.0-or-later",
+  "environment": "server",
+  "entrypoints": {
+    "server": [
+      "org.minepartner.fabric.MinePartnerFabric"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.18.6",
+    "minecraft": "1.21.1",
+    "java": ">=21",
+    "fabric-command-api-v2": "*",
+    "fabric-networking-api-v1": "*"
+  }
+}

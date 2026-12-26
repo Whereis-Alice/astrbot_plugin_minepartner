@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>方块旅伴 · MinePartner</title>
+  <link rel="stylesheet" href="./style.css"><script defer src="./app.js"></script>
+</head>
+<body>
+<header><div class="bar">
+  <div class="brand"><img src="./icon.png" width="38" height="38" alt=""><div>方块旅伴<small>MINEPARTNER</small></div></div>
+  <nav aria-label="管理区">
+    <button data-page="home" aria-current="page"><i data-icon="compass"></i>营地</button>
+    <button data-page="server"><i data-icon="server"></i>服务器</button>
+    <button data-page="chat"><i data-icon="chat"></i>会话<span id="pendingCount" hidden></span></button>
+    <button data-page="brain"><i data-icon="spark"></i>人设与模型</button>
+    <button data-page="build"><i data-icon="box"></i>蓝图</button>
+    <button data-page="rules"><i data-icon="shield"></i>行动设置</button>
+  </nav>
+  <button id="panic" class="stop" disabled title="停止所有行动和自动反应"><i data-icon="square"></i>急停</button>
+</div></header>
+<main>
+  <div id="waiting" class="card">正在读取 AstrBot 的插件配置…</div>
+  <div id="error" class="alert" role="alert" hidden></div>
+  <div id="login" class="alert" hidden>请在微软设备登录页 <strong>microsoft.com/link</strong> 输入本次授权码 <code></code>。仅在自己刚发起登录时操作。</div>
+  <section id="home" hidden>
+    <div class="hero">
+      <div class="kicker"><span id="connection">游戏离线</span><span id="edition">JAVA EDITION</span></div>
+      <h1 id="hello">旅伴在营地待命</h1><p id="reason"></p>
+      <div class="row"><button id="connect" class="primary"><i data-icon="play"></i><span>加入游戏</span></button><button class="glass" data-nav="server">连接设置<i data-icon="arrow"></i></button></div>
+    </div>
+    <div id="setup" class="alert" hidden></div>
+    <div class="split">
+      <div class="stack">
+        <article class="card"><div class="heading"><h2><i data-icon="heart"></i>旅伴状态</h2><small id="place"></small></div>
+          <div id="stats"></div><div id="task"></div>
+          <div class="row actions" id="quick"></div>
+          <form id="action" class="row"><input id="actionLine" maxlength="180" autocomplete="off" placeholder="输入本地动作，如 follow Alex 或 go 12 64 8" aria-label="本地动作"><button class="solid" type="submit">执行</button></form>
+        </article>
+        <article class="card"><div class="heading"><h2><i data-icon="bag"></i>随身背包</h2><small id="hand"></small></div><div id="inventory" class="chips"></div></article>
+        <article class="card"><div class="heading"><h2><i data-icon="chat"></i>会话联动</h2><button class="link" data-nav="chat">管理会话 <i data-icon="arrow"></i></button></div><div id="relay"></div></article>
+      </div>
+      <div class="stack">
+        <article class="card"><div class="heading"><h2><i data-icon="spark"></i>模型用量</h2><button class="link" data-nav="brain">配置 <i data-icon="arrow"></i></button></div><div id="usage"></div></article>
+        <article class="card grow"><div class="heading"><h2><i data-icon="clock"></i>旅途记录</h2><small>最近 50 条</small></div><ol id="events"></ol></article>
+      </div>
+    </div>
+  </section>
+  <section id="server" hidden>
+    <h1>服务器</h1><p>可加入自己搭建或获准使用的 Java 服务器。一次连接一个世界，切换后会话、角色和地标独立保存。</p>
+    <div class="split settings">
+      <article class="card"><h2><i data-icon="server"></i>连接与账号</h2><form id="serverForm" class="fields"></form></article>
+      <aside class="stack"><article class="card"><h2><i data-icon="pin"></i>常用服务器</h2><div id="profiles"></div><form class="row" id="bookmark"><input id="profile" maxlength="20" placeholder="如 家里的生存服" aria-label="收藏名" required><button>收藏当前</button></form></article>
+        <article class="card"><h2><i data-icon="box"></i>引擎环境</h2><div id="runtime"></div></article>
+        <article class="card"><h2><i data-icon="compass"></i>如何选择</h2><p><b>公网服</b>　选本地引擎。域名和端口单独填写，正版服请选择微软登录。</p><p><b>电脑或内网服</b>　选内网连接器，在电脑上运行配套程序，面板和连接器需填写相同目标。跨网络使用 WSS 或 SSH 隧道。</p><p><b>插件服与 Mod 服</b>　支持允许原版客户端进入的服务端。聊天被插件改写时可使用配套服务端桥。</p></article>
+      </aside>
+    </div>
+  </section>
+  <section id="chat" hidden>
+    <h1>会话与角色</h1><p>同一世界仅允许一个公开群同时启用。QQ 私聊只与绑定玩家的游戏私信互通。</p>
+    <article class="card"><h2><i data-icon="chat"></i>连接 QQ 与游戏</h2>
+      <div class="steps"><div><b>01　申请接入</b><p>在目标群或私聊发送 <code>/mp apply</code>，然后在这里审批。</p></div><div><b>02　验证身份</b><p>双方在线后发送 <code>/mp bind 游戏名</code>，用游戏私信中的验证码在原会话确认。</p></div><div><b>03　一起出发</b><p>发送 <code>/mp 跟着我</code>，或在游戏里叫旅伴的名字。用 <code>#mc 你好</code> 转发消息。</p></div></div>
+    </article>
+    <div id="requests"></div><div id="rooms" class="stack"></div>
+  </section>
+  <section id="brain" hidden>
+    <h1>人设与模型</h1><p>选择 AstrBot 中已启用的聊天供应商。留空时使用当前会话的人设和模型。</p>
+    <div class="split settings"><article class="card"><h2><i data-icon="spark"></i>模型分工与预算</h2><form id="brainForm" class="fields"></form></article>
+      <aside class="stack"><article class="card"><h2>本次运行</h2><div id="modelUsage"></div></article><article class="card"><h2>怎样节省 Token</h2><p>跟随、护卫、吃饭和避险都在游戏引擎里执行。常用短句和内置蓝图直接走本地动作。</p><p>角色对话可用轻量模型，建造和纠错可选更强的模型。绑定后发 <code>/mp 台词 开启</code>，一次生成六句人设台词，跟随和遇险时本地使用。发送 <code>/mp 台词 关闭</code> 即可清除。</p><p>预算统计只覆盖插件直接调用。AstrBot 自身的普通聊天和原生工具调用由宿主管理。</p></article></aside></div>
+  </section>
+  <section id="build" hidden><h1>建筑蓝图</h1><p>坐标为图纸西北角的底层起点。生存模式先检查材料，遇到障碍会停下，保留已有方块。</p>
+    <div class="split settings"><article class="card"><div class="row actions" id="templates"></div><div class="stage"><canvas id="preview" width="760" height="500" aria-label="建筑等距预览"></canvas></div><div class="row between"><span id="size"></span><button id="rotateView"><i data-icon="rotate"></i>旋转视角</button></div><div class="slice"><label for="layers" id="sliceTitle">显示全部楼层</label><input type="range" id="layers" min="1" max="4" value="4" step="1" aria-labelledby="sliceTitle"></div></article>
+    <aside class="stack"><article class="card"><h2 id="templateName"></h2><div id="cost"></div><button id="prepare" type="button" disabled>用背包材料备料</button><form id="construct"><label>起点坐标 · X Y Z<input id="origin" placeholder="留空使用旅伴南侧 3 格" autocomplete="off"></label><button class="solid" id="startBuild">检查工地</button></form><button id="resumeBuild" type="button" hidden>继续施工</button></article>
+    <article class="card"><h2>定制建筑</h2><p>在已授权会话发送 <code>/mp design 建一个有窗户的木屋</code>。模型可设计 12 × 12 × 6 以内的分层图纸。</p><p>会话发起的施工中断后，由原发起人发送 <code>/mp resume</code>。从面板开工的项目可在这里原地续建。</p></article></aside></div>
+  </section>
+  <section id="rules" hidden><h1>行动设置</h1><p>这些限制由插件与游戏引擎共同检查。更改引擎选项前请先离开游戏。</p>
+    <div class="split settings"><article class="card"><h2><i data-icon="shield"></i>本地反应与权限</h2><form id="rulesForm" class="fields"></form></article>
+    <aside class="stack"><article class="card"><h2>遇到危险时</h2><p>急停会清空队列并暂停跟随与自动反应，新行动可恢复。需要留在原地并继续防御时用 <code>/mp stay</code>。</p><p>护卫只攻击敌怪。走散时会原地等待 90 秒，不会自动传送。</p></article><article class="card"><h2>管理员指令</h2><p>默认关闭。只开放你明确授权的指令类型，游戏账号仍需对应的服务器权限。不会向模型提供控制台或执行任意代码的能力。</p></article></aside></div>
+  </section>
+  <footer><span>方块旅伴　·　源码 <code>/mp source</code></span><span id="fresh"></span></footer>
+</main>
+<div id="toast" role="status" hidden></div>
+<dialog id="dialog"><h2 id="dialogTitle"></h2><p id="dialogText"></p><textarea aria-label="连接器密钥" id="secret" readonly hidden></textarea><div class="row"><button id="cancel">取消</button><button id="confirm" class="solid">确认</button></div></dialog>
+</body></html>

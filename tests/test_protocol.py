@@ -1,0 +1,445 @@
+"""Real Mineflayer and simulator, with no actual Minecraft server, QQ or provider."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shutil
+import socket
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from minepartner.engine import ROOT, Engine
+from minepartner.rooms import Peer
+from minepartner.service import Service
+from minepartner.settings import Refused, Settings
+
+
+async def wait_for(fn, seconds=12):
+    async with asyncio.timeout(seconds):
+        while not fn():
+            await asyncio.sleep(0.05)
+        return fn()
+
+
+@unittest.skipUnless(shutil.which("node") and (ROOT / "node_modules").is_dir(), "install engine first")
+class WireTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+        self.events = []
+        self.packets = []
+
+    async def _reader(self, server):
+        while line := await server.stdout.readline():
+            self.packets.append(json.loads(line))
+
+    async def _finish(self, proc):
+        if proc.returncode is None:
+            proc.stdin.close()
+            try:
+                await asyncio.wait_for(proc.wait(), 2)
+            except TimeoutError:
+                proc.kill()
+                await proc.wait()
+
+    async def _inject(self, op, text):
+        self.server.stdin.write((json.dumps({"op": op, "text": text}) + "\n").encode())
+        await self.server.stdin.drain()
+
+    async def _exercise(self, version, connector=False, autodetect=False):
+        async def receive(kind, data):
+            self.events.append((kind, data))
+
+        self.server = server = await asyncio.create_subprocess_exec(
+            "node", "test/fixture.js", version, cwd=ROOT, stdin=-1, stdout=-1
+        )
+        self.addAsyncCleanup(self._finish, server)
+        reader = asyncio.create_task(self._reader(server))
+        self.addCleanup(reader.cancel)
+        await wait_for(lambda: self.packets)
+        port = self.packets[0]["port"]
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            relay = sock.getsockname()[1]
+        cfg = Settings(
+            host="127.0.0.1",
+            port=port,
+            version="" if autodetect else version,
+            reconnect=False,
+            paper_channel=True,
+            transport="connector" if connector else "local",
+            relay_port=relay,
+        )
+        e = Engine(cfg, self.home, receive)
+        self.addAsyncCleanup(e.shutdown)
+        await e.initialize()
+        self.assertFalse(e.desired)
+        if connector:
+            secret = await e.rotate()
+            path = self.home / "connector.json"
+            path.write_text(
+                json.dumps({**cfg.engine(), "token": secret, "url": f"ws://127.0.0.1:{relay}/minepartner"}),
+                "utf-8",
+            )
+            child = await asyncio.create_subprocess_exec(
+                "node", "connector.js", str(path), cwd=ROOT, stdin=-1, stdout=-1
+            )
+            self.addAsyncCleanup(self._finish, child)
+            await wait_for(lambda: e.socket)
+        try:
+            await e.start()
+            await wait_for(lambda: e.online or not e.active)
+            self.assertTrue(e.online, e.reason)
+            self.assertEqual(e.state["version"], version)
+            self.assertEqual((await e.rpc("query", op="locatePlayer", player="Alex"))["name"], "Alex")
+            self.assertEqual((await e.rpc("query", op="preview", item="cabin"))["size"], [5, 4, 5])
+            site = await e.rpc("query", op="site", name="cabin", pos=[6, 64, 8])
+            self.assertEqual(site["remaining"], 71)
+            self.assertEqual(site["grounded"], 15)
+            self.assertEqual(site["missing"]["glass"], 3)
+            self.assertFalse(any("put" in p for p in self.packets))
+            await wait_for(lambda: any("registration" in p for p in self.packets))
+            sample = await e.rpc("query", op="observe")
+            self.assertIn("Alex", [e[0] for e in sample["entities"]])
+            stock = await e.rpc("query", op="supplies", item="cabin")
+            self.assertEqual(stock["missing"]["oak_log"], 12)
+            await self._inject("player", "你好！")
+            await self._inject("dm", "私信测试")
+            await self._inject("paper", "适配通道")
+            await wait_for(lambda: len([x for x in self.events if x[0] == "chat"]) == 3, 3)
+            received = [(v["text"], v["private"]) for k, v in self.events if k == "chat"]
+            self.assertEqual(received, [("你好！", False), ("私信测试", True), ("适配通道", True)])
+            await e.rpc("say", text="来自 QQ 的消息")
+            await e.rpc(
+                "say", text="丢弃排队私信", scope="gone", to="Alex", uuid="00000001222233334444555555555555"
+            )
+            await e.rpc("discard", scope="gone")
+            with self.assertRaises(Refused):
+                await e.rpc("say", text="不会发送", to="Alex", uuid="9" * 32)
+            await e.rpc("say", text="私信回复", to="Alex", uuid="00000001222233334444555555555555")
+            await wait_for(lambda: any("私信回复" in p.get("command", "") for p in self.packets), 4)
+            self.assertIn({"public": "来自 QQ 的消息"}, self.packets)
+            self.assertNotIn("丢弃排队私信", str(self.packets))
+            await e.rpc("action", id="escort", actions=[{"op": "follow", "player": "Alex"}])
+            await wait_for(lambda: any(k == "result" and d["id"] == "escort" for k, d in self.events), 2)
+            self.assertTrue(next(d["ok"] for k, d in self.events if k == "result" and d["id"] == "escort"))
+            await wait_for(lambda: any("moved" in p for p in self.packets), 6)
+            await e.rpc("stop", hard=True)
+            self.assertTrue((await e.rpc("state"))["suspended"])
+            await e.rpc("action", id="build", actions=[{"op": "build", "name": "cabin"}])
+            await wait_for(lambda: any(k == "result" and d["id"] == "build" for k, d in self.events), 3)
+            self.assertIn(
+                "缺少材料", next(d["detail"] for k, d in self.events if k == "result" and d["id"] == "build")
+            )
+            if not connector:
+                await self._inject("raw", "")
+                for _ in range(25):
+                    if (await e.rpc("query", op="inventory")).get("oak_log"):
+                        break
+                    await asyncio.sleep(0.05)
+                stock = await e.rpc("query", op="supplies", item="cabin")
+                self.assertEqual(stock["summary"], [["oak_planks", 32]])
+                self.assertFalse(stock["missing"])
+                await e.rpc("action", id="prepare", actions=[{"op": "prepare", "name": "cabin"}])
+                await wait_for(
+                    lambda: any(k == "result" and d["id"] == "prepare" for k, d in self.events), 25
+                )
+                prepared = next(d for k, d in self.events if k == "result" and d["id"] == "prepare")
+                self.assertTrue(prepared["ok"], prepared["detail"])
+                self.assertEqual(
+                    sum(p.get("count", 0) for p in self.packets if p.get("produced") == "oak_planks"), 32
+                )
+                self.assertEqual((await e.rpc("query", op="inventory")).get("oak_planks"), 32)
+                await self._inject("supply", "")
+                for _ in range(25):
+                    if (await e.rpc("query", op="inventory")).get("oak_log"):
+                        break
+                    await asyncio.sleep(0.05)
+                instruction = {"op": "build", "name": "cabin", "pos": [6, 64, 8]}
+                await e.rpc("action", id="first", actions=[instruction])
+                await wait_for(lambda: len([p for p in self.packets if "put" in p]) >= 12, 50)
+                await e.rpc("stop", hard=True)
+                await wait_for(lambda: any(k == "result" and d["id"] == "first" for k, d in self.events), 4)
+                checkpoint = next(d for k, d in self.events if k == "result" and d["id"] == "first")
+                self.assertEqual(checkpoint["origin"], instruction["pos"])
+                self.assertTrue(checkpoint["cancelled"])
+                await asyncio.sleep(0.3)
+                count = sum("put" in p for p in self.packets)
+                await asyncio.sleep(0.65)
+                self.assertEqual(sum("put" in p for p in self.packets), count)
+                self.assertTrue((await e.rpc("state"))["suspended"])
+                await e.rpc("action", id="cabin", actions=[instruction])
+                await wait_for(lambda: any(k == "result" and d["id"] == "cabin" for k, d in self.events), 210)
+                finish = next(d for k, d in self.events if k == "result" and d["id"] == "cabin")
+                self.assertTrue(finish["ok"], finish["detail"])
+                blocks = {p["pos"]: p["put"] for p in self.packets if "put" in p}
+                for p in self.packets:
+                    if "dug" in p:
+                        blocks.pop(p["dug"], None)
+                expected = {}
+                drawing = json.loads((ROOT / "blueprints.json").read_text("utf8"))["cabin"]
+                for y, layer in enumerate(drawing["layers"]):
+                    for z, row in enumerate(layer):
+                        for x, letter in enumerate(row):
+                            if letter != ".":
+                                expected[str((6 + x, 64 + y, 8 + z))] = drawing["palette"][letter]
+                self.assertEqual(len(blocks), 71)
+                self.assertEqual(blocks, expected)
+            await self._inject("kick", "")
+            await wait_for(lambda: not e.online)
+            self.assertFalse(e.desired)
+        except Exception:
+            print([p["pos"] for p in self.packets if "put" in p])
+            print("fixture", version, self.packets[:10] + self.packets[-6:], self.events[:12], e.status())
+            raise
+        finally:
+            await e.disconnect()
+
+    async def structure(self, name):
+        async def receive(kind, data):
+            self.events.append((kind, data))
+
+        server = self.server = await asyncio.create_subprocess_exec(
+            "node", "test/fixture.js", "1.20.4", cwd=ROOT, stdin=-1, stdout=-1
+        )
+        self.addAsyncCleanup(self._finish, server)
+        reader = asyncio.create_task(self._reader(server))
+        self.addCleanup(reader.cancel)
+        await wait_for(lambda: self.packets, 18)
+        cfg = Settings(host="127.0.0.1", port=self.packets[0]["port"], version="1.20.4", reconnect=False)
+        e = Engine(cfg, self.home, receive)
+        self.addAsyncCleanup(e.shutdown)
+        await e.initialize()
+        await e.start()
+        await wait_for(lambda: e.online, 18)
+        await self._inject("supply", "")
+        for _ in range(25):
+            if (await e.rpc("query", op="inventory")).get("oak_log"):
+                break
+            await asyncio.sleep(0.05)
+        design = json.loads((ROOT / "blueprints.json").read_text("utf8"))[name]
+        x0, z0 = 8 - len(design["layers"][0][0]) // 2, 7 if name != "bridge" else 5
+        expected = {}
+        for y, layer in enumerate(design["layers"]):
+            for z, row in enumerate(layer):
+                for x, c in enumerate(row):
+                    if c != ".":
+                        expected[str((x + x0, 64 + y, z + z0))] = design["palette"][c]
+        await e.rpc("action", id=name, actions=[{"op": "build", "name": name, "pos": [x0, 64, z0]}])
+        try:
+            await wait_for(lambda: any(k == "result" or k == "end" for k, d in self.events), 195)
+        finally:
+            final_state = e.state.copy()
+            await e.shutdown()
+            actual = {p["pos"]: p["put"] for p in self.packets if "put" in p}
+            if actual != expected:
+                print(
+                    name,
+                    len(actual),
+                    "missing",
+                    [key for key in expected if key not in actual][:14],
+                    self.events[-2:],
+                    final_state.get("pos"),
+                    flush=True,
+                )
+        self.assertEqual(actual, expected)
+        self.assertFalse(any("dug" in p for p in self.packets))
+        self.assertTrue(next(d["ok"] for k, d in self.events if k == "result"))
+
+    @unittest.skipUnless(os.environ.get("MINEPARTNER_STRUCTURES"), "optional full construction matrix")
+    async def test_structures(self):
+        names = os.environ["MINEPARTNER_STRUCTURES"]
+        for name in (
+            ["wall", "camp", "pavilion", "bridge", "tower", "cabin"] if names == "all" else names.split(",")
+        ):
+            with self.subTest(name=name):
+                self.events.clear()
+                self.packets.clear()
+                try:
+                    await self.structure(name)
+                finally:
+                    await self._finish(self.server)
+
+    async def test_qq_identity_guard_mining_reconnect(self):
+        """Exercise the actual router, engine RPC, Java packets and reconnect loop together."""
+        self.server = await asyncio.create_subprocess_exec(
+            "node", "test/fixture.js", "1.20.4", cwd=ROOT, stdin=-1, stdout=-1
+        )
+        self.addAsyncCleanup(self._finish, self.server)
+        reader = asyncio.create_task(self._reader(self.server))
+        self.addCleanup(reader.cancel)
+        await wait_for(lambda: self.packets, 20)
+        cfg = Settings(host="127.0.0.1", port=self.packets[0]["port"], version="1.20.4", max_calls_hour=0)
+        send = AsyncMock(return_value=True)
+        ctx = SimpleNamespace(llm_generate=AsyncMock())
+        service = Service(ctx, cfg, self.home, send)
+        self.addAsyncCleanup(service.shutdown)
+        await service.initialize()
+        engine = service.engine
+        await engine.start()
+        await wait_for(lambda: engine.online)
+        group = Peer('["test","group","party"]', "test:GroupMessage:party", "aiocqhttp", "one", "橡果", False)
+        dm = Peer('["test","dm","one"]', "test:FriendMessage:one", "aiocqhttp", "one", "橡果", True)
+        for i, peer in enumerate([group, dm]):
+            await service.qq(peer, "/mp apply", "apply")
+            service.rooms.approve(peer.room)
+            await service.qq(peer, "/mp bind Alex", "bind")
+
+            def codes():
+                return [p["command"] for p in self.packets if "/mp confirm " in p.get("command", "")]
+
+            await wait_for(lambda index=i: len(codes()) > index)
+            self.assertTrue(codes()[-1].startswith(("tell Alex ", "msg Alex ", "w Alex ")))
+            code = re.search(r"/mp confirm (\d{6})", codes()[-1])[1]
+            await service.qq(peer, "/mp confirm " + code, "confirm")
+            self.assertEqual(service.rooms.link(peer).player, "Alex")
+            self.assertNotIn(code, str(service.journal.lines))
+        await self._inject("player", "大家好")
+        await self._inject("dm", "状态")
+        await wait_for(lambda: send.await_count >= 3)
+        self.assertEqual(
+            [c.args[1] for c in send.await_args_list if c.args[0] == group.umo], ["[MC] 橡果（Alex）：大家好"]
+        )
+        self.assertNotIn("大家好", str(service.journal.lines[dm.room]))
+        await service.qq(dm, "#mc 只给你", "private")
+        await service.qq(group, "#mc 大家一起", "public")
+        await wait_for(lambda: any("大家一起" in p.get("public", "") for p in self.packets))
+        self.assertFalse(any("只给你" in p.get("public", "") for p in self.packets))
+        self.assertTrue(any("只给你" in p.get("command", "") for p in self.packets))
+        await self._inject("resource", "oak_log 8 64 7")
+        await self._inject("supply", "")
+        await wait_for(lambda: engine.state.get("inventory", {}).get("iron_axe"))
+        await service.qq(group, "/mp 砍1根原木", "mine")
+        await wait_for(lambda: service.job is None, 20)
+        self.assertIn({"dug": "(8, 64, 7)"}, self.packets, str(service.notes))
+        await self._inject("player", "小方，保护我")
+        await wait_for(lambda: (engine.state.get("escort") or {}).get("mode") == "guard")
+        await wait_for(lambda: any("moved" in p for p in self.packets))
+        await self._inject("mob", "zombie 13.5 7.5")
+        await wait_for(lambda: any("attack" in p for p in self.packets), 10)
+        self.assertEqual({p["attack"] for p in self.packets if "attack" in p}, {13})
+        await self._inject("player", "小方，急停")
+        await wait_for(lambda: engine.state.get("suspended"))
+        attacked = sum("attack" in p for p in self.packets)
+        await asyncio.sleep(0.85)
+        self.assertEqual(sum("attack" in p for p in self.packets), attacked)
+        await self._inject("clearMob", "")
+        await service.qq(group, "/mp follow", "restart")
+        await wait_for(lambda: engine.state.get("escort"))
+        session = engine.session
+        await self._inject("kick", "")
+        await wait_for(lambda: not engine.online)
+        self.assertIsNone(service.owner)
+        self.assertTrue(engine.desired)
+        await wait_for(lambda: engine.online and engine.session > session, 22)
+        self.assertFalse(engine.state.get("escort"))
+        self.assertFalse(engine.state.get("task"))
+        self.assertTrue(service.rooms.link(group))
+        ctx.llm_generate.assert_not_called()
+        await engine.disconnect()
+        self.assertFalse(engine.desired)
+
+    async def test_persona_to_design_and_confirmed_command(self):
+        """Use a deterministic model with real Java wire packets for the entire action path."""
+        self.server = await asyncio.create_subprocess_exec(
+            "node", "test/fixture.js", "1.21.1", cwd=ROOT, stdin=-1, stdout=-1
+        )
+        self.addAsyncCleanup(self._finish, self.server)
+        reader = asyncio.create_task(self._reader(self.server))
+        self.addCleanup(reader.cancel)
+        await wait_for(lambda: self.packets, 20)
+        cfg = Settings(
+            host="127.0.0.1",
+            port=self.packets[0]["port"],
+            version="1.21.1",
+            build_provider="builder",
+            chat_provider="actor",
+            plan_provider="planner",
+            allow_commands=True,
+            paper_channel=True,
+            max_calls_hour=4,
+        )
+        peer = Peer(
+            '["demo","group","demo"]', "demo:GroupMessage:demo", "aiocqhttp", "someone", "小树", False, True
+        )
+        prompts = []
+
+        async def model(**kwargs):
+            name = kwargs["chat_provider_id"]
+            prompts.append((name, kwargs["system_prompt"], json.loads(kwargs["prompt"])))
+            result = {
+                "builder": {
+                    "say": "我来搭两级台阶",
+                    "actions": [
+                        {
+                            "op": "design",
+                            "pos": [7, 64, 8],
+                            "design": {
+                                "palette": {"A": "oak_planks", "B": "cobblestone"},
+                                "layers": [["AB"], [".B"]],
+                            },
+                        }
+                    ],
+                },
+                "planner": {"actions": [{"op": "command", "text": "weather clear"}]},
+            }
+            reply = "你好呀，小树" if name == "actor" else json.dumps(result[name])
+            return SimpleNamespace(completion_text=reply, usage=SimpleNamespace(total=82))
+
+        personas = SimpleNamespace(
+            resolve_selected_persona=AsyncMock(return_value=("林间", {"prompt": "住在树林里的萤火虫"}, False))
+        )
+        ctx = SimpleNamespace(llm_generate=model, persona_manager=personas)
+        send = AsyncMock(return_value=True)
+        service = Service(ctx, cfg, self.home, send)
+        self.addAsyncCleanup(service.shutdown)
+        await service.initialize()
+        await service.engine.start()
+        await wait_for(lambda: service.engine.online)
+        await service.qq(peer, "/mp apply", "apply")
+        code = service.rooms.issue(peer, "Alex", "00000001222233334444555555555555")
+        await service.qq(peer, "/mp confirm " + code, "confirm")
+        await self._inject("supply", "")
+        await wait_for(lambda: service.engine.state.get("inventory", {}).get("oak_planks"))
+        await self._inject("bridge_group", "小方，你好")
+        await wait_for(lambda: any(p.get("public") == "你好呀，小树" for p in self.packets))
+        self.assertTrue(any("你好呀，小树" in c.args[1] for c in send.await_args_list))
+        _, reply, _ = await service.qq(peer, "/mp design 用圆石和木板搭台阶", "design")
+        self.assertEqual(reply, "我来搭两级台阶")
+        await wait_for(lambda: service.job is None, 24)
+        actual = {p["pos"]: p["put"] for p in self.packets if "put" in p}
+        self.assertEqual(
+            actual, {"(7, 64, 8)": "oak_planks", "(8, 64, 8)": "cobblestone", "(8, 65, 8)": "cobblestone"}
+        )
+        _, note, _ = await service.qq(peer, "/mp suggest 天晴", "proposal")
+        self.assertIn("weather clear", note)
+        self.assertFalse(any(p.get("command") == "weather clear" for p in self.packets))
+        approve = re.search(r"/mp approve [a-f0-9]{6}", note)[0]
+        await service.qq(peer, approve, "approve")
+        await wait_for(lambda: any(p.get("command") == "weather clear" for p in self.packets))
+        with self.assertRaises(Refused):
+            await service.qq(peer, approve, "replay")
+        self.assertEqual([p[0] for p in prompts], ["actor", "builder", "planner"])
+        self.assertIn("近期聊天，仅供参考", prompts[1][2])
+        self.assertIn("你好呀，小树", str(prompts[1][2]["近期聊天，仅供参考"]))
+        for _, system, evidence in prompts:
+            self.assertIn("萤火虫", system)
+            self.assertEqual(evidence["当前发言人"], {"QQ称呼": "小树", "同一人的游戏名": "Alex"})
+        self.assertEqual(service.brain.usage()["tokens"], 246)
+
+    async def test_local_protocol(self):
+        await self._exercise("1.20.4")
+
+    @unittest.skipUnless(os.environ.get("MINEPARTNER_VERSION"), "optional version compatibility")
+    async def test_version(self):
+        await self._exercise(os.environ["MINEPARTNER_VERSION"], connector=True)
+
+    async def test_connector_protocol(self):
+        await self._exercise("1.21.4", connector=True, autodetect=True)

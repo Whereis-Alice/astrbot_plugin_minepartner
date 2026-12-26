@@ -1,0 +1,22 @@
+name: MinePartnerBridge
+main: org.minepartner.bridge.MinePartnerBridge
+version: 1.0.0
+api-version: '1.20'
+author: Whereis-Alice
+description: Optional outgoing chat channel for MinePartner
+commands:
+  mpchat:
+    description: 向旅伴关联的公开群聊递交消息
+    usage: /mpchat <要发往公开群聊的消息>
+    permission: minepartner.chat
+  mpwhisper:
+    description: 向旅伴发送一条私信
+    usage: /mpwhisper <要发给旅伴的消息>
+    permission: minepartner.whisper
+permissions:
+  minepartner.chat:
+    default: true
+    description: 允许玩家主动向旅伴关联的公开群聊发消息
+  minepartner.whisper:
+    default: true
+    description: 允许玩家主动向旅伴发消息

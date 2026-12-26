@@ -1,0 +1,126 @@
+'use strict'
+
+// A protocol-only loopback fixture. No game executable, third-party server or account.
+const mc = require('minecraft-protocol')
+const nbt = require('prismarine-nbt')
+const { Vec3 } = require('vec3')
+const version = process.argv[2] || '1.20.4'
+const data = require('minecraft-data')(version)
+const Chunk = require('prismarine-chunk')(version)
+const chunk = new Chunk()
+for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) chunk.setBlockStateId(new Vec3(x, 63, z), data.blocksByName.stone.defaultState)
+const uuid = '00000001-2222-3333-4444-555555555555'
+const server = mc.createServer({ 'online-mode': false, host: '127.0.0.1', port: 0, version })
+const out = msg => process.stdout.write(JSON.stringify(msg) + '\n')
+let peer
+const items = ['oak_log', 'oak_planks', 'glass', 'cobblestone', 'stone_bricks', 'oak_fence', 'iron_axe', 'iron_pickaxe']
+const Item = require('prismarine-item')(version)
+const stacks = items.map(name => new Item(data.itemsByName[name].id, data.itemsByName[name].stackSize))
+const placed = new Map()
+const directions = [[0,-1,0],[0,1,0],[0,0,-1],[0,0,1],[-1,0,0],[1,0,0]]
+function giveItems (raw = false) {
+  const slots = Array(46).fill(null)
+  stacks.forEach((item,index) => { slots[36+index] = item })
+  if (raw) slots[37] = null
+  peer.write('window_items', { windowId: 0, stateId: 1, items: slots.map(item => Item.toNotch(item)), carriedItem: Item.toNotch(null) })
+  peer.write('held_item_slot', { slot: 0 })
+}
+server.on('listening', () => out({ port: server.socketServer.address().port }))
+server.on('error', e => out({ error: e.message }))
+const newVersion = data.version.version >= 767
+const chatComponent = text => data.version.version >= 765 ? nbt.string(text) : JSON.stringify(text)
+const position = { x: 8.5, y: 64, z: 5.5, yaw: 0, pitch: 0, flags: newVersion ? {} : 0, teleportId: 1, dx: 0, dy: 0, dz: 0 }
+server.on('playerJoin', client => {
+  peer = client
+  const login = { ...data.loginPacket, entityId: 7, gameMode: 0, isHardcore: false, viewDistance: 2 }
+  client.write('login', login)
+  client.write('player_info', { action: { add_player: true, update_listed: true, update_game_mode: true }, data: [
+    { uuid: client.uuid, player: { name: client.username, properties: [] }, listed: 1, gamemode: 0 },
+    { uuid, player: { name: 'Alex', properties: [] }, listed: 1, gamemode: 0 }
+  ] })
+  client.write('map_chunk', { x: 0, z: 0, heightmaps: nbt.comp({}), chunkData: chunk.dump(), blockEntities: [], skyLightMask: [], blockLightMask: [], emptySkyLightMask: [], emptyBlockLightMask: [], skyLight: [], blockLight: [] })
+  client.write('position', position)
+  if (data.version.version < 764) client.write('named_entity_spawn', { entityId: 8, playerUUID: uuid, x: 14.5, y: 64, z: 5.5, yaw: 0, pitch: 0 })
+  else client.write('spawn_entity', { entityId: 8, objectUUID: uuid, type: data.entitiesByName.player.id,
+    x: 14.5, y: 64, z: 5.5, pitch: 0, yaw: 0, headPitch: 0, objectData: 0, velocity: { x: 0, y: 0, z: 0 } })
+  client.write('update_health', { health: 20, food: 19, foodSaturation: 4 })
+  // Model the one-log -> four-plank inventory recipe and its result-slot acknowledgement.
+  let recipeInput = false
+  client.on('window_click', packet => {
+    if (packet.windowId !== 0 || packet.slot < 0 || packet.slot > 4) return
+    if (packet.slot === 0) {
+      if (recipeInput) out({ produced: 'oak_planks', count: 4 })
+      recipeInput = false
+    } else {
+      const input = packet.changedSlots.find(c => c.location === packet.slot)
+      recipeInput = !!input && Item.fromNotch(input.item)?.name === 'oak_log'
+    }
+    const result = recipeInput ? new Item(data.itemsByName.oak_planks.id, 4) : null
+    client.write('set_slot', { windowId: 0, stateId: 3, slot: 0, item: Item.toNotch(result) })
+  })
+  let hotbar = 0
+  client.on('held_item_slot', packet => { hotbar = packet.slotId })
+  client.on('block_place', packet => {
+    const loc = packet.location
+    const [x,y,z] = directions[packet.direction]
+    const position = new Vec3(loc.x + x,loc.y + y,loc.z + z)
+    const material = items[hotbar]
+    if (!material || !data.blocksByName[material] || placed.has(position.toString()) || position.y < 64) return
+    if (loc.y !== 63 && !placed.has(new Vec3(loc.x,loc.y,loc.z).toString())) return
+    placed.set(position.toString(), material)
+    client.write('block_change', { location: position, type: data.blocksByName[material].defaultState })
+    out({ put: material, pos: position.toString() })
+    const it = stacks[hotbar]
+    it.count--
+    client.write('set_slot', { windowId: 0, stateId: 2, slot: 36 + hotbar, item: Item.toNotch(it.count ? it : null) })
+  })
+  client.on('block_dig', packet => {
+    const { x, y, z } = packet.location
+    const key = new Vec3(x,y,z).toString()
+    if (packet.status === 2 && placed.has(key)) {
+      placed.delete(key)
+      client.write('block_change', { location: packet.location, type: 0 })
+      out({ dug: key })
+    }
+  })
+  client.on('use_entity', p => { if (p.mouse === 1) out({ attack: p.target }) })
+  client.on('chat_message', p => out({ public: p.message }))
+  client.on('chat_command', p => out({ command: p.command }))
+  client.on('chat_command_signed', p => out({ command: p.command }))
+  client.on('custom_payload', p => { if (p.channel === 'minecraft:register') out({ registration: p.data.toString() }) })
+  client.on('position', p => { if (p.x > 9.5) out({ moved: p.x }) })
+  client.on('position_look', p => { if (p.x > 9.5) out({ moved: p.x }) })
+  client.on('end', () => { if (peer === client) peer = null; out({ left: true }) })
+  client.on('error', e => out({ error: e.message }))
+  out({ joined: client.username })
+})
+const input = require('node:readline').createInterface({ input: process.stdin })
+input.on('line', line => {
+  const { op, text } = JSON.parse(line)
+  if (!peer) return
+  if (op === 'mob') {
+    const [name, x, z] = text.split(' ')
+    return peer.write('spawn_entity', { entityId: 13, objectUUID: '00000002-2222-3333-4444-555555555555', type: data.entitiesByName[name].id,
+      x: Number(x), y: 64, z: Number(z), pitch: 0, yaw: 0, headPitch: 0, objectData: 0, velocity: { x: 0, y: 0, z: 0 } })
+  }
+  if (op === 'clearMob') return peer.write('entity_destroy', { entityIds: [13] })
+  if (op === 'resource') {
+    const [name, x, y, z] = text.split(' ')
+    const location = new Vec3(Number(x), Number(y), Number(z))
+    placed.set(location.toString(), name)
+    return peer.write('block_change', { location, type: data.blocksByName[name].defaultState })
+  }
+  if (op === 'supply') return giveItems()
+  if (op === 'raw') return giveItems(true)
+  if (op === 'kick') return peer.end('fixture disconnected')
+  if (op === 'bridge_group') return peer.write('custom_payload', { channel: 'minepartner:chat', data: Buffer.from('chat\n' + uuid + '\nAlex\n' + text) })
+  if (op === 'paper') return peer.write('custom_payload', { channel: 'minepartner:chat', data: Buffer.from('dm\n' + uuid + '\nAlex\n' + text) })
+  if (op === 'hp') return peer.write('update_health', { health: Number(text), food: 18, foodSaturation: 4 })
+  if (op === 'player' || op === 'dm') {
+    const id = op === 'player' ? 0 : 2
+    peer.write('player_chat', { senderUuid: uuid, index: 0, plainMessage: text, timestamp: BigInt(Date.now()), salt: 0n,
+      previousMessages: [], filterType: 0, type: newVersion ? { chatType: id } : id, networkName: chatComponent('Alex'),
+      networkTargetName: op === 'dm' ? chatComponent(peer.username) : undefined })
+  }
+})
+input.once('close', () => { server.close(); process.exit(0) })

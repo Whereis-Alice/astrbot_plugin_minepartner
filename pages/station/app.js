@@ -1,0 +1,478 @@
+'use strict'
+
+const $ = id => document.getElementById(id)
+const api = window.AstrBotPluginView || window.AstrBotPluginPage
+const icons = {
+  compass: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM16.5 7.5l-3 6-6 3 3-6Z',
+  server: 'M4 3h16a1 1 0 0 1 1 1v5H3V4a1 1 0 0 1 1-1ZM3 15h18v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM6 6h.1M6 18h.1M12 9v6',
+  spark: 'M10 4c.5 6 2 7.5 8 8-6 .5-7.5 2-8 8-.5-6-2-7.5-8-8 6-.5 7.5-2 8-8ZM19 2v5m-2.5-2.5h5M19 17v4m-2-2h4',
+  box: 'M12 2l9 5v10l-9 5-9-5V7ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5',
+  chat: 'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2ZM7 9h10M7 13h6',
+  shield: 'M12 2 3 6v6q0 6 9 10 9-4 9-10V6ZM8 12l3 3 5-6',
+  square: 'M5 5h14v14H5Z', play: 'M6 4l14 8-14 8Z', arrow: 'M4 12h16m-6-6 6 6-6 6',
+  heart: 'M12 21 3.8 13a6 6 0 0 1 8.2-8 6 6 0 0 1 8.2 8Z',
+  bag: 'M8 7V5a4 3 0 0 1 8 0v2M5 21V10a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v11ZM5 14h14M9 14v2M2 13v6m20-6v6',
+  clock: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 6v6l4 2',
+  pin: 'M20 10q0 5-8 12-8-7-8-12a8 8 0 0 1 16 0ZM15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+  food: 'M4 3v6q4 6 8 0V3M8 3v18M20 3q-6 0-5 11h5V3v18',
+  rotate: 'M3 11a9 9 0 1 1 2 7M3 4v7h7'
+}
+const groups = {
+  server: 'transport auth host port username version view_distance relay_port paper_channel legacy_chat auto_connect reconnect',
+  brain: 'alias persona chat_provider plan_provider build_provider replan_provider max_calls_hour max_reply_tokens history_lines memory_minutes allow_replan native_tool official_push',
+  rules: 'follow_distance retreat_hp max_range max_blocks auto_eat auto_defend allow_dig allow_build allow_storage allow_commands command_types report_tasks'
+}
+const options = { local: '本地引擎 · AstrBot 主机', connector: '内网连接器 · 电脑', offline: '离线账号', microsoft: '微软正版账号', tiny: '极小', short: '较小', normal: '普通' }
+const labels = { gear: '整备', equip: '装备', follow: '跟随', guard: '护卫', attack: '战斗', collect: '采集', place: '放置', go: '移动', build: '建造', design: '定制施工', give: '交付', craft: '合成', make: '连锁合成', prepare: '备料', eat: '进食', sleep: '睡眠', dig: '挖掘', come: '靠近', wave: '挥手', dance: '跳舞', fish: '钓鱼', look: '看向', tend: '农作' }
+const blueprints = { cabin: '林间小屋', pavilion: '观景亭', camp: '营地', bridge: '木桥', tower: '瞭望塔', wall: '城墙' }
+const materials = { oak_log: ['橡木原木', '#93663f'], oak_planks: ['橡木木板', '#c8985a'], cobblestone: ['圆石', '#808e97'], glass: ['玻璃', '#92e3df'], stone_bricks: ['石砖', '#9ba7ac'], oak_fence: ['橡木栅栏', '#bb7f46'] }
+const roles = { lines: '角色台词', command: '指令建议', chat: '角色对话', plan: '任务规划', build: '建筑设计', replan: '失败重规划' }
+let current = 'home', selected = 'cabin', rotation = 2, slice = 6, state, config, timer, roomCache, busy = false, pending = false, epoch = 0, stale = false
+const dirty = new Set()
+function el (tag, text, cls) {
+  const x = document.createElement(tag)
+  if (text != null) x.textContent = String(text)
+  if (cls) x.className = cls
+  return x
+}
+function icon (name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS(svg.namespaceURI, 'path')
+  path.setAttribute('d', icons[name])
+  svg.append(path)
+  return svg
+}
+function btn (name, fn, cls = '') {
+  const node = el('button', name, cls)
+  node.type = 'button'
+  node.onclick = fn
+  return node
+}
+function div (cls, ...nodes) { const x = el('div', null, cls); x.append(...nodes); return x }
+function line (left, right) { return div('line', typeof left === 'string' ? el('span', left) : left, typeof right === 'string' ? el('strong', right) : right) }
+function blank (text, picture = false) {
+  const x = div('blank', el('span', text))
+  if (picture) { const img = el('img'); img.src = './scout.png'; img.alt = ''; x.prepend(img) }
+  return x
+}
+function toast (text, fail = false) {
+  clearTimeout(timer)
+  $('toast').textContent = text
+  $('toast').classList.toggle('fail', fail)
+  $('toast').hidden = false
+  timer = setTimeout(() => { $('toast').hidden = true }, fail ? 5400 : 2700)
+}
+function ask (title, message, confirm = '确认', secret = '') {
+  if ($('dialog').open) return Promise.resolve(false)
+  $('dialogTitle').textContent = title
+  $('dialogText').textContent = message
+  $('confirm').textContent = confirm
+  $('secret').value = secret
+  $('secret').hidden = !secret
+  $('cancel').hidden = Boolean(secret)
+  $('dialog').showModal()
+  if (secret) $('secret').select()
+  return new Promise(resolve => {
+    $('dialog').onclose = () => { $('secret').value = ''; resolve(false) }
+    $('confirm').onclick = () => { resolve(true); $('dialog').close() }
+    $('cancel').onclick = () => $('dialog').close()
+  })
+}
+function nav (name) {
+  current = name
+  for (const section of document.querySelectorAll('main > section')) section.hidden = section.id !== name
+  for (const b of document.querySelectorAll('nav button')) {
+    if (b.dataset.page === name) b.setAttribute('aria-current', 'page')
+    else b.removeAttribute('aria-current')
+  }
+  if (name === 'build') draw()
+  window.scrollTo(0, 0)
+}
+function select (values, value) {
+  const x = el('select')
+  for (const [id, title] of Object.entries(values)) x.add(new Option(title, id))
+  x.value = value
+  return x
+}
+function renderForm (id) {
+  const form = $(id + 'Form')
+  const keys = groups[id].split(' ')
+  form.replaceChildren()
+  const notice = el('small', '')
+  for (const k of keys) {
+    const spec = config.schema[k]
+    const value = config.settings[k]
+    let input
+    if (spec.options) {
+      input = select(Object.fromEntries(spec.options.map(v => [v, options[v] || v])), value)
+    } else if (spec._special) {
+      const list = k === 'persona' ? config.personas : config.providers
+      const fallback = ['build_provider', 'replan_provider'].includes(k) ? '跟随任务规划' : '跟随当前会话'
+      const values = Object.fromEntries([['', fallback], ...list.map(v => [v, v])])
+      if (value && !Object.hasOwn(values, value)) values[value] = value + '（未加载）'
+      input = select(values, value)
+    } else {
+      input = el('input')
+      input.type = spec.type === 'int' ? 'number' : spec.type === 'bool' ? 'checkbox' : 'text'
+      if (input.type === 'checkbox') input.checked = value
+      else input.value = value
+      if (spec.slider) { Object.assign(input, spec.slider); input.required = true }
+      if (k === 'version') input.placeholder = '自动识别'
+      if (k === 'host') input.placeholder = 'mc.example.org'
+    }
+    input.name = k
+    const label = el('label', null, spec.type === 'bool' ? 'toggle' : k === 'command_types' ? 'wide' : '')
+    const title = el('span', spec.description)
+    if (spec.hint && spec.type === 'bool') title.append(el('small', spec.hint))
+    if (spec.type === 'bool') label.append(input, title)
+    else {
+      label.append(title, input)
+      if (spec.hint && !spec._special) label.append(el('small', spec.hint))
+    }
+    form.append(label)
+  }
+  const save = el('button', '保存设置', 'solid')
+  save.type = 'submit'
+  form.append(div('row wide foot', notice, btn('还原', () => renderForm(id)), save))
+  dirty.delete(id)
+  form.oninput = () => { dirty.add(id); notice.textContent = '有未保存的更改' }
+  form.onsubmit = async e => {
+    e.preventDefault()
+    const settings = {}
+    for (const k of keys) {
+      const v = form.elements.namedItem(k)
+      settings[k] = v.type === 'checkbox' ? v.checked : v.type === 'number' ? v.valueAsNumber : v.value.trim()
+    }
+    if (settings.allow_commands && !config.settings.allow_commands && !await ask('启用游戏指令？', '已获授权的 AstrBot 管理员可以让游戏账号发送白名单指令，请确认服务器允许。')) return
+    if (settings.legacy_chat && !config.settings.legacy_chat && !await ask('开启旧服聊天识别？', '格式化消息无法验证发信人。请确认该服务器的公屏格式不会混入私信或其他敏感内容。')) return
+    if (await control('save', { settings })) renderForm(id)
+  }
+}
+function serverTitle () {
+  const s = config.settings
+  return (s.host.includes(':') ? '[' + s.host + ']' : s.host) + ':' + s.port
+}
+function renderProfiles () {
+  const items = Object.entries(config.profiles).map(([name, preset]) => {
+    const load = btn('填入', () => {
+      const form = $('serverForm')
+      for (const [key, value] of Object.entries(preset)) {
+        const node = form.elements.namedItem(key)
+        if (!node) continue
+        if (node.type === 'checkbox') node.checked = value
+        else node.value = value
+      }
+      form.oninput()
+      toast('已填入连接信息，保存后切换')
+    })
+    const remove = btn('移除', async () => {
+      if (await ask('移除收藏？', name + ' 的会话绑定与地标将保留。')) await control('remove_bookmark', { name })
+    }, 'link')
+    return line(div('', el('strong', name), el('small', preset.host + ':' + preset.port)), div('row', load, remove))
+  })
+  $('profiles').replaceChildren(...(items.length ? items : [blank('保存连接设置后，可将服务器收藏到这里。')]))
+}
+function renderRuntime () {
+  const local = config.settings.transport === 'local'
+  const root = $('runtime')
+  root.replaceChildren()
+  let hint = ''
+  if (local) {
+    root.append(line('Node.js 22+', state.node ? '已找到运行时' : '未找到'), line('游戏依赖', state.dependencies ? '已安装' : '待安装'))
+    const button = btn(state.installing ? '正在安装…' : state.dependencies ? '重新安装引擎依赖' : '安装引擎依赖', async () => {
+      if (await ask('安装引擎依赖？', '将按锁文件运行 npm ci，替换本插件的 node_modules，跳过安装脚本并精简基岩版数据。安装时请预留 1 GB。')) await control('install')
+    }, 'compact')
+    button.disabled = state.installing || state.desired || !state.node
+    root.append(el('p', state.install_message || '仅在加入游戏时启动引擎。'), button)
+    if (!state.dependencies || !state.node) hint = '本地游戏引擎尚未就绪，请前往服务器设置完成安装。'
+  } else {
+    root.append(line('回环端口', state.listening ? String(config.settings.relay_port) : '未监听'), line('连接器', state.connector ? '已连接' : '等待设备'))
+    const rotate = btn(state.paired ? '轮换连接器密钥' : '生成连接器密钥', async () => {
+      if (state.paired && !await ask('轮换密钥？', '当前设备会立即断开，旧密钥将失效。')) return
+      const result = await control('rotate')
+      if (result?.token) await ask('连接器密钥', '复制到电脑的 connector.json 中。只显示一次，请勿发给他人。', '已保存', result.token)
+    }, 'compact')
+    rotate.disabled = state.desired
+    root.append(el('p', '仅监听 127.0.0.1。连接器配置中的地址须指向本机隧道或 WSS 反代。'), rotate)
+    if (!state.connector) hint = '内网连接器尚未上线，请在游戏所在网络启动连接器。'
+  }
+  $('setup').hidden = !hint
+  if (hint) $('setup').replaceChildren(hint, btn('查看设置', () => nav('server')))
+}
+function renderRooms () {
+  const key = JSON.stringify([state.pending, state.rooms])
+  if (key === roomCache) return
+  roomCache = key
+  $('pendingCount').textContent = state.pending.length
+  $('pendingCount').hidden = !state.pending.length
+  $('requests').replaceChildren()
+  if (state.pending.length) {
+    const box = div('card', el('h2', '待审批 · 15 分钟内有效'))
+    for (const p of state.pending) box.append(line(p.title, div('row', btn('拒绝', () => control('reject', { key: p.key })), btn('批准接入', () => control('approve', { key: p.key }), 'solid'))))
+    $('requests').append(box)
+  }
+  const nodes = state.rooms.map(room => {
+    const key = room.key
+    const card = div('card', div('heading', el('h2', room.title), el('small', room.platform + (room.enabled ? ' · 已启用' : ' · 已暂停'))))
+    const relay = select({ prefix: '指定消息同步', all: '全部文本同步', off: '关闭同步' }, room.relay)
+    const permission = select({ bound: '已绑定用户', admin: '仅管理员', all: '会话全员' }, room.control)
+    relay.setAttribute('aria-label', '同步方式')
+    permission.setAttribute('aria-label', '控制权限')
+    const enabled = el('input')
+    enabled.type = 'checkbox'
+    enabled.checked = room.enabled
+    const label = el('label', '启用会话')
+    label.prepend(enabled)
+    card.append(div('roomform', label, relay, permission, btn('保存', async () => {
+      if ((relay.value === 'all' && room.relay !== 'all') || (permission.value === 'all' && room.control !== 'all')) {
+        if (!await ask('扩大同步或操作范围？', '全文模式会把普通文字和模型回复转到游戏，全员控制允许未绑定的群成员下达动作。请确保成员知情。')) return
+      }
+      await control('edit', { key, relay: relay.value, control: permission.value, enabled: enabled.checked })
+    }, 'solid')))
+    if (room.platform.startsWith('qq_official')) card.append(el('p', '官方机器人受平台主动消息权限限制。需要时发送 /mp log 补看。'))
+    for (const l of room.links) card.append(line(div('', el('strong', l.name + ' ↔ ' + l.player), el('small', l.uid)), btn('解绑', async () => {
+      if (await ask('解除绑定？', l.name + ' 和 ' + l.player + ' 将不再共享游戏身份。')) await control('unlink', { key, uid: l.uid })
+    })))
+    if (!room.links.length) card.append(blank('尚未绑定角色。'))
+    for (const [name, mark] of Object.entries(room.marks)) card.append(line('地标 · ' + name, el('small', mark.dimension + ' ' + mark.pos.join(' '))))
+    card.append(div('row', btn('清除临时记录', async () => {
+      if (await ask('清除聊天记录？', '只清除这个会话在插件内存中的记录。')) await control('purge', { key })
+    }, 'link'), btn('移除会话', async () => {
+      if (await ask('移除会话？', '同步、绑定和本会话的地标都会移除。')) await control('forget', { key })
+    }, 'stop compact')))
+    return card
+  })
+  $('rooms').replaceChildren(...(nodes.length ? nodes : [div('card', blank('当前服务器还没有接入 QQ 会话。', true))]))
+}
+function stat (title, image, value) {
+  const label = el('span', title)
+  label.prepend(icon(image))
+  return div('stat', label, el('b', value))
+}
+function progress (value, max, title) {
+  const bar = el('progress')
+  bar.setAttribute('aria-label', title)
+  bar.max = Math.max(1, max)
+  bar.value = value
+  return bar
+}
+function render () {
+  const b = state.state
+  const cfg = config.settings
+  const online = b.online
+  const active = state.desired || state.connecting || online
+  const action = b.task || {}
+  const nickname = cfg.alias
+  const mode = online ? '已连接' : !active ? '游戏离线' : state.retry ? '重连中' : '正在连接'
+  $('connection').textContent = mode
+  $('connection').classList.toggle('online', !!online)
+  $('edition').textContent = 'JAVA ' + (b.version || cfg.version || 'EDITION')
+  $('hello').textContent = online ? nickname + ' 正在冒险' : active ? nickname + ' 正准备出发' : nickname + ' 在营地待命'
+  $('reason').textContent = serverTitle() + '　·　' + (online ? (b.name + '　' + b.time + (b.rain ? '，下雨' : '')) : state.reason + (state.retry ? '（' + state.retry + ' 秒）' : ''))
+  $('connect').querySelector('span').textContent = active ? '离开游戏' : '加入游戏'
+  $('connect').querySelector('i').replaceChildren(icon(active ? 'square' : 'play'))
+  $('connect').disabled = !active && (state.installing || (cfg.transport === 'local' ? !state.node || !state.dependencies : !state.paired))
+  $('panic').disabled = !online && !state.thinking
+  $('login').hidden = !state.login?.code
+  $('login').querySelector('code').textContent = state.login?.code || ''
+  $('place').textContent = online ? [b.dimension, b.ping != null ? b.ping + ' ms' : ''].filter(Boolean).join(' · ') : '等待加入游戏'
+  $('stats').replaceChildren(stat('生命值', 'heart', online ? Math.round(b.hp) + ' / 20' : '—'), stat('饱食度', 'food', online ? b.food + ' / 20' : '—'), stat('坐标 XYZ', 'pin', b.pos?.join('  ') || '—'))
+  const task = b.reflex || (b.suspended ? '急停中' : labels[action.op] || action.op || (b.escort ? labels[b.escort.mode] + ' ' + b.escort.player + (b.escort.lost ? ' · 等待队友' : '') : state.thinking ? '规划中' : '待命'))
+  $('task').replaceChildren(div('row between', el('b', online ? '当前行动　' + task : '暂无进行中的行动'), el('small', action.progress ? action.progress.done + ' / ' + action.progress.total : b.danger ? '附近 · ' + b.danger : online ? '附近玩家 ' + (b.players?.length || 0) : '离线')))
+  if (action.progress) $('task').append(progress(action.progress.done, action.progress.total, '任务进度'))
+  for (const item of document.querySelectorAll('#quick button,#action input,#action button')) item.disabled = !online
+  $('hand').textContent = b.hand ? '手持 · ' + b.hand : ''
+  const stacks = Object.entries(b.inventory || {}).map(([name, qty]) => div('chip', materials[name]?.[0] || name, el('b', '×' + qty)))
+  $('inventory').replaceChildren(...(stacks.length ? stacks : [blank(online ? '背包是空的。' : '进入世界后可查看随身物品。')]))
+  const joined = state.rooms.filter(r => r.enabled)
+  $('relay').replaceChildren(joined.length ? line('已启用 ' + joined.length + ' 个会话', '转发 ' + state.forwarded + ' 条 · 跳过 ' + state.skipped + ' 条') : blank('尚未接入 QQ。发送 /mp apply 开始配对。'))
+  const u = state.usage
+  const meter = el('div', u.hour, 'meter')
+  meter.append(el('small', '/ ' + u.limit + ' 次 · 过去一小时'))
+  $('usage').replaceChildren(meter, progress(u.hour, u.limit, '模型调用次数'), div('usageGrid', div('', el('small', '本地处理'), el('b', state.local + ' 次')), div('', el('small', '已报告 Token'), el('b', u.tokens.toLocaleString()))))
+  $('modelUsage').replaceChildren(...Object.entries(roles).map(([k, v]) => line(v, (u.calls[k] || 0) + ' 次')), line('报告用量的请求', u.reported + ' 次'), line('已报告 Token', u.tokens.toLocaleString()))
+  const events = state.events.map(note => {
+    const entry = el('li')
+    entry.append(el('time', new Date(note.time * 1000).toLocaleTimeString('zh-CN', { hour12: false })), el('span', note.text, note.kind === 'success' ? 'ok' : note.kind))
+    return entry
+  })
+  $('events').replaceChildren(...(events.length ? events : [blank('还没有旅途记录。连接、行动和异常会显示在这里。', true)]))
+  renderRuntime()
+  renderRooms()
+  if (current === 'build') draw()
+  $('fresh').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false })
+}
+function draw () {
+  const bp = config.templates[selected]
+  if (!bp) return
+  const depth = bp.layers[0].length, width = bp.layers[0][0].length
+  const cells = [], totals = {}
+  bp.layers.forEach((layer, y) => layer.forEach((row, z) => [...row].forEach((letter, x) => {
+    if (letter === '.') return
+    const mat = bp.palette[letter]
+    totals[mat] = (totals[mat] || 0) + 1
+    let a = x - (width - 1) / 2, b = z - (depth - 1) / 2
+    for (let n = 0; n < rotation; n++) [a, b] = [-b, a]
+    cells.push({ x: a, y, z: b, mat })
+  })))
+  const shown = Math.min(slice,bp.layers.length)
+  $('layers').max = bp.layers.length
+  $('layers').value = shown
+  $('sliceTitle').textContent = shown === bp.layers.length ? '完整预览 · 共 ' + shown + ' 层' : '剖面 · 底部 ' + shown + ' / ' + bp.layers.length + ' 层'
+  const canvas = $('preview'), ctx = canvas.getContext('2d')
+  const unit = Math.min(650 / (width + depth), 420 / ((width + depth) / 2 + bp.layers.length))
+  const poly = (points, shade) => {
+    ctx.beginPath()
+    for (const [x, y] of points) ctx.lineTo(x, y)
+    ctx.closePath()
+    ctx.fillStyle = shade
+    ctx.fill()
+    ctx.strokeStyle = '#18333139'
+    ctx.stroke()
+  }
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  cells.sort((a, b) => a.y - b.y || a.x + a.z - b.x - b.z).forEach(({ x, y, z, mat }) => {
+    if (y >= shown) return
+    const px = 380 + (x - z) * unit, py = 250 + ((x + z) / 2 - y + bp.layers.length / 2 - 1) * unit
+    const c = materials[mat]?.[1] || '#ae906b'
+    const w = unit * (mat.endsWith('fence') ? 0.53 : 1), h = unit
+    ctx.save(); ctx.translate(px, py)
+    const left = [[-w,0],[0,w/2],[0,w/2+h],[-w,h]], right = [[w,0],[0,w/2],[0,w/2+h],[w,h]]
+    poly(left, c); poly(left, '#233a4825'); poly(right, c); poly(right, '#14283652')
+    poly([[0,-w/2],[w,0],[0,w/2],[-w,0]], c)
+    ctx.restore()
+  })
+  $('templateName').textContent = blueprints[selected] + ' · ' + cells.length + ' 块'
+  $('size').textContent = [width, bp.layers.length, depth].join(' × ') + '　宽 × 高 × 深'
+  $('cost').replaceChildren(...Object.entries(totals).map(([mat, qty]) => {
+    const swatch = el('span', null, 'swatch')
+    swatch.style.backgroundColor = materials[mat]?.[1]
+    const title = el('span', materials[mat]?.[0] || mat)
+    title.prepend(swatch)
+    const held = state.state.inventory?.[mat] || 0
+    return line(title, state.state.online ? '持有 ' + held + ' / 需要 ' + qty : '×' + qty)
+  }))
+  $('prepare').disabled = !state.state.online || state.state.mode === 'creative' || cells.length > config.settings.max_blocks
+  $('startBuild').disabled = !state.state.online || cells.length > config.settings.max_blocks || !config.settings.allow_build
+  $('startBuild').textContent = !state.state.online ? '加入游戏后可施工' : !config.settings.allow_build ? '建造已关闭' : cells.length > config.settings.max_blocks ? '超出方块预算' : '检查工地并确认施工'
+  const cp = state.checkpoint
+  $('resumeBuild').hidden = !cp
+  if (cp) {
+    $('resumeBuild').textContent = '续建' + (blueprints[cp.name] || '') + ' · ' + cp.pos.join(' ')
+    $('resumeBuild').disabled = !state.state.online || !config.settings.allow_build || cp.dimension !== state.state.dimension || !!state.state.task
+  }
+  for (const button of $('templates').children) button.classList.toggle('selected', button.dataset.name === selected)
+}
+async function refresh (force = false) {
+  if (pending && !force) return
+  const id = ++epoch
+  pending = true
+  try {
+    const snapshot = await api.apiGet('state')
+    if (id !== epoch) return
+    if (!config || config.revision !== snapshot.revision) {
+      if (config && dirty.size) {
+        stale = true
+        throw new Error('设置已从其他页面更新，请刷新页面后再保存。')
+      }
+      const data = await api.apiGet('settings')
+      if (id !== epoch) return
+      config = data
+      for (const name in groups) renderForm(name)
+      renderProfiles()
+    }
+    state = snapshot
+    $('error').hidden = true
+    render()
+    if (!$('waiting').hidden) { $('waiting').hidden = true; nav(current) }
+  } catch (e) {
+    $('error').textContent = e.message || '未能读取状态，请稍后再试。'
+    $('error').hidden = false
+  } finally { if (id === epoch) pending = false }
+}
+async function control (op, fields = {}) {
+  const priority = ['stop', 'disconnect'].includes(op)
+  if (!priority && (busy || stale)) { toast(stale ? '请刷新页面' : '上一个操作尚未完成', true); return }
+  if (!priority) busy = true
+  try {
+    const result = await api.apiPost('control', { op, revision: config?.revision, ...fields })
+    if (result?.revision) {
+      config.revision = result.revision
+      Object.assign(config.settings, fields.settings)
+    }
+    if (result?.profiles) { config.profiles = result.profiles; renderProfiles() }
+    if (result?.message && !result.token) toast(result.message)
+    return result
+  } catch (e) { toast(e.message || '操作失败', true) } finally {
+    if (!priority) busy = false
+    await refresh(true)
+  }
+}
+async function init () {
+  for (const node of document.querySelectorAll('[data-icon]')) node.append(icon(node.dataset.icon))
+  if (!api) { $('waiting').textContent = '请从 AstrBot 的插件页面打开方块旅伴。'; return }
+  await api.ready()
+  for (const node of document.querySelectorAll('[data-page],[data-nav]')) node.onclick = () => { if (config) nav(node.dataset.page || node.dataset.nav) }
+  $('panic').onclick = () => control('stop')
+  $('prepare').onclick = async () => {
+    if (await ask('为' + blueprints[selected] + '备料？', '将使用背包内的原材料合成缺少的木板、木棍等，只在能备齐整张图纸时开始。不会采掘或放置方块。', '开始备料')) await control('action', { action: 'prepare ' + selected })
+  }
+  $('connect').onclick = async () => {
+    if (state.desired || state.connecting || state.state.online) return control('disconnect')
+    if (dirty.has('server')) { nav('server'); toast('请先保存或还原服务器设置。', true); return }
+    if (await ask('加入 ' + serverTitle() + '？', '将使用 ' + config.settings.username + ' 发起连接。请确认服主允许机器人，并遵守服务器规则。', '加入游戏')) await control('connect')
+  }
+  $('bookmark').onsubmit = async e => {
+    e.preventDefault()
+    if (dirty.has('server')) { toast('请先保存连接设置。', true); return }
+    const name = $('profile').value.trim()
+    if (Object.hasOwn(config.profiles, name) && !await ask('更新同名收藏？', name)) return
+    if (await control('bookmark', { name })) $('profile').value = ''
+  }
+  for (const [op, name] of Object.entries({ stay: '原地待命', eat: '吃饭', gear: '整备', pickup: '拾取', sleep: '睡觉', dance: '跳舞' })) {
+    $('quick').append(btn(name, () => control('action', { action: op })))
+  }
+  $('action').onsubmit = async e => {
+    e.preventDefault()
+    const action = $('actionLine').value.trim()
+    if (action && await control('action', { action })) $('actionLine').value = ''
+  }
+  for (const [key, title] of Object.entries(blueprints)) {
+    const b = btn(title, () => { selected = key; rotation = 2; slice = 6; draw() })
+    b.dataset.name = key
+    $('templates').append(b)
+  }
+  $('layers').oninput = e => { slice = Number(e.target.value); draw() }
+  $('rotateView').onclick = () => { rotation = (rotation + 1) % 4; draw() }
+  $('construct').onsubmit = async e => {
+    e.preventDefault()
+    const value = $('origin').value.trim()
+    if (value && !/^-?\d+\s+-?\d+\s+-?\d+$/.test(value)) return toast('坐标必须是以空格分隔的三个整数', true)
+    const name = selected, rev = config.revision
+    const result = await control('site', {name, pos: value ? value.split(/\s+/).map(Number) : null})
+    if (!result?.site) return
+    const { origin, dimension, remaining, total, missing, grounded } = result.site
+    const cost = Object.entries(missing).map(([mat, n]) => (materials[mat]?.[0] || mat) + ' ×' + n).join('、')
+    if (!remaining) return toast('这个位置的图纸已经完整。')
+    if (cost) return toast('还缺 ' + cost + '。请先备料。', true)
+    const line = origin.join(' ')
+    const prompt = '起点 ' + line + '，还需放置 ' + remaining + ' / ' + total + ' 块。底层待建位置中有 ' + grounded + ' 格下方有支撑。将替换当前行动，旋转预览仅改变视角。'
+    if (await ask('开始建造' + blueprints[name] + '？', prompt, '开始施工')) {
+      if (rev !== config.revision || dimension !== state.state.dimension) return toast('世界或设置发生变化，请重新检查。', true)
+      await control('action', {action: 'build ' + name + ' ' + line, dimension})
+    }
+  }
+  $('resumeBuild').onclick = async () => {
+    const cp = state.checkpoint
+    if (cp && await ask('继续施工？', (blueprints[cp.name] || '蓝图') + ' · ' + cp.dimension + ' · ' + cp.pos.join(' ') + '。将检查并跳过已有方块。', '继续施工')) {
+      if (JSON.stringify(cp) !== JSON.stringify(state.checkpoint)) return toast('施工记录已变化，请重新确认。', true)
+      await control('resume', {checkpoint: cp})
+    }
+  }
+  await refresh(true)
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh() })
+  setInterval(() => { if (!document.hidden && !busy) refresh() }, 3000)
+}
+init().catch(e => { $('waiting').textContent = e.message || '无法打开管理页' })

@@ -1,0 +1,581 @@
+'use strict'
+
+const { Vec3 } = require('vec3')
+const { goals: G } = require('mineflayer-pathfinder')
+const { AIR, DANGER, FORBIDDEN, SENSITIVE, ITEM, checkPoint, ensure, findPlayer, uuidOf, visible, runCommand, readable } = require('./safety')
+const { blueprint, survey } = require('./blueprints')
+const { inventory, demand, supplies } = require('./workshop')
+
+const EDIBLE = ('cooked_beef cooked_porkchop golden_carrot cooked_mutton cooked_chicken cooked_salmon ' +
+  'bread baked_potato cooked_cod cooked_rabbit carrot apple melon_slice sweet_berries glow_berries potato dried_kelp').split(' ')
+const CROPS = { wheat: [7, 'wheat_seeds'], carrots: [7, 'carrot'], potatoes: [7, 'potato'], beetroots: [3, 'beetroot_seeds'] }
+const up = new Vec3(0, 1, 0)
+const sides = [up, new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)]
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+function tuple (v) { return [Math.floor(v.x), Math.floor(v.y), Math.floor(v.z)] }
+function food (bot) {
+  const items = bot.inventory.items()
+  return EDIBLE.map(name => items.find(i => i.name === name)).find(Boolean)
+}
+function entityOf (bot, name, uuid) {
+  const player = findPlayer(bot, name)
+  ensure(!uuid || uuidOf(player?.uuid) === uuid, '目标的游戏身份已变化，请重新确认')
+  const entity = player?.entity
+  ensure(entity && entity.isValid !== false, '暂时看不到 ' + name + '，请靠近或共享坐标')
+  return entity
+}
+function nearBlock (bot, names, range = 24) {
+  const ids = names.map(n => bot.registry.blocksByName[n]?.id).filter(id => id != null)
+  ensure(ids.length, '当前版本没有该方块')
+  const block = bot.findBlock({ matching: ids, maxDistance: range })
+  ensure(block, '附近 ' + range + ' 格未找到 ' + names.join('/'))
+  return block
+}
+function recipes (bot, item) {
+  const id = bot.registry.itemsByName[item]?.id
+  ensure(id != null, '没有这个物品')
+  return bot.recipesAll(id, null, true).slice(0, 5).map(r => ({
+    table: !!r.requiresTable,
+    needs: r.delta.filter(i => i.count < 0).map(i => [bot.registry.items[i.id]?.name, -i.count]),
+    makes: r.result.count
+  }))
+}
+function query (bot, cfg, args) {
+  if (args.op === 'inventory') return inventory(bot)
+  if (args.op === 'supplies') return supplies(bot, cfg, args.item)
+  if (args.op === 'site') {
+    if (args.pos) checkPoint(bot, cfg, args.pos)
+    const { origin, todo, size, total, missing } = survey(bot, cfg, { name: args.name, pos: args.pos })
+    const grounded = todo.filter(c => c.pos.y === origin.y && bot.blockAt(c.pos.offset(0, -1, 0))?.boundingBox === 'block').length
+    return { origin: tuple(origin), size, total, remaining: todo.length, missing, grounded, dimension: bot.game.dimension }
+  }
+  if (args.op === 'observe') {
+    const entities = query(bot, cfg, { op: 'nearby' }).slice(0, 6)
+    const blocks = []
+    const groups = [ ['crafting_table', 'furnace', 'chest', 'barrel', 'white_bed', 'red_bed'],
+      ['oak_log', 'spruce_log', 'birch_log', 'jungle_log', 'cherry_log', 'acacia_log', 'dark_oak_log', 'mangrove_log'],
+      ['coal_ore', 'iron_ore', 'copper_ore', 'diamond_ore', 'water', 'lava', 'wheat', 'carrots', 'potatoes'] ]
+    const seen = new Set()
+    for (const group of groups) {
+      const matching = group.map(n => bot.registry.blocksByName[n]?.id).filter(n => n != null)
+      if (!matching.length) continue
+      for (const pos of bot.findBlocks({ matching, maxDistance: 18, count: 8 })) {
+        const block = bot.blockAt(pos)
+        if (!block || seen.has(block.name)) continue
+        seen.add(block.name)
+        blocks.push([block.name, ...tuple(pos)])
+      }
+    }
+    return { entities, blocks: blocks.slice(0, 8) }
+  }
+  if (args.op === 'players') return Object.values(bot.players).slice(0, 80).map(p => p.username)
+  if (args.op === 'locatePlayer') {
+    const p = findPlayer(bot, args.player)
+    ensure(p?.uuid, '没有找到在线玩家 ' + args.player)
+    return { name: p.username, uuid: p.uuid, pos: p.entity && tuple(p.entity.position) }
+  }
+  if (args.op === 'nearby') {
+    const pos = bot.entity.position
+    return Object.values(bot.entities).filter(e => e !== bot.entity && e.position.distanceTo(pos) < 30)
+      .sort((a, b) => a.position.distanceTo(pos) - b.position.distanceTo(pos)).slice(0, 15)
+      .map(e => [e.username || e.name, ...tuple(e.position)])
+  }
+  if (args.op === 'preview') {
+    const { width, height, depth, totals } = blueprint({ name: args.item }, cfg.max_blocks)
+    return { size: [width, height, depth], totals }
+  }
+  ensure(ITEM.test(args.item) && !Object.hasOwn(Object.prototype, args.item), '物品名称无效')
+  if (args.op === 'recipe') return recipes(bot, args.item)
+  if (args.op === 'find') return tuple(nearBlock(bot, [args.item], 48).position)
+  throw new Error('未知查询')
+}
+
+class Skills {
+  constructor (owner, job) {
+    this.owner = owner
+    this.bot = owner.bot
+    this.cfg = owner.cfg
+    this.job = job
+    this.signal = job.controller.signal
+  }
+
+  check () {
+    this.signal.throwIfAborted()
+    ensure(this.owner.job === this.job && this.owner.ready, '任务已结束')
+    ensure(Date.now() < this.job.until, '任务超时，请检查进度')
+  }
+
+  async wait (promise, ms = 12000) {
+    const signal = this.signal
+    let timer, cancel
+    const timeout = new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('动作超时')), ms)
+      cancel = () => reject(signal.reason)
+      signal.addEventListener('abort', cancel, { once: true })
+      if (signal.aborted) cancel()
+    })
+    try {
+      const result = await Promise.race([promise, timeout])
+      this.check()
+      return result
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', cancel)
+    }
+  }
+
+  async walk (goal, ms = 36000) {
+    this.check()
+    const bot = this.bot
+    if (goal.isEnd(bot.entity.position.floored())) return
+    await this.wait(bot.pathfinder.goto(goal), ms)
+    ensure(goal.isEnd(bot.entity.position.floored()), '无法抵达，可能有保护区、障碍或未加载的区块')
+  }
+
+  async reach (b) {
+    await this.walk(new G.GoalLookAtBlock(b.position, this.bot.world, { reach: 4.1 }))
+    this.check()
+    const now = this.bot.blockAt(b.position)
+    ensure(now?.name === b.name, '目标方块已变化')
+    return now
+  }
+
+  async equip (name, hand = 'hand', create = false) {
+    this.check()
+    const b = this.bot
+    if (hand === 'hand' && b.heldItem?.name === name) return
+    let item = b.inventory.items().find(i => i.name === name)
+    if (!item && create && b.game.gameMode === 'creative') {
+      const Item = require('prismarine-item')(b.registry)
+      const slot = b.inventory.firstEmptyInventorySlot()
+      ensure(slot != null && slot >= 9 && slot <= 44, '需要一个空背包槽')
+      const info = b.registry.itemsByName[name]
+      ensure(info, '当前版本没有这个材料')
+      await this.wait(b.creative.setInventorySlot(slot, new Item(info.id, info.stackSize || 64)))
+      item = b.inventory.slots[slot]
+    }
+    ensure(item, '缺少 ' + name)
+    await this.wait(b.equip(item, hand))
+  }
+
+  async dig (block) {
+    const bot = this.bot
+    ensure(this.cfg.allow_dig && block?.diggable && !SENSITIVE.test(block.name) && !FORBIDDEN.test(block.name), '目标不可采掘或已受保护')
+    const b = await this.reach(block)
+    const pos = b.position
+    ensure(!bot.entity.position.floored().offset(0, -1, 0).equals(pos), '不能挖脚下支撑')
+    for (const d of sides) {
+      const adj = bot.blockAt(pos.plus(d))
+      ensure(adj && !DANGER.has(adj.name) && adj.name !== 'water', '附近有流体或风险方块')
+      if (d === up) ensure(!/sand$|gravel|concrete_powder|anvil/.test(adj.name) && !SENSITIVE.test(adj.name), '上方有落沙或受保护的方块')
+    }
+    this.check()
+    const tool = bot.pathfinder.bestHarvestTool(b)
+    if (tool) await this.wait(bot.equip(tool, 'hand'))
+    if (bot.game.gameMode !== 'creative') ensure(b.canHarvest(bot.heldItem?.type ?? null), '缺少合适的采掘工具')
+    this.check()
+    ensure(bot.canDigBlock(b), '无法触及目标')
+    await this.wait(bot.dig(b, true, 'raycast'), 24000)
+    ensure(bot.blockAt(pos)?.name !== b.name, '服务端未确认破坏')
+  }
+
+  async collect (s) {
+    const b = this.bot
+    const id = b.registry.blocksByName[s.item]?.id
+    ensure(id != null && id !== 0, '请指定要采集的方块 ID')
+    const skip = new Set()
+    let n = 0
+    let last = ''
+    while (n < s.count) {
+      this.check()
+      const positions = b.findBlocks({ matching: id, count: 16, maxDistance: 32 })
+      const pos = positions.find(p => !skip.has(p.toString()))
+      ensure(pos && skip.size < 8, '已采掘 ' + n + '/' + s.count + '，' + (last || '没有更多可达的 ' + s.item))
+      checkPoint(b, this.cfg, tuple(pos))
+      try {
+        await this.dig(b.blockAt(pos))
+      } catch (e) {
+        this.check()
+        last = readable(e)
+        skip.add(pos.toString())
+        continue
+      }
+      n++
+      this.owner.progress(n, s.count, s.item)
+      await this.wait(sleep(270))
+      const drop = b.nearestEntity(e => e.name === 'item' && e.position.distanceTo(pos) < 3)
+      if (drop && drop.position.distanceTo(b.entity.position) > 1.2) {
+        try { await this.walk(new G.GoalNear(...tuple(drop.position), 1), 4500) } catch { this.check() }
+      }
+    }
+    return '已采掘 ' + s.item + ' ×' + n
+  }
+
+  async jumpPlace (pos, name, goal) {
+    // For the tops of low, isolated pillars, aim while jumping from a safe
+    // adjacent cell. Never place a block through our own collision box.
+    const b = this.bot
+    const below = b.blockAt(pos.offset(0, -1, 0))
+    if (!below || below.boundingBox !== 'block') return false
+    const spots = []
+    for (const dir of sides.slice(1)) {
+      const foot = pos.plus(dir).offset(0, -2, 0)
+      const base = b.blockAt(foot.offset(0, -1, 0))
+      if (!base || base.boundingBox !== 'block' || DANGER.has(base.name)) continue
+      if ([0,1,2,3].some(dy => !AIR.has(b.blockAt(foot.offset(0, dy, 0))?.name))) continue
+      if (!goal.getFaceAndRef(foot.offset(0.5, 2.65, 0.5))) continue
+      spots.push(new G.GoalBlock(...tuple(foot)))
+    }
+    if (!spots.length) return false
+    await this.walk(new G.GoalCompositeAny(spots), 7000)
+    this.check()
+    await this.equip(name, 'hand', true)
+    this.check()
+    await this.wait(b.lookAt(pos.offset(0.5, 0, 0.5), true))
+    b.setControlState('jump', true)
+    try {
+      for (let i = 0; i < 12; i++) {
+        await this.wait(b.waitForTicks(1), 750)
+        const here = b.entity.position
+        if (here.y + 1.6 < pos.y + 0.28) continue
+        if (Math.abs(here.x - pos.x - 0.5) < 0.81 && Math.abs(here.z - pos.z - 0.5) < 0.81) break
+        const face = goal.getFaceAndRef(here.offset(0, 1.6, 0))
+        if (!face || !AIR.has(b.blockAt(pos)?.name)) break
+        b.setControlState('jump', false)
+        await this.wait(b.placeBlock(b.blockAt(face.ref), face.face.scaled(-1)), 6500)
+        await this.wait(b.waitForTicks(8))
+        return b.blockAt(pos)?.name === name
+      }
+    } finally { b.setControlState('jump', false) }
+    return false
+  }
+
+  async place (pos, name, floorY = null) {
+    const b = this.bot
+    ensure(this.cfg.allow_build && b.registry.blocksByName[name] && !FORBIDDEN.test(name), '不能放置 ' + name)
+    checkPoint(b, this.cfg, tuple(pos))
+    const old = b.blockAt(pos)
+    if (old?.name === name) return
+    ensure(old && AIR.has(old.name), '目标被占用或区块未加载')
+    const goal = new G.GoalPlaceBlock(pos, b.world, { range: 4.25, LOS: true })
+    if (floorY != null) {
+      const valid = goal.isEnd.bind(goal)
+      goal.isEnd = node => node.y <= floorY + 1 && valid(node)
+    }
+    ensure(goal.facesPos.length, '缺少相邻的支撑方块 ' + pos)
+    const faceFromHere = () => {
+      const here = b.entity.position
+      if (floorY != null && here.y > floorY + 1.25) return null
+      if (here.y < pos.y + 1 && here.y + 1.8 > pos.y && Math.abs(here.x - pos.x - 0.5) < 0.81 && Math.abs(here.z - pos.z - 0.5) < 0.81) return null
+      return goal.getFaceAndRef(here.offset(0, 1.6, 0))
+    }
+    let face = faceFromHere()
+    if (!face && floorY != null && pos.y === floorY + 2 && await this.jumpPlace(pos, name, goal)) return
+    const excluded = new Set()
+    const valid = goal.isEnd.bind(goal)
+    goal.isEnd = node => valid(node) && !excluded.has([node.x,node.y,node.z].join(','))
+    for (let attempt = 0; !face && attempt < 4; attempt++) {
+      excluded.add(tuple(b.entity.position).join(','))
+      this.check()
+      await this.wait(b.pathfinder.goto(goal), 9500)
+      await this.wait(sleep(90))
+      face = faceFromHere()
+    }
+    this.check()
+    ensure(face && AIR.has(b.blockAt(pos)?.name), '放置位置不可见或被占用 ' + pos)
+    await this.equip(name, 'hand', true)
+    this.check()
+    const ref = b.blockAt(face.ref)
+    ensure(ref && AIR.has(b.blockAt(pos)?.name), '放置前目标已变化')
+    b.setControlState('sneak', true)
+    try {
+      await this.wait(b.placeBlock(ref, face.face.scaled(-1)), 6500)
+    } finally { b.setControlState('sneak', false) }
+    ensure(b.blockAt(pos)?.name === name, '服务端没有确认放置 ' + name)
+  }
+
+  async construct (s) {
+    ensure(this.cfg.allow_build, '建造已关闭')
+    const plan = survey(this.bot, this.cfg, s)
+    const { todo, origin, missing, total } = plan
+    s.pos = tuple(origin)
+    this.owner.state()
+    ensure(!Object.keys(missing).length, '缺少材料 ' + JSON.stringify(missing))
+    let done = total - todo.length
+    let skipped = 0
+    let reason = ''
+    let floorOnly = plan.descend
+    if (floorOnly && todo.length) await this.walk(new G.GoalY(origin.y), 15000)
+    const attempts = new Map()
+    this.owner.progress(done, total, '起点 ' + origin)
+    while (todo.length) {
+      this.check()
+      const { pos, item, descend } = todo.shift()
+      try {
+        await this.place(pos, item, floorOnly ? origin.y : null)
+        done++
+        skipped = 0
+        this.owner.progress(done, total, '起点 ' + origin)
+      } catch (e) {
+        this.check()
+        reason = readable(e)
+        const tries = (attempts.get(pos.toString()) || 0) + 1
+        attempts.set(pos.toString(), tries)
+        if (tries < 3 && !reason.includes('支撑')) todo.unshift({ pos, item, descend })
+        else todo.push({ pos, item, descend })
+        if (++skipped >= Math.min(3 * todo.length, 48)) throw new Error('施工停在 ' + done + '/' + total + '，起点 ' + origin + '，' + reason)
+      }
+      if (descend && !skipped) {
+        const floor = new G.GoalY(origin.y)
+        await this.walk(floor, 15000)
+        floorOnly = true
+      }
+      await this.wait(sleep(110))
+    }
+    ensure(survey(this.bot, this.cfg, s).todo.length === 0, '复查发现方块缺失，请在原地续建')
+    return '已核对 ' + total + ' 块，起点 ' + origin
+  }
+
+  async craft (s) {
+    const b = this.bot
+    const id = b.registry.itemsByName[s.item]?.id
+    ensure(id != null, '未知物品')
+    let recipe = b.recipesFor(id, null, s.count, null)[0]
+    let table = null
+    if (!recipe) {
+      recipe = b.recipesFor(id, null, s.count, true)[0]
+      ensure(recipe, '材料不足或没有配方，试试 /mp recipe ' + s.item)
+      table = await this.reach(nearBlock(b, ['crafting_table']))
+    }
+    this.check()
+    const before = inventory(b)[s.item] || 0
+    for (let i = 0; i < Math.ceil(s.count / recipe.result.count); i++) {
+      this.check()
+      await this.wait(b.craft(recipe, 1, table), 15000)
+    }
+    const delta = (inventory(b)[s.item] || 0) - before
+    ensure(delta > 0, '未确认合成产物')
+    return '合成了 ' + s.item + ' ×' + delta
+  }
+
+  async produce (s) {
+    const b = this.bot
+    const make = s.op === 'make'
+    const order = make ? { [s.item]: s.count } : blueprint({ name: s.name }, this.cfg.max_blocks).totals
+    const plan = demand(b, order, make)
+    ensure(!Object.keys(plan.missing).length, '未消耗材料。仍需补齐 ' + JSON.stringify(plan.missing))
+    if (!plan.steps.length) return '蓝图材料已经备齐'
+    const table = plan.table ? await this.reach(nearBlock(b, ['crafting_table'], 16)) : null
+    for (let i = 0; i < plan.steps.length; i++) {
+      const { item, times, recipe, count } = plan.steps[i]
+      const before = inventory(b)[item] || 0
+      for (let j = 0; j < times; j++) {
+        this.check()
+        await this.wait(b.craft(recipe, 1, recipe.requiresTable ? table : null), 15000)
+      }
+      ensure((inventory(b)[item] || 0) >= before + count, '未确认合成 ' + item)
+      this.owner.progress(i + 1, plan.steps.length, item)
+    }
+    return '已合成 ' + plan.summary.map(([name, n]) => name + ' ×' + n).join('，')
+  }
+
+  async station (s) {
+    const b = this.bot
+    const smelt = s.op === 'smelt'
+    const block = await this.reach(nearBlock(b, smelt ? ['furnace'] : ['chest', 'barrel'], 12))
+    const id = b.registry.itemsByName[s.item]?.id
+    ensure(id != null, '未知物品')
+    this.check()
+    const window = await this.wait(smelt ? b.openFurnace(block) : b.openContainer(block))
+    try {
+      if (smelt) {
+        ensure(!window.inputItem() && !window.outputItem() && !window.fuelItem(), '炉子已被占用')
+        const fuel = b.inventory.items().find(i => ['coal', 'charcoal'].includes(i.name) && i.count >= Math.ceil(s.count / 8))
+        ensure(fuel && (inventory(b)[s.item] || 0) >= s.count, '缺少煤炭或原料')
+        await this.wait(window.putInput(id, null, s.count))
+        await this.wait(window.putFuel(fuel.type, null, Math.ceil(s.count / 8)))
+        return '已放入原料和燃料，产物将留在熔炉 ' + block.position
+      }
+      if (s.op === 'store') await this.wait(window.deposit(id, null, s.count))
+      else await this.wait(window.withdraw(id, null, s.count))
+      return (s.op === 'store' ? '存入 ' : '取出 ') + s.item + ' ×' + s.count
+    } finally { if (b.currentWindow === window) window.close() }
+  }
+
+  async tend () {
+    const b = this.bot
+    ensure(this.cfg.allow_dig && this.cfg.allow_build, '农作需要采掘和建造权限')
+    const list = b.findBlocks({ maxDistance: 14, count: 12, matching: block => {
+      const crop = CROPS[block?.name]
+      return crop && Number(block.getProperties().age) === crop[0]
+    }, useExtraInfo: true })
+    let done = 0
+    for (const pos of list) {
+      const block = b.blockAt(pos)
+      const crop = CROPS[block?.name]
+      if (!crop || Number(block.getProperties().age) !== crop[0]) continue
+      ensure(b.inventory.items().some(i => i.name === crop[1]), '为保证补种，请带上 ' + crop[1])
+      await this.dig(block)
+      await this.equip(crop[1])
+      await this.wait(b.placeBlock(b.blockAt(pos.offset(0, -1, 0)), up))
+      done++
+    }
+    return '已收割并补种 ' + done + ' 株'
+  }
+
+  async gear () {
+    const b = this.bot
+    const slots = { helmet: 'head', chestplate: 'torso', leggings: 'legs', boots: 'feet', shield: 'off-hand' }
+    const quality = ['netherite', 'diamond', 'iron', 'chainmail', 'golden', 'leather']
+    const worn = []
+    for (const [piece, slot] of Object.entries(slots)) {
+      this.check()
+      const dest = b.getEquipmentDestSlot(slot)
+      if (b.inventory.slots[dest]) continue
+      const choices = piece === 'shield' ? ['shield'] : quality.map(material => material + '_' + piece)
+      // Only fill empty slots with ordinary gear. Leave named/custom and enchanted items to the player.
+      const items = b.inventory.items().filter(i => !i.nbt && !i.componentMap?.size && !i.components?.length)
+      const item = choices.map(name => items.find(i => i.name === name)).find(Boolean)
+      if (!item) continue
+      await this.wait(b.equip(item, slot))
+      ensure(b.inventory.slots[dest]?.name === item.name, '服务端未确认穿戴 ' + item.name)
+      worn.push(item.name)
+    }
+    return worn.length ? '已穿戴 ' + worn.join('、') : '没有可补齐空位的普通护具或盾牌'
+  }
+
+  async player (s) {
+    const b = this.bot
+    let e = entityOf(b, s.player, s.uuid)
+    if (['come', 'give', 'follow', 'guard'].includes(s.op)) {
+      checkPoint(b, this.cfg, tuple(e.position))
+      if (s.op === 'follow' || s.op === 'guard') {
+        this.owner.setEscort(s.op, s.player, s.uuid)
+        return (s.op === 'guard' ? '开始护卫 ' : '开始跟随 ') + s.player
+      }
+      await this.walk(new G.GoalFollow(e, 2))
+      e = entityOf(b, s.player, s.uuid)
+    }
+    await this.wait(b.lookAt(e.position.offset(0, 1.3, 0), true))
+    if (s.op === 'give') {
+      ensure(e === entityOf(b, s.player, s.uuid), '接收人身份已变化')
+      ensure(e.position.distanceTo(b.entity.position) <= 3 && visible(b, e), '接收人走远或被遮挡')
+      const id = b.registry.itemsByName[s.item]?.id
+      ensure(id != null && (inventory(b)[s.item] || 0) >= s.count, '背包数量不足')
+      await this.wait(b.toss(id, null, s.count))
+      return '已向 ' + s.player + ' 抛出 ' + s.item + ' ×' + s.count
+    }
+    if (s.op === 'wave') {
+      for (let i = 0; i < 3; i++) {
+        this.check()
+        b.swingArm('right')
+        await this.wait(sleep(320))
+      }
+    }
+    return '在看 ' + s.player
+  }
+
+  async perform (s) {
+    this.check()
+    const b = this.bot
+    if (s.item != null) ensure(ITEM.test(s.item) && !Object.hasOwn(Object.prototype, s.item), '无效物品')
+    if (s.count != null) ensure(Number.isSafeInteger(s.count) && s.count > 0 && s.count <= 64, '数量越界')
+    if (s.pos) checkPoint(b, this.cfg, s.pos)
+    if (['store', 'take', 'smelt', 'use', 'interact', 'activate'].includes(s.op)) ensure(this.cfg.allow_storage, '交互已关闭')
+    switch (s.op) {
+      case 'come': case 'follow': case 'guard': case 'look': case 'give': case 'wave': return this.player(s)
+      case 'go': await this.walk(new G.GoalNear(...s.pos, 1), 85000); return '到达 ' + tuple(b.entity.position).join(' ')
+      case 'build': case 'design': return this.construct(s)
+      case 'dig': await this.dig(b.blockAt(new Vec3(...s.pos))); return '已采掘指定方块'
+      case 'place': await this.place(new Vec3(...s.pos), s.item); return '已放置 ' + s.item
+      case 'collect': return this.collect(s)
+      case 'craft': return this.craft(s)
+      case 'make': case 'prepare': return this.produce(s)
+      case 'take': case 'store': case 'smelt': return this.station(s)
+      case 'tend': return this.tend()
+      case 'command': runCommand(b, this.cfg, s.text, this.job.admin); return '指令已发送，执行结果以服务器为准'
+      case 'sleep': {
+        ensure(['overworld', 'minecraft:overworld'].includes(b.game.dimension), '只在主世界使用床')
+        const bed = b.findBlock({ matching: block => b.isABed(block), maxDistance: 24 })
+        ensure(bed, '附近没有床')
+        const target = await this.reach(bed)
+        this.check()
+        await this.wait(b.sleep(target))
+        return '已尝试入睡'
+      }
+      case 'wake': await this.wait(b.wake()); return '起床了'
+      case 'eat': {
+        const item = food(b)
+        ensure(b.food < 20 && item, '饱食度已满，或缺少安全食物')
+        await this.equip(item.name)
+        await this.wait(b.consume())
+        return '吃了 ' + item.name
+      }
+      case 'gear': return this.gear()
+      case 'equip': {
+        const armor = { helmet: 'head', chestplate: 'torso', leggings: 'legs', boots: 'feet', elytra: 'torso', shield: 'off-hand' }
+        await this.equip(s.item, armor[s.item.split('_').at(-1)] || 'hand')
+        return '已装备 ' + s.item
+      }
+      case 'activate': {
+        const block = b.blockAt(new Vec3(...s.pos))
+        ensure(block && /(?:_door|_trapdoor|_fence_gate|_button|lever|note_block|bell)$/.test(block.name), '只接受门、开关、钟和音符盒')
+        const target = await this.reach(block)
+        this.check()
+        await this.wait(b.activateBlock(target))
+        return '已交互 ' + block.name
+      }
+      case 'use': {
+        ensure(!FORBIDDEN.test(s.item) && !/bucket|flint_and_steel|bow|trident|potion|pearl|firework|charge|crystal|spawn_egg/.test(s.item), '此物品不允许自动使用')
+        await this.equip(s.item)
+        this.check()
+        b.activateItem()
+        await this.wait(sleep(900))
+        b.deactivateItem()
+        return '已使用 ' + s.item
+      }
+      case 'pickup': case 'ride': case 'interact': {
+        const e = b.nearestEntity(e => e.type !== 'player' && (s.op === 'ride' ? /boat$|minecart$|^horse$/.test(e.name) :
+          s.op === 'pickup' ? e.name === 'item' : /^(villager|wandering_trader|allay)$/.test(e.name)))
+        ensure(e && b.entity.position.distanceTo(e.position) <= 20, '附近没有可交互的目标')
+        await this.walk(new G.GoalNear(...tuple(e.position), s.op === 'pickup' ? 0 : 2))
+        if (s.op === 'pickup') return '已靠近掉落物，拾取结果请查看背包'
+        ensure(e.isValid && b.entity.position.distanceTo(e.position) <= 3, '目标已移动')
+        if (s.op === 'ride') b.mount(e)
+        else await this.wait(b.activateEntity(e))
+        return '已尝试与 ' + e.name + ' 交互'
+      }
+      case 'dismount': ensure(b.vehicle, '未在载具上'); b.dismount(); return '已尝试离开载具'
+      case 'fish': {
+        const pond = nearBlock(b, ['water'], 9)
+        await this.equip('fishing_rod')
+        await this.wait(b.lookAt(pond.position.offset(0.5, 0.4, 0.5), true))
+        await this.wait(b.fish(), 68000)
+        return '收竿了'
+      }
+      case 'attack': {
+        const e = this.owner.threat(15)
+        ensure(e, '附近没有可攻击的敌怪')
+        ensure(!['creeper', 'warden'].includes(e.name), '与高危敌怪保持距离')
+        for (let i = 0; i < 16 && e.isValid; i++) {
+          if (b.entity.position.distanceTo(e.position) > 2.9) await this.walk(new G.GoalFollow(e, 2), 9000)
+          this.check()
+          if (e.isValid) await this.wait(this.owner.strike(e, () => this.check()))
+          await this.wait(sleep(720))
+        }
+        return '战斗结束，目标' + (e.isValid ? '仍在附近' : '已离开视野')
+      }
+      case 'dance': {
+        for (let i = 0; i < 6; i++) {
+          this.check()
+          b.setControlState('sneak', i % 2 === 0)
+          await this.wait(b.look(b.entity.yaw + 0.65, i % 2 ? -0.2 : 0.15, true))
+          await this.wait(sleep(230))
+        }
+        return '跳完了'
+      }
+      default: throw new Error('未知动作 ' + s.op)
+    }
+  }
+}
+module.exports = { Skills, inventory, query, food, tuple, sleep }

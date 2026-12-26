@@ -1,0 +1,410 @@
+"""Small action language shared by local phrases, the AstrBot tool and the planner."""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from typing import Any
+
+from .settings import ITEM, NAME, Refused, Settings
+
+PLAYER = {"follow", "guard", "come", "give", "look", "wave"}
+ITEMS = {"collect", "craft", "make", "equip", "give", "smelt", "store", "take", "place", "use"}
+COUNT = {"collect", "craft", "make", "give", "smelt", "store", "take"}
+POINT = {"go", "place", "dig", "activate", "build", "design"}
+SIMPLE = {
+    "stop",
+    "stay",
+    "sleep",
+    "attack",
+    "eat",
+    "tend",
+    "fish",
+    "dance",
+    "ride",
+    "dismount",
+    "pickup",
+    "interact",
+    "wake",
+    "gear",
+}
+BUILDS = {"cabin", "bridge", "tower", "camp", "pavilion", "wall"}
+OPS = PLAYER | ITEMS | POINT | SIMPLE | {"command", "return", "prepare"}
+QUERIES = {
+    "status",
+    "inventory",
+    "nearby",
+    "players",
+    "marks",
+    "recipe",
+    "find",
+    "preview",
+    "supplies",
+    "site",
+    "scan",
+}
+MARK = re.compile(r"[\w\-]{1,20}")
+MATERIAL = {
+    "原木": "oak_log",
+    "橡木": "oak_log",
+    "橡木原木": "oak_log",
+    "木头": "oak_log",
+    "木板": "oak_planks",
+    "橡木木板": "oak_planks",
+    "圆石": "cobblestone",
+    "石头": "stone",
+    "面包": "bread",
+    "火把": "torch",
+    "土": "dirt",
+    "泥土": "dirt",
+    "煤炭": "coal",
+    "钻石": "diamond",
+    "钻石矿": "diamond_ore",
+    "铁矿": "iron_ore",
+    "铁锭": "iron_ingot",
+    "工作台": "crafting_table",
+    "熔炉": "furnace",
+    "箱子": "chest",
+    "木棍": "stick",
+    "小麦": "wheat",
+    "苹果": "apple",
+    "玻璃": "glass",
+    "木镐": "wooden_pickaxe",
+    "石镐": "stone_pickaxe",
+    "铁镐": "iron_pickaxe",
+    "木剑": "wooden_sword",
+    "石剑": "stone_sword",
+}
+ALIASES = {
+    "跟上": "follow",
+    "跟紧": "follow",
+    "跟着我走": "follow",
+    "跟上我": "follow",
+    "跟随我": "follow",
+    "跟我来": "follow",
+    "跟紧我": "follow",
+    "跟着我": "follow",
+    "跟我走": "follow",
+    "跟随": "follow",
+    "保护我一下": "guard",
+    "护送我": "guard",
+    "来我这里": "come",
+    "来我这儿": "come",
+    "快过来": "come",
+    "保护我": "guard",
+    "护卫": "guard",
+    "来我这": "come",
+    "过来": "come",
+    "到我身边": "come",
+    "停手": "stop",
+    "快停": "stop",
+    "快停下": "stop",
+    "别动": "stop",
+    "停止行动": "stop",
+    "待命": "stay",
+    "停": "stop",
+    "停止": "stop",
+    "急停": "stop",
+    "停下": "stop",
+    "别跟了": "stop",
+    "原地待命": "stay",
+    "吃饭": "eat",
+    "吃东西": "eat",
+    "睡觉": "sleep",
+    "起床": "wake",
+    "钓鱼": "fish",
+    "跳舞": "dance",
+    "挥手": "wave",
+    "看我": "look",
+    "穿好装备": "gear",
+    "穿上护甲": "gear",
+    "整备": "gear",
+    "看看资源": "scan",
+    "侦察": "scan",
+    "捡东西": "pickup",
+    "收庄稼": "tend",
+    "打怪": "attack",
+    "上船": "ride",
+    "下船": "dismount",
+    "状态": "status",
+    "你在哪": "status",
+    "背包": "inventory",
+    "背包里有什么": "inventory",
+    "你在哪里": "status",
+    "看看周围": "nearby",
+    "在线玩家": "players",
+    "附近": "nearby",
+    "玩家": "players",
+    "地标": "marks",
+    "回家": "return 家",
+    "小屋备料": "prepare cabin",
+    "缺什么材料": "supplies cabin",
+    "盖房子": "build cabin",
+    "盖个房子": "build cabin",
+    "造房子": "build cabin",
+    "搭桥": "build bridge",
+    "造塔": "build tower",
+    "扎营": "build camp",
+    "建亭子": "build pavilion",
+    "筑墙": "build wall",
+}
+
+
+def material(value: Any) -> str:
+    if not isinstance(value, str):
+        raise Refused("请提供物品或方块的英文 ID。")
+    name = MATERIAL.get(value, value.lower().removeprefix("minecraft:"))
+    if not ITEM.fullmatch(name):
+        raise Refused("未知物品名称，请用如 oak_log 的英文 ID。")
+    return name
+
+
+def integer(value: Any, lo: int, hi: int) -> int:
+    if isinstance(value, str) and re.fullmatch(r"-?\d{1,9}", value):
+        value = int(value)
+    if type(value) is not int or not lo <= value <= hi:
+        raise Refused(f"数值需为 {lo} 到 {hi} 的整数。")
+    return value
+
+
+def position(value: Any, cfg: Settings, state: dict) -> list[int]:
+    if not isinstance(value, list) or len(value) != 3:
+        raise Refused("坐标按 x y z 填写。")
+    p = [integer(v, -30000000, 30000000) for v in value]
+    if not -64 <= p[1] < 320:
+        raise Refused("高度超出 -64…319。")
+    if state.get("pos") and math.dist(p, state["pos"]) > cfg.max_range:
+        raise Refused(f"离我太远了，单次最远 {cfg.max_range} 格。")
+    return p
+
+
+def design(value: Any, limit: int) -> dict:
+    if not isinstance(value, dict):
+        raise Refused("自定义建筑需要 palette 和 layers。")
+    palette, layers = value.get("palette"), value.get("layers")
+    if (
+        not isinstance(palette, dict)
+        or not 1 <= len(palette) <= 8
+        or not all(isinstance(k, str) and re.fullmatch("[A-H]", k) for k in palette)
+    ):
+        raise Refused("调色板仅支持 A 到 H。")
+    palette = {k: material(v) for k, v in palette.items()}
+    if not isinstance(layers, list) or not 1 <= len(layers) <= 6:
+        raise Refused("蓝图需 1–6 层，从地面向上排列。")
+    count, width, depth = 0, None, None
+    for layer in layers:
+        if not isinstance(layer, list) or not 1 <= len(layer) <= 12:
+            raise Refused("每层应含 1–12 行。")
+        depth = depth or len(layer)
+        if len(layer) != depth:
+            raise Refused("每层的行数应相同。")
+        for row in layer:
+            if not isinstance(row, str) or not 1 <= len(row) <= 12 or set(row) - set(palette) - {"."}:
+                raise Refused("每行 1–12 格，仅使用调色板字符和英文句点。")
+            width = width or len(row)
+            if len(row) != width:
+                raise Refused("每一行的宽度应相同。")
+            count += len(row) - row.count(".")
+    if not 1 <= count <= limit:
+        raise Refused(f"蓝图大小应为 1–{limit} 块。")
+    return {"palette": palette, "layers": layers}
+
+
+def command(text: Any, cfg: Settings, admin: bool) -> str:
+    if not cfg.allow_commands or not admin:
+        raise Refused("游戏指令需管理员启用且由 QQ 管理员明确发起。")
+    if not isinstance(text, str) or len(text) > 115 or not re.fullmatch(r"/?[a-zA-Z0-9_ @-]+", text):
+        raise Refused("指令格式无效。")
+    t = " ".join(text.removeprefix("/").split())
+    forms = {
+        "time": r"time set (day|night|noon|midnight)",
+        "weather": r"weather (clear|rain|thunder)",
+        "tp": r"tp @s [A-Za-z0-9_]{1,16}",
+        "give": r"give @s [a-z][a-z0-9_]{0,55} (?:[1-9]|[1-5][0-9]|6[0-4])",
+        "gamemode": r"gamemode (creative|survival|adventure) @s",
+        "skin": r"skin set [A-Za-z0-9_]{1,16}",
+        "locate": r"locate (structure|biome) [a-z][a-z0-9_]{0,55}",
+    }
+    parts = t.split()
+    if parts and parts[0] in ("fill", "setblock") and parts[0] in cfg.commands and cfg.allow_build:
+        if (
+            len(parts) != (9 if parts[0] == "fill" else 6)
+            or parts[-1] != "keep"
+            or not re.fullmatch(
+                r"(?:[a-z_]+_planks|[a-z_]+_log|stone|cobblestone|stone_bricks|glass|bricks|[a-z_]+_concrete)",
+                parts[-2],
+            )
+        ):
+            raise Refused("施工指令须指定整数坐标、普通建材，并以 keep 结尾。")
+        corners = [position(parts[i : i + 3], cfg, {}) for i in range(1, len(parts) - 2, 3)]
+        if math.prod(abs(a - b) + 1 for a, b in zip(corners[0], corners[-1], strict=True)) > cfg.max_blocks:
+            raise Refused("指令施工范围超出方块预算。")
+        return t
+    if not any(re.fullmatch(forms[k], t) for k in cfg.commands if k in forms):
+        raise Refused("不在已开启的安全指令模板内。")
+    return t
+
+
+def validate(
+    actions: Any, cfg: Settings, state: dict, me: str = "", admin: bool = False, marks: dict | None = None
+) -> list[dict]:
+    if not isinstance(actions, list) or not 1 <= len(actions) <= 8:
+        raise Refused("一次可以安排 1–8 个动作。")
+    out = []
+    for a in actions:
+        if not isinstance(a, dict) or not isinstance(a.get("op"), str) or a["op"] not in OPS:
+            raise Refused("动作无法识别，请用 /mp help 查看。")
+        op = a["op"]
+        step: dict[str, Any] = {"op": op}
+        if op in {"stop", "stay", "command"} and len(actions) > 1:
+            raise Refused("停止、待命或管理指令需要单独执行。")
+        if op in ("collect", "dig", "tend") and not cfg.allow_dig:
+            raise Refused("已关闭采掘。")
+        if op in ("build", "design", "place", "tend") and not cfg.allow_build:
+            raise Refused("已关闭建造。")
+        if op in ("store", "take", "smelt", "activate", "interact", "use") and not cfg.allow_storage:
+            raise Refused("请先在面板允许容器与使用交互。")
+        if op in PLAYER:
+            p = a.get("player") or "me"
+            p = me if p in ("me", "我", "self") else p
+            if not isinstance(p, str) or not NAME.fullmatch(p):
+                raise Refused("请先 /mp bind 游戏名，或明确指定在线玩家名。")
+            if p.lower() == str(state.get("name", "")).lower():
+                raise Refused("不能把自己当作目标。")
+            step["player"] = p
+        if op in ITEMS:
+            step["item"] = material(a.get("item"))
+        if op in COUNT:
+            step["count"] = integer(a.get("count", 1), 1, 32 if op == "collect" else 64)
+        if op in POINT and (op not in ("build", "design") or a.get("pos") is not None):
+            step["pos"] = position(a.get("pos"), cfg, state)
+        if op in ("build", "prepare"):
+            name = a.get("name", "cabin")
+            if not isinstance(name, str) or name not in BUILDS:
+                raise Refused("可选建筑为 " + ", ".join(sorted(BUILDS)))
+            step["name"] = name
+        if op == "design":
+            step["design"] = design(a.get("design"), cfg.max_blocks)
+        if op == "return":
+            name = a.get("name", "家")
+            if not isinstance(name, str) or name not in (marks or {}):
+                raise Refused("没有这个地标，请用 /mp marks 查看。")
+            mark = marks[name]
+            if mark["dimension"] != state.get("dimension"):
+                raise Refused("地标位于其他维度。")
+            step = {"op": "go", "pos": position(mark["pos"], cfg, state)}
+        if op == "command":
+            step["text"] = command(a.get("text"), cfg, admin)
+        out.append(step)
+    if sum(s["op"] in ("build", "design") for s in out) > 1:
+        raise Refused("一次只安排一座建筑。")
+    return out
+
+
+def local(text: str) -> dict | None:
+    """Exact, anchored phrases only. Never execute a partial natural-language match."""
+    text = text.strip().rstrip("。！!~～").strip()
+    if not text:
+        return None
+    text = ALIASES.get(text, text)
+    if m := re.fullmatch(r"(跟随|跟着|保护|护卫|看向|去找)\s*([A-Za-z0-9_]{1,16})", text):
+        op = {
+            "跟随": "follow",
+            "跟着": "follow",
+            "保护": "guard",
+            "护卫": "guard",
+            "看向": "look",
+            "去找": "come",
+        }[m[1]]
+        return {"op": op, "player": m[2]}
+    if m := re.fullmatch(r"(查配方|寻找|查找|装备|回到)\s*([\w-]{1,32})", text):
+        op = {"查配方": "recipe", "寻找": "find", "查找": "find", "装备": "equip", "回到": "return"}[m[1]]
+        if op == "return":
+            return {"op": op, "name": m[2]}
+        if m[2] in MATERIAL or ITEM.fullmatch(m[2]):
+            return {"op": op, "item": material(m[2])}
+    match = re.fullmatch(
+        r"(?:帮我)?(挖|采集|砍|合成|给我|存入|取出|烧炼)\s*(\d{0,2})\s*(?:个|块|根|份|颗)?\s*([a-zA-Z_]+|[\u4e00-\u9fff]{1,8})",
+        text,
+    )
+    if match:
+        act, qty, item = match.groups()
+        if item not in MATERIAL and not ITEM.fullmatch(item):
+            return None
+        op = {"合成": "craft", "给我": "give", "存入": "store", "取出": "take", "烧炼": "smelt"}.get(
+            act, "collect"
+        )
+        return {"op": op, "count": qty or 1, "item": item}
+    text = re.sub(r"^(?:去|前往|走到|到)\s*(?=-?\d)", "go ", text)
+    op, *args = text.split()
+    op = op.lower()
+    if op in SIMPLE | {"status", "inventory", "nearby", "players", "marks", "scan"} and not args:
+        return {"op": op}
+    if op == "site" and len(args) in (1, 4):
+        return {"op": op, "name": args[0], "pos": args[1:] or None}
+    if op in {"recipe", "find", "preview", "supplies"} and len(args) == 1:
+        return {"op": op, "item": material(args[0])}
+    if op in PLAYER - {"give"} and len(args) <= 1:
+        return {"op": op, "player": args[0] if args else "me"}
+    if op in {"go", "dig", "activate"} and len(args) == 3:
+        return {"op": op, "pos": args}
+    if op == "place" and len(args) == 4:
+        return {"op": op, "item": args[0], "pos": args[1:]}
+    if op in COUNT and 1 <= len(args) <= (3 if op == "give" else 2):
+        return {
+            "op": op,
+            "item": args[0],
+            "count": args[1] if len(args) > 1 else 1,
+            "player": args[2] if len(args) > 2 else "me",
+        }
+    if op in {"equip", "use"} and len(args) == 1:
+        return {"op": op, "item": args[0]}
+    if op == "prepare" and len(args) == 1:
+        return {"op": op, "name": args[0]}
+    if op == "build" and len(args) in (0, 1, 4):
+        return {"op": op, "name": args[0] if args else "cabin", "pos": args[1:] or None}
+    if op == "return" and len(args) <= 1:
+        return {"op": op, "name": args[0] if args else "家"}
+    if op in {"cmd", "command"}:
+        return {"op": "command", "text": " ".join(args)}
+    return None
+
+
+def local_plan(text: str) -> list[dict] | None:
+    """Accept only complete sequences of literal actions. Never run a partial match."""
+    body = text.strip()
+    if len(body) > 600:
+        return None
+    parts = re.split(r"\s*(?:->|→|[，,、]?\s*(?:然后再?|接着|最后|再))\s*", body)
+    if len(parts) < 2:
+        return None
+    parts[0] = parts[0].removeprefix("先").strip()
+    steps = []
+    for part in parts:
+        step = local(part.strip(" ，,、"))
+        if not step:
+            return None
+        if step["op"] in QUERIES | {"command", "stop", "stay"}:
+            raise Refused("查询、游戏指令或停止需要单独发送，未执行这组动作。")
+        steps.append(step)
+    if len(steps) > 8:
+        raise Refused("最多连续安排 8 个动作。")
+    return steps
+
+
+def decode(text: str) -> dict:
+    text = re.sub(r"^\x60{3}(?:json)?\s*|\s*\x60{3}$", "", str(text).strip(), flags=re.IGNORECASE).strip()
+    if len(text) > 14000:
+        raise Refused("模型的计划过长。")
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise Refused("模型没有返回完整的 JSON 计划，未执行。") from exc
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("say", ""), str)
+        or not isinstance(data.get("actions", []), list)
+    ):
+        raise Refused("模型计划结构错误，未执行。")
+    return data

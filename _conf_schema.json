@@ -1,0 +1,275 @@
+{
+  "transport": {
+    "description": "游戏引擎位置",
+    "type": "string",
+    "default": "local",
+    "options": [
+      "local",
+      "connector"
+    ],
+    "hint": "local 在 AstrBot 主机运行，connector 由游戏所在局域网的电脑主动连接。"
+  },
+  "relay_port": {
+    "description": "内网连接器回环端口",
+    "type": "int",
+    "default": 28746,
+    "slider": {
+      "min": 1024,
+      "max": 65535,
+      "step": 1
+    }
+  },
+  "paper_channel": {
+    "description": "接收服务端聊天通道",
+    "type": "bool",
+    "default": false,
+    "hint": "需在信任的 Paper、Spigot 或 Fabric 1.21.1 服务器安装对应的可选聊天桥。"
+  },
+  "host": {
+    "description": "Minecraft 服务器地址",
+    "type": "string",
+    "default": "localhost",
+    "hint": "仅填写可达的域名、IPv4 或 IPv6，端口单独填写。"
+  },
+  "port": {
+    "description": "游戏端口",
+    "type": "int",
+    "default": 25565,
+    "slider": {
+      "min": 1,
+      "max": 65535,
+      "step": 1
+    }
+  },
+  "version": {
+    "description": "Java 版游戏版本",
+    "type": "string",
+    "default": "",
+    "hint": "留空自动识别。代理服或多版本服推荐明确指定，例如 1.21.4。"
+  },
+  "auth": {
+    "description": "游戏登录方式",
+    "type": "string",
+    "default": "offline",
+    "options": [
+      "offline",
+      "microsoft"
+    ],
+    "hint": "仅在明确允许离线登录的服务器选择 offline。正版服请使用独立微软游戏账号。"
+  },
+  "username": {
+    "description": "游戏名或正版账号标记",
+    "type": "string",
+    "default": "MinePartner",
+    "hint": "离线模式是角色名。微软登录时作为本地缓存标记，实际游戏名由账号决定。"
+  },
+  "auto_connect": {
+    "description": "加载插件后自动加入",
+    "type": "bool",
+    "default": false,
+    "hint": "默认关闭。保存配置不会主动加入，开启后下次加载插件生效。"
+  },
+  "reconnect": {
+    "description": "意外断线自动重连",
+    "type": "bool",
+    "default": true
+  },
+  "alias": {
+    "description": "游戏中的呼唤名",
+    "type": "string",
+    "default": "小方"
+  },
+  "persona": {
+    "description": "游戏人设",
+    "type": "string",
+    "default": "",
+    "_special": "select_persona",
+    "hint": "留空跟随该 QQ 会话在 AstrBot 的人设。"
+  },
+  "chat_provider": {
+    "description": "角色对话模型",
+    "type": "string",
+    "default": "",
+    "_special": "select_provider",
+    "hint": "留空跟随当前会话的聊天模型。"
+  },
+  "plan_provider": {
+    "description": "任务规划模型",
+    "type": "string",
+    "default": "",
+    "_special": "select_provider",
+    "hint": "留空跟随当前会话的聊天模型。"
+  },
+  "build_provider": {
+    "description": "建筑设计模型",
+    "type": "string",
+    "default": "",
+    "_special": "select_provider",
+    "hint": "留空跟随规划模型，再回退到当前会话的聊天模型。"
+  },
+  "replan_provider": {
+    "description": "故障重规划模型",
+    "type": "string",
+    "default": "",
+    "_special": "select_provider",
+    "hint": "留空跟随规划模型，再回退到当前会话的聊天模型。"
+  },
+  "max_calls_hour": {
+    "description": "每小时最多调用模型次数",
+    "type": "int",
+    "default": 36,
+    "slider": {
+      "min": 0,
+      "max": 600,
+      "step": 1
+    },
+    "hint": "0 关闭插件直接模型调用。AstrBot 自身的日常对话另计。"
+  },
+  "max_reply_tokens": {
+    "description": "单次最大输出 Token",
+    "type": "int",
+    "default": 360,
+    "slider": {
+      "min": 96,
+      "max": 2048,
+      "step": 1
+    }
+  },
+  "history_lines": {
+    "description": "携带近期聊天条数",
+    "type": "int",
+    "default": 8,
+    "slider": {
+      "min": 0,
+      "max": 32,
+      "step": 1
+    },
+    "hint": "0 不携带历史。仅保留各会话自己的近期片段。"
+  },
+  "memory_minutes": {
+    "description": "聊天保留分钟数",
+    "type": "int",
+    "default": 180,
+    "slider": {
+      "min": 5,
+      "max": 1440,
+      "step": 1
+    }
+  },
+  "allow_replan": {
+    "description": "失败时尝试一次新计划",
+    "type": "bool",
+    "default": true
+  },
+  "native_tool": {
+    "description": "为相关 QQ 对话提供游戏工具",
+    "type": "bool",
+    "default": true
+  },
+  "official_push": {
+    "description": "允许 QQ 官方机器人尝试主动发送",
+    "type": "bool",
+    "default": false,
+    "hint": "取决于账号权限、时窗和平台配置。关闭时可用 /mp log 补看。"
+  },
+  "legacy_chat": {
+    "description": "识别旧版或格式化公屏",
+    "type": "bool",
+    "default": false,
+    "hint": "仅适用于确认无隐私风险的服，仅展示，不接受该来源的控制请求。"
+  },
+  "allow_dig": {
+    "description": "允许采掘与收割",
+    "type": "bool",
+    "default": true
+  },
+  "allow_build": {
+    "description": "允许放置与施工",
+    "type": "bool",
+    "default": true
+  },
+  "allow_storage": {
+    "description": "允许容器与物品交互",
+    "type": "bool",
+    "default": false,
+    "hint": "包含存取、熔炼、物品使用与实体交互，请只在可信环境启用。"
+  },
+  "allow_commands": {
+    "description": "允许受限的游戏指令",
+    "type": "bool",
+    "default": false,
+    "hint": "仅允许 AstrBot 管理员主动发送或确认指定模板。请遵守服规。"
+  },
+  "command_types": {
+    "description": "指令白名单",
+    "type": "string",
+    "default": "time,weather",
+    "hint": "英文逗号分隔。可选 time,weather,tp,give,gamemode,skin,locate,fill,setblock。施工指令只允许普通建材和 keep 模式。仍受服务器权限限制。"
+  },
+  "auto_defend": {
+    "description": "自动近身防御",
+    "type": "bool",
+    "default": true
+  },
+  "auto_eat": {
+    "description": "自动进食",
+    "type": "bool",
+    "default": true
+  },
+  "retreat_hp": {
+    "description": "低血撤退阈值",
+    "type": "int",
+    "default": 7,
+    "slider": {
+      "min": 2,
+      "max": 16,
+      "step": 1
+    }
+  },
+  "follow_distance": {
+    "description": "跟随间距",
+    "type": "int",
+    "default": 3,
+    "slider": {
+      "min": 2,
+      "max": 8,
+      "step": 1
+    }
+  },
+  "max_range": {
+    "description": "单次最大目标距离",
+    "type": "int",
+    "default": 160,
+    "slider": {
+      "min": 8,
+      "max": 1024,
+      "step": 1
+    }
+  },
+  "max_blocks": {
+    "description": "单座建筑方块上限",
+    "type": "int",
+    "default": 160,
+    "slider": {
+      "min": 8,
+      "max": 512,
+      "step": 1
+    }
+  },
+  "report_tasks": {
+    "description": "回报任务结果",
+    "type": "bool",
+    "default": true
+  },
+  "view_distance": {
+    "description": "请求视距",
+    "type": "string",
+    "default": "tiny",
+    "options": [
+      "tiny",
+      "short",
+      "normal"
+    ],
+    "hint": "视距越小，客户端内存占用通常越低。"
+  }
+}

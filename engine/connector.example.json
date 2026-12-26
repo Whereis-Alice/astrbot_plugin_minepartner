@@ -1,0 +1,10 @@
+{
+  "url": "wss://example.org/minepartner",
+  "token": "REPLACE_WITH_DASHBOARD_TOKEN",
+  "host": "127.0.0.1",
+  "port": 25565,
+  "auth": "offline",
+  "username": "MinePartner",
+  "allow_commands": false,
+  "allow_storage": false
+}

@@ -1,0 +1,338 @@
+"""Small, authenticated dashboard API. Never return AstrBot credentials or raw config."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import secrets
+import shutil
+import subprocess
+from dataclasses import asdict
+
+from .engine import ROOT
+from .intent import MARK, local
+from .rooms import Journal, Peer
+from .service import Service
+from .settings import Refused, Settings, clean
+
+CONNECTION = (
+    "transport",
+    "host",
+    "port",
+    "version",
+    "username",
+    "auth",
+    "paper_channel",
+    "legacy_chat",
+    "relay_port",
+)
+PANEL = Peer("@panel", "", "dashboard", "@panel", "管理页", False, True)
+
+
+class Dashboard:
+    def __init__(self, service: Service, config):
+        self.service, self.config = service, config
+        self.schema = json.loads((ROOT.parent / "_conf_schema.json").read_text("utf-8"))
+        self.templates = json.loads((ROOT / "blueprints.json").read_text("utf-8"))
+        self.profiles_path = service.home / "servers.json"
+        self.profiles: dict[str, dict] = {}
+        if self.profiles_path.exists():
+            self.profiles = json.loads(self.profiles_path.read_text("utf-8"))
+        self.revision = secrets.token_hex(6)
+        self.lock = asyncio.Lock()
+        self.installing = None
+        self.install_message = ""
+
+    def state(self) -> dict:
+        s = self.service
+        status = s.engine.status()
+        rooms = s.rooms
+        rooms.expire()
+        entries = []
+        for r in rooms.rooms.values():
+            entries.append(
+                {
+                    "key": r.key,
+                    "title": r.title,
+                    "platform": r.platform,
+                    "private": r.private,
+                    "relay": r.relay,
+                    "control": r.control,
+                    "enabled": r.enabled,
+                    "links": [
+                        {"uid": p.uid, "name": p.nickname, "player": p.player}
+                        for p in rooms.links.get(r.key, {}).values()
+                    ],
+                    "marks": rooms.marks.get(r.key, {}),
+                }
+            )
+        checkpoint = s.resume.get(PANEL.room)
+        return {
+            **status,
+            "checkpoint": (
+                {
+                    "name": checkpoint[1][0].get("name"),
+                    "pos": checkpoint[1][0]["pos"],
+                    "dimension": checkpoint[2],
+                }
+                if checkpoint
+                else None
+            ),
+            "revision": self.revision,
+            "rooms": entries,
+            "pending": [
+                {"key": r.key, "title": r.title, "platform": r.platform} for r, _ in rooms.pending.values()
+            ],
+            "events": list(s.notes),
+            "usage": s.brain.usage(),
+            "local": s.local_count,
+            "forwarded": s.forwarded,
+            "skipped": s.skipped,
+            "thinking": len(s.brain.busy),
+            "listening": bool(s.engine.runner),
+            "paired": bool(s.engine.relay_secret),
+            "installing": bool(self.installing and not self.installing.done()),
+            "install_message": self.install_message,
+        }
+
+    def settings(self) -> dict:
+        # Names are all the page needs. Do not serialize provider objects or prompts.
+        ctx = self.service.ctx
+        providers = set()
+        for provider in ctx.get_all_providers():
+            with contextlib.suppress(AttributeError, KeyError, TypeError):
+                provider_id = provider.meta().id
+                if provider_id:
+                    providers.add(str(provider_id))
+        personas = {p["name"] for p in ctx.persona_manager.personas_v3 if p.get("name")}
+        return {
+            "settings": asdict(self.service.cfg),
+            "schema": self.schema,
+            "templates": self.templates,
+            "revision": self.revision,
+            "providers": sorted(providers),
+            "personas": sorted(personas),
+            "profiles": self.profiles,
+        }
+
+    def _offline(self) -> None:
+        engine = self.service.engine
+        if engine.active or engine.connecting or engine.desired:
+            raise Refused("请先离开游戏并取消重连，再更改连接或引擎选项。")
+        if self.installing and not self.installing.done():
+            raise Refused("正在安装引擎依赖，请稍后。")
+
+    async def _configure(self, data: dict) -> dict:
+        s = self.service
+        raw = data.get("settings")
+        old = s.cfg
+        if not isinstance(raw, dict) or set(raw) - set(asdict(old)):
+            raise Refused("未知配置字段。")
+        cfg = Settings.from_dict({**asdict(old), **raw})
+        restart = (cfg.transport, cfg.relay_port) != (old.transport, old.relay_port)
+        if cfg.engine() != old.engine() or restart:
+            self._offline()
+        changed_world = cfg.world != old.world
+        e = s.engine
+        if restart:
+            await e.shutdown()
+            e.relay_secret = ""
+        try:
+            if restart:
+                e.cfg = cfg
+                await e.initialize(autostart=False)
+            if await self.config.save_config_async(replace_config=asdict(cfg)) is False:
+                raise Refused("配置已被其他页面更新，请刷新后重试。")
+        except Exception:
+            self.config.update(asdict(old))
+            if restart:
+                await e.shutdown()
+                e.cfg = old
+                await e.initialize(autostart=False)
+            raise
+        if changed_world:
+            s.reset(s.engine.state)
+            s.rooms = s.brain.rooms = s.rooms.switch(cfg.world)
+            s.journal = s.brain.journal = Journal()
+            s.resume.clear()
+            s.notes.clear()
+            s.owner = s.job = None
+        if (cfg.persona, cfg.alias) != (old.persona, old.alias):
+            s.voices.clear()
+        s.cfg = e.cfg = s.brain.cfg = cfg
+        self.revision = secrets.token_hex(6)
+        s.note("config", "已保存配置" + ("，已切换服务器的会话和地标" if changed_world else ""))
+        return {"message": "配置已保存", "revision": self.revision}
+
+    async def _profile(self, data: dict, remove: bool) -> dict:
+        name = data.get("name")
+        if (
+            not isinstance(name, str)
+            or not MARK.fullmatch(name)
+            or name in ("__proto__", "constructor", "prototype")
+        ):
+            raise Refused("收藏名可用 1–20 个文字、数字、下划线或短横线。")
+        profiles = self.profiles.copy()
+        if remove:
+            profiles.pop(name, None)
+        else:
+            if len(profiles) >= 32 and name not in profiles:
+                raise Refused("最多收藏 32 个服务器。")
+            profiles[name] = {k: getattr(self.service.cfg, k) for k in CONNECTION}
+        temp = self.profiles_path.with_suffix(".tmp")
+        await asyncio.to_thread(temp.write_text, json.dumps(profiles, ensure_ascii=False), encoding="utf-8")
+        os.replace(temp, self.profiles_path)
+        self.profiles = profiles
+        return {"message": "已移除收藏" if remove else "当前服务器已收藏", "profiles": profiles}
+
+    async def _room(self, op: str, data: dict) -> dict:
+        s = self.service
+        key, uid = data.get("key"), data.get("uid")
+        if not isinstance(key, str) or not key:
+            raise Refused("请选择正确的会话。")
+        if op == "approve":
+            s.rooms.approve(key)
+        elif op == "reject":
+            s.rooms.pending.pop(key, None)
+        elif op == "forget":
+            s.rooms.forget(key)
+            s.journal.drop(key)
+            s.resume.pop(key, None)
+        elif op == "edit":
+            s.rooms.edit(key, data.get("relay"), data.get("control"), data.get("enabled"))
+        elif op == "unlink":
+            if not isinstance(uid, str) or uid not in s.rooms.links.get(key, {}):
+                raise Refused("没有这个绑定。")
+            await s.unlink(key, uid)
+            return {"message": "已解除角色绑定"}
+        elif op == "purge":
+            s.journal.drop(key)
+            return {"message": "已清除本会话的临时记录"}
+        if op in ("edit", "forget"):
+            scope = s.revoke(key)
+            if any(p and p.room == key and not s.rooms.can_control(p) for p in (s.owner, s.active_peer)):
+                with contextlib.suppress(Refused):
+                    await s.stop()
+            await s.flush_route(scope)
+        await s.rooms.save()
+        return {"message": "已更新会话"}
+
+    async def control(self, data: dict) -> dict:
+        if not isinstance(data, dict) or not isinstance(data.get("op"), str) or not self.service.alive:
+            raise Refused("无效的管理请求。")
+        s = self.service
+        op = data["op"]
+        if op == "stop":
+            return {"message": await s.stop()}
+        async with self.lock:
+            if op == "disconnect":
+                await s.engine.disconnect()
+                return {"message": "已离开游戏，自动重连已取消"}
+            if data.get("revision") != self.revision:
+                raise Refused("配置已在其他页面更新，请刷新后重试。")
+            if op == "connect":
+                self._offline()
+                await s.engine.start()
+                return {"message": s.engine.reason}
+            if op == "save":
+                return await self._configure(data)
+            if op in ("bookmark", "remove_bookmark"):
+                return await self._profile(data, op == "remove_bookmark")
+            if op == "rotate":
+                self._offline()
+                return {"message": "仅显示一次，请妥善保管。", "token": await s.engine.rotate()}
+            if op == "install":
+                self._offline()
+                if s.cfg.transport != "local" or not shutil.which("node") or not shutil.which("npm"):
+                    raise Refused("请先在本地模式下安装 Node.js 22+ 与 npm。")
+                self.install_message = "安装中…"
+                self.installing = asyncio.create_task(self._install())
+                return {"message": self.install_message}
+            if op in ("approve", "reject", "forget", "edit", "unlink", "purge"):
+                return await self._room(op, data)
+            if op == "site":
+                return {"site": await s.site({"name": data.get("name"), "pos": data.get("pos")})}
+            if op == "resume":
+                if "checkpoint" in data and data["checkpoint"] != self.state()["checkpoint"]:
+                    raise Refused("施工记录已变化，请重新确认。")
+                return {"message": await s.resume_build(PANEL)}
+            if op == "action":
+                if "dimension" in data and data["dimension"] != s.engine.state.get("dimension"):
+                    raise Refused("维度已变化，请重新检查工地。")
+                line = clean(data.get("action"), 180)
+                action = local(line)
+                if not action or action["op"] == "command":
+                    raise Refused("仅接受明确的本地动作。管理指令请在 QQ 中单独授权。")
+                return {"message": await s.direct(PANEL, action, line)}
+            raise Refused("未知管理操作。")
+
+    async def _install(self) -> None:
+        proc = None
+        try:
+            # No user-provided paths, arguments or registry overrides. Skip lifecycle scripts.
+            env = {
+                k: v
+                for k, v in os.environ.items()
+                if k.upper()
+                in {
+                    "PATH",
+                    "HOME",
+                    "USERPROFILE",
+                    "SYSTEMROOT",
+                    "WINDIR",
+                    "APPDATA",
+                    "LOCALAPPDATA",
+                    "TEMP",
+                    "TMP",
+                    "TMPDIR",
+                    "LANG",
+                    "LC_ALL",
+                    "NODE_EXTRA_CA_CERTS",
+                    "SSL_CERT_FILE",
+                    "HTTPS_PROXY",
+                    "NO_PROXY",
+                }
+            }
+            proc = await asyncio.create_subprocess_exec(
+                shutil.which("npm") or "npm",
+                "ci",
+                "--omit=dev",
+                "--ignore-scripts",
+                "--no-fund",
+                "--no-audit",
+                cwd=ROOT,
+                env=env,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if await asyncio.wait_for(proc.wait(), 300) or not self.service.engine.status()["dependencies"]:
+                raise Refused("安装失败")
+            proc = await asyncio.create_subprocess_exec(
+                shutil.which("node") or "node",
+                str(ROOT / "java-only.js"),
+                cwd=ROOT,
+                env=env,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if await asyncio.wait_for(proc.wait(), 45):
+                raise Refused("Java 版依赖检查失败")
+            self.install_message = "引擎依赖已就绪"
+            self.service.note("success", self.install_message)
+        except (OSError, TimeoutError, Refused, NotImplementedError, RuntimeError):
+            self.install_message = "依赖安装失败，请检查 Node 版本、目录权限或 npm 网络。"
+            self.service.note("error", self.install_message)
+        finally:
+            if proc and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.wait()
+
+    async def close(self) -> None:
+        if self.installing and not self.installing.done():
+            self.installing.cancel()
+            await asyncio.gather(self.installing, return_exceptions=True)
