@@ -25,7 +25,11 @@ function fatal (reason) {
   setTimeout(() => process.exit(reason ? 1 : 0), 90)
 }
 process.on('uncaughtException', e => fatal(readable(e)))
-process.on('unhandledRejection', e => fatal(readable(e)))
+process.on('unhandledRejection', e => {
+  const msg = String(e?.message || e || '')
+  if (/GoalChanged|PathStopped|NoPath|Timeout|Digging aborted|aborted/i.test(msg)) return
+  emit('notice', { text: '忽略异步异常：' + readable(e) })
+})
 process.on('SIGTERM', () => fatal())
 process.on('SIGINT', () => fatal())
 
@@ -43,7 +47,7 @@ function connect (args) {
   bot = mineflayer.createBot({
     host: cfg.host, port: cfg.port, version: cfg.version || false,
     auth: cfg.auth, username: cfg.username, profilesFolder: dir,
-    viewDistance: cfg.view_distance, logErrors: false, hideErrors: true, checkTimeoutInterval: 45000,
+    viewDistance: cfg.view_distance, logErrors: false, hideErrors: true, checkTimeoutInterval: 120000,
     defaultChatPatterns: false, respawn: true,
     onMsaCode: data => emit('login', { code: clean(data.user_code, 20), expires: Math.min(data.expires_in || 900, 900) })
   })
