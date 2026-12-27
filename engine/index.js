@@ -101,6 +101,7 @@ function flush () {
   try { safeChat(bot, args.text, args.to, args.uuid); lastSend = Date.now() } catch (e) { emit('notice', { text: readable(e) }) }
 }
 setInterval(flush, 150).unref()
+setInterval(() => { if (!closing) emit('ping', { t: Date.now() }) }, 20000).unref()
 function handle (method, args) {
   if (method === 'hello') return { protocol: 1, node: process.versions.node, engine: require('./package.json').version }
   if (method === 'connect') return connect(args)

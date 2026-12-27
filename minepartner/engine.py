@@ -152,6 +152,8 @@ class Engine:
         self.state = {"online": False}
         self.login = {}
         self.reason = clean(reason, 160) or "已断开"
+        import logging
+        logging.getLogger("astrbot").warning(f"[minepartner] 引擎断开: {self.reason} (failures={self.failures})")
         for fut in self.waiting.values():
             if not fut.done():
                 fut.set_exception(Refused("游戏连接已断开"))
