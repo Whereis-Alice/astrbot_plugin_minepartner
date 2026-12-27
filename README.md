@@ -4,7 +4,7 @@
 <h1 align="center">方块旅伴 · MinePartner</h1>
 <p align="center">让 QQ 里熟悉的 AstrBot 角色走进 Minecraft Java 版，和你一起玩。</p>
 <p align="center">
-  <a href="https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/download/v1.2.0/astrbot_plugin_minepartner-v1.2.0.zip">下载 AstrBot 插件</a>　·　<a href="#第一次一起玩">第一次一起玩</a>　·　<a href="#模型能用哪些工具">10 个 LLM 工具</a>　·　<a href="docs/deployment.md">安装与排错</a>
+  <a href="https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/download/v1.2.1/astrbot_plugin_minepartner-v1.2.1.zip">下载 AstrBot 插件</a>　·　<a href="#第一次一起玩">第一次一起玩</a>　·　<a href="#模型能用哪些工具">10 个 LLM 工具</a>　·　<a href="docs/deployment.md">安装与排错</a>
 </p>
 
 > **你在 QQ 群里 @ 它**　「我快饿死了，你看看包里还有没有面包，有的话过来分我两块。」<br>
@@ -27,19 +27,19 @@
 
 先确认 AstrBot **4.30.5 至 4.x** 已经能在 QQ 上正常聊天，当前聊天模型支持 **工具调用**（有些平台叫 Function Calling）。支持 NapCat、SnowLuma 的 OneBot v11 接入和 QQ 官方机器人，包括 Webhook 模式。
 
-下载 [AstrBot 插件 ZIP](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/download/v1.2.0/astrbot_plugin_minepartner-v1.2.0.zip)，在 AstrBot 的「插件管理」里上传安装。打开「方块旅伴」管理页，进入「服务器」。第一次安装会保持离线。
+下载 [AstrBot 插件 ZIP](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/download/v1.2.1/astrbot_plugin_minepartner-v1.2.1.zip)，在 AstrBot 的「插件管理」里上传安装。打开「方块旅伴」管理页，进入「服务器」。第一次安装会保持离线。
 
 | 你的情况 | 选择哪种模式 | 还要做什么 |
 | --- | --- | --- |
 | 自己的云服、朋友的服，或服主允许机器人加入的公开服，AstrBot 能直接连上 | **本地引擎** | 在运行 AstrBot 的环境装 [Node.js 22 或以上版本](https://nodejs.org/) 和 npm，点「安装引擎依赖」 |
-| 游戏服开在家里的电脑或局域网，云端 AstrBot 连不到 | **内网连接器** | 在能进服的电脑装 Node.js 和 npm，下载[电脑连接器](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/download/v1.2.0/MinePartner-Connector-v1.2.0.zip)，按[连接器教程](docs/connector.md)配对。云端可跳过 Node.js 安装 |
+| 游戏服开在家里的电脑或局域网，云端 AstrBot 连不到 | **内网连接器** | 在能进服的电脑装 Node.js 和 npm，下载[电脑连接器](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/download/v1.2.1/MinePartner-Connector-v1.2.1.zip)，按[连接器教程](docs/connector.md)配对。云端可跳过 Node.js 安装 |
 
 **通常只装插件 ZIP 就够了。** 旅伴像普通 Java 玩家一样加入服务器。Paper / Spigot 桥和 Fabric 1.21.1 桥都可选，先保持「启用可选聊天桥」关闭。只有聊天插件让旅伴认不出发言者，或需要专用聊天命令时，才请服主[按服端类型选装一个](docs/deployment.md#可选聊天桥)。
 
 ### 2. 让旅伴进入同一台服务器
 
 1. 在「服务器」填写地址和端口。比如平时用 `mc.example.org:25565` 进服，地址填 `mc.example.org`，端口填 `25565`。版本先留空。首次安装引擎依赖时建议预留 1 GB 临时空间。
-2. 正版服选「微软正版账号」，给旅伴使用**另一个拥有 Java 版的账号**，首次按提示完成微软登录。仅在服主允许时选「离线账号」并填写独立游戏名。白名单服记得让服主添加旅伴。
+2. 正版服选「微软正版账号」，给旅伴使用**另一个拥有 Java 版的账号**，首次按提示完成微软登录。仅在服主允许时选「离线账号」并填写独立游戏名，如 `Alice`。中文称呼如「爱丽丝」填在「人设与模型 → 游戏内额外呼唤名」。白名单服记得让服主添加旅伴。
 3. 点「保存设置」，回「营地」点「加入游戏」。自己也进入这台服，确认玩家列表里有旅伴。先站到它附近，后面就能试跟随了。
 
 ### 3. 让它知道游戏里的谁是你
@@ -127,7 +127,7 @@
 
 跟随、近战和避险在游戏引擎里持续运行，不会每走一步就问模型。QQ 聊天沿用 AstrBot 当前会话的模型。游戏对话、主动搭话、任务规划、建筑设计和失败重规划可以分别选用已有模型，初次使用可以留空。
 
-在「营地 → 查看明细」按今天、近 7 天、30 天或 90 天查看，支持按模型、用途和日期统计及导出 CSV。「插件直调」默认每小时最多 36 次，其中主动判断最多 4 次。「QQ 工具回合」包含实际用过游戏工具的整轮聊天，与宿主统计有重叠。缺报会标出来。详见[统计口径](docs/commands.md#token-用量)。
+在「营地 → 查看明细」按今天、近 7 天、30 天或 90 天查看，支持按模型、用途和日期统计及导出 CSV。在「人设与模型」点「两项均不限」并保存即可取消小时限额。也可以自己填次数，`-1` 不限、`0` 关闭。历史条数和单次输出 Token 可以自由调高。「QQ 工具回合」包含实际用过游戏工具的整轮聊天，与宿主统计有重叠。缺报会标出来。详见[统计口径](docs/commands.md#token-用量)。
 
 ![用量页，图中模型和用量均为演示数据](https://raw.githubusercontent.com/Whereis-Alice/astrbot_plugin_minepartner/main/docs/usage.png)
 

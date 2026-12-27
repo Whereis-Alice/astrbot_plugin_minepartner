@@ -82,7 +82,8 @@ class MinePartner(Star):
         super().__init__(context)
         self.config = config
         self.home = StarTools.get_data_dir(PLUGIN)
-        self.service = Service(context, Settings.from_dict(config), self.home, self._send)
+        # A mistyped login in AstrBot's generic editor must not lock the admin out of the plugin UI.
+        self.service = Service(context, Settings.from_dict(config, defer_login=True), self.home, self._send)
         self.panel = Dashboard(self.service, config)
 
     async def initialize(self) -> None:

@@ -79,7 +79,8 @@ class Engine:
             self.login = {}
         return {
             "state": self.state,
-            "reason": self.reason,
+            "reason": self.cfg.login_error or self.reason,
+            "login_error": self.cfg.login_error,
             "connecting": self.connecting,
             "desired": self.desired,
             "connector": self.socket is not None,
@@ -105,7 +106,7 @@ class Engine:
         self.ready = True
         self.spawn(self.events())
         self.spawn(self.watch())
-        if autostart and self.cfg.auto_connect:
+        if autostart and self.cfg.auto_connect and not self.cfg.login_error:
             self.desired = True
 
     async def events(self) -> None:
@@ -167,6 +168,8 @@ class Engine:
 
     async def start(self, manual: bool = True) -> dict:
         async with self.lock:
+            if self.cfg.login_error:
+                raise Refused(self.cfg.login_error)
             if self.connecting or self.active or (not manual and not self.desired):
                 return self.status()
             if manual:

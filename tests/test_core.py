@@ -32,7 +32,7 @@ from minepartner.native import (
 )
 from minepartner.rooms import Journal, Peer, Rooms
 from minepartner.service import Service
-from minepartner.settings import Refused, Settings, clean
+from minepartner.settings import MINIMUMS, Refused, Settings, clean
 
 UUID = "abcdeabc-1234-1234-abcd-123456789abc"
 GROUP = Peer('["bot","group","group1"]', "bot:GroupMessage:group1", "aiocqhttp", "user1", "小树", False)
@@ -152,6 +152,25 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(Settings.from_dict({"alias": "星-辰"}).alias, "星-辰")
         self.assertEqual(Settings().engine()["commands"], [])
 
+    def test_integer_inputs_have_no_policy_ceiling(self):
+        schema = json.loads((Path(__file__).resolve().parents[1] / "_conf_schema.json").read_text("utf8"))
+        self.assertEqual(set(MINIMUMS), {k for k, spec in schema.items() if spec["type"] == "int"})
+        for key, minimum in MINIMUMS.items():
+            with self.subTest(key=key):
+                spec = schema[key]
+                self.assertEqual(spec.get("slider", spec)["min"], minimum)
+                self.assertEqual(getattr(Settings.from_dict({key: minimum}), key), minimum)
+                for bad in (minimum - 1, True, 1.25, "4"):
+                    with self.assertRaises(Refused):
+                        Settings.from_dict({key: bad})
+                if key in ("port", "relay_port"):
+                    with self.assertRaises(Refused):
+                        Settings.from_dict({key: 65536})
+                else:
+                    self.assertNotIn("slider", spec)
+                    self.assertNotIn("max", spec)
+                    self.assertEqual(getattr(Settings.from_dict({key: 999999}), key), 999999)
+
     def test_settings(self):
         for host in ["home.lan", "127.0.0.1", "::1", "my.private-server.example"]:
             self.assertEqual(Settings.from_dict({"host": host}).host, host)
@@ -162,7 +181,7 @@ class ConfigTests(unittest.TestCase):
             ("username", "bad/name"),
             ("auth", "none"),
             ("version", "foo"),
-            ("max_calls_hour", 900),
+            ("max_calls_hour", -2),
             ("command_types", "stop"),
             ("alias", "/名字"),
             ("transport", "custom"),
@@ -517,7 +536,7 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.spoken())
         req = self.ctx.llm_generate.await_args.kwargs
         self.assertEqual(req["chat_provider_id"], "a-scene-model")
-        self.assertEqual(req["max_tokens"], 96)
+        self.assertEqual(req["max_tokens"], self.cfg.max_reply_tokens)
         self.assertNotIn("actions", req["system_prompt"])
         self.assertIn(self.ctx.prompt, req["system_prompt"])
         self.assertEqual(self.s.brain.usage()["scene_hour"], 1)
@@ -542,6 +561,116 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         c.last_scene -= 110
         self.assertFalse(self.cue("rescue"))
         self.assertEqual(self.s.brain.usage()["scene_hour"], 4)
+
+    async def test_unlimited_counts_both_windows_and_can_be_changed_live(self):
+        self.accompany()
+        self.ctx.respond("SKIP")
+        panel = Dashboard(self.s, FakeConfig())
+        brain = self.s.brain
+        now = time.monotonic()
+        brain.calls.extend([now] * 601)
+        brain.scenes.extend([now] * 31)
+        self.assertFalse(self.cue("dusk"))
+
+        async def limits(total, active):
+            await panel.control(
+                {
+                    "op": "save",
+                    "revision": panel.revision,
+                    "settings": {"scene_calls_hour": active, "max_calls_hour": total},
+                }
+            )
+
+        await limits(-1, -1)
+        self.assertTrue(self.cue("dusk"))
+        await self.drain()
+        self.assertFalse(self.cue("dusk"))  # Normal cooldown remains in effect.
+        await brain.think(GROUP, STATE, "一起去探险", "chat")
+        usage = panel.state()["usage"]
+        self.assertEqual((usage["limit"], usage["scene_limit"]), (-1, -1))
+        self.assertEqual((usage["hour"], usage["scene_hour"], usage["tokens"]), (603, 32, 146))
+        self.assertEqual(self.s.ledger.overview()["records"], 2)
+        await limits(603, -1)
+        self.assertFalse(brain.can_call())
+        with self.assertRaises(Refused):
+            await brain.scene(GROUP, STATE, "入夜", lambda: True)
+        await limits(-1, 32)
+        self.assertTrue(brain.can_call())
+        self.assertFalse(brain.can_call(scene=True))
+        await limits(1000, 1000)
+        self.assertTrue(brain.can_call(scene=True))
+        await limits(0, -1)
+        self.assertFalse(brain.can_call(scene=True))
+        await limits(-1, 0)
+        self.assertFalse(brain.can_call(scene=True))
+        self.assertTrue(brain.can_call())
+        self.assertEqual(self.ctx.llm_generate.await_count, 2)
+        brain.calls[0] -= 3600
+        brain.scenes[0] -= 3600
+        await limits(603, 32)
+        self.assertTrue(brain.can_call(scene=True))
+        self.assertEqual((brain.usage()["hour"], brain.usage()["scene_hour"]), (602, 31))
+
+    async def test_quota_rechecked_after_async_persona_resolution(self):
+        brain = self.s.brain
+        brain.cfg = replace(self.cfg, max_calls_hour=1, scene_calls_hour=-1)
+        pm = self.ctx.persona_manager
+        started, done = asyncio.Event(), asyncio.Event()
+
+        async def pause(*, umo, platform_name):
+            if umo == GROUP.umo:
+                started.set()
+                await done.wait()
+            return "树精", pm.personas_v3[0], False
+
+        pm.resolve_selected_persona.side_effect = pause
+        scene = asyncio.create_task(brain.scene(GROUP, STATE, "入夜", lambda: True))
+        await asyncio.wait_for(started.wait(), 2)
+        await brain.think(PRIVATE, STATE, "你好", "chat")
+        done.set()
+        with self.assertRaises(Refused):
+            await scene
+        self.ctx.llm_generate.assert_awaited_once()
+        self.assertEqual(brain.usage()["scene_hour"], 0)
+
+    async def test_high_history_and_output_reach_chat_scene_and_planning(self):
+        panel = Dashboard(self.s, FakeConfig())
+        j = self.s.journal
+        j.remember(GROUP.room, "MC", "Alex", "更改前")
+        j.remember(PRIVATE.room, "MC", "Alex", "私聊内容")
+        await panel.control(
+            {
+                "op": "save",
+                "revision": panel.revision,
+                "settings": {"history_lines": 200, "memory_minutes": 5760, "max_reply_tokens": 16384},
+            }
+        )
+        self.assertEqual(j.recent(GROUP.room, 1, 5)[0].text, "更改前")
+        for i in range(210):
+            j.remember(GROUP.room, "MC", "Alex", f"记录{i}")
+        self.assertEqual(len(j.lines[GROUP.room]), 200)
+        j.lines[GROUP.room][0].at -= 2 * 86400
+        for role in ("chat", "plan", "scene"):
+            if role == "scene":
+                self.ctx.respond("SKIP")
+                await self.s.brain.scene(GROUP, STATE, "天亮了", lambda: True)
+            else:
+                await self.s.brain.think(GROUP, STATE, "一起走吧", role)
+            req = self.ctx.llm_generate.await_args.kwargs
+            self.assertEqual(req["max_tokens"], 16384)
+            key = "最近对话，仅供参考" if role == "scene" else "近期聊天，仅供参考"
+            rows = json.loads(req["prompt"])[key]
+            self.assertEqual(len(rows), 200)
+            self.assertIn("记录10", rows[0])
+            self.assertIn("记录209", rows[-1])
+            self.assertNotIn("私聊内容", req["prompt"])
+        await panel.control(
+            {"op": "save", "revision": panel.revision, "settings": {"history_lines": 0, "memory_minutes": 1}}
+        )
+        self.assertEqual(len(j.lines[GROUP.room]), 100)
+        self.assertEqual(j.lines[GROUP.room][-1].text, "记录209")
+        self.assertFalse(self.s.brain.evidence(GROUP, STATE, "探险")["近期聊天，仅供参考"])
+        self.assertFalse(self.s.brain.scene_evidence(GROUP, STATE, "入夜")["最近对话，仅供参考"])
 
     async def test_social_turn_cannot_become_an_action(self):
         self.accompany()

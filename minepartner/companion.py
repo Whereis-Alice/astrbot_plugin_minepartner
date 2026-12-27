@@ -293,13 +293,11 @@ class Companion:
             self.cancel_scene(peer.room)
             self.last_alert = now
         else:
-            usage = s.brain.usage()
             if (
                 peer.room in s.brain.busy
                 or "scene" in s.brain.busy
                 or self.pending
-                or usage["hour"] >= cfg.max_calls_hour
-                or usage["scene_hour"] >= cfg.scene_calls_hour
+                or not s.brain.can_call(scene=True)
                 or now - self.last_scene < (50 if lively else 105)
                 or now - self.last_alert < (10 if lively else 18)
                 or now - self.last_chat.get(peer.room, -1e9) < (7 if lively else 15)

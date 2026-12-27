@@ -61,7 +61,8 @@
     "description": "游戏名或正版账号标记",
     "type": "string",
     "default": "MinePartner",
-    "hint": "离线模式是角色名。微软登录时作为本地缓存标记，实际游戏名由账号决定。"
+    "hint": "填 1–16 位英文字母、数字或下划线，如 Alice。中文称呼请填「游戏内额外呼唤名」，如 爱丽丝。微软登录时此处只作为缓存标记。",
+    "obvious_hint": true
   },
   "auto_connect": {
     "description": "加载插件后自动加入",
@@ -116,34 +117,31 @@
     "description": "每小时主动发言模型调用上限",
     "type": "int",
     "default": 4,
-    "slider": {
-      "min": 0,
-      "max": 30,
-      "step": 1
-    },
-    "hint": "与总预算同时生效，选择沉默也计一次。0 保留本地提醒，完全关闭主动模型。"
+    "hint": "-1 不限次数，0 只保留本地提醒，正整数自定次数。主动判断也计入插件直调总数，模型选择沉默也算一次。",
+    "obvious_hint": true,
+    "min": -1
+  },
+  "max_calls_hour": {
+    "description": "每小时插件直调总上限",
+    "type": "int",
+    "default": 36,
+    "hint": "-1 不限次数，0 关闭插件直调，正整数自定次数。包含主动判断、游戏对话和任务规划等。两项都填 -1 可取消全部小时限额。QQ 日常聊天另计。",
+    "obvious_hint": true,
+    "min": -1
   },
   "followup_seconds": {
     "description": "游戏公屏接话时间（秒）",
     "type": "int",
     "default": 60,
-    "slider": {
-      "min": 0,
-      "max": 180,
-      "step": 1
-    },
-    "hint": "点名后，同一名绑定玩家可在窗口内继续说话。0 关闭。"
+    "hint": "点名后，同一名绑定玩家可在窗口内继续说话。0 关闭。",
+    "min": 0
   },
   "followup_turns": {
     "description": "公屏免点名接话次数",
     "type": "int",
     "default": 3,
-    "slider": {
-      "min": 0,
-      "max": 8,
-      "step": 1
-    },
-    "hint": "仅接同一人的话。其他人插话、停下或对话结束会提前关闭窗口。0 关闭。"
+    "hint": "仅接同一人的话。其他人插话、停下或对话结束会提前关闭窗口。0 关闭。",
+    "min": 0
   },
   "plan_provider": {
     "description": "任务规划模型",
@@ -166,47 +164,26 @@
     "_special": "select_provider",
     "hint": "留空跟随规划模型，再回退到当前会话的聊天模型。"
   },
-  "max_calls_hour": {
-    "description": "每小时最多调用模型次数",
-    "type": "int",
-    "default": 36,
-    "slider": {
-      "min": 0,
-      "max": 600,
-      "step": 1
-    },
-    "hint": "0 关闭插件直接模型调用。AstrBot 自身的日常对话另计。"
-  },
   "max_reply_tokens": {
     "description": "单次最大输出 Token",
     "type": "int",
     "default": 360,
-    "slider": {
-      "min": 96,
-      "max": 2048,
-      "step": 1
-    }
+    "min": 1,
+    "hint": "默认 360。对话、主动判断和规划等插件直调都使用这个值。实际可用长度取决于所选模型。"
   },
   "history_lines": {
     "description": "携带近期聊天条数",
     "type": "int",
     "default": 8,
-    "slider": {
-      "min": 0,
-      "max": 32,
-      "step": 1
-    },
-    "hint": "0 不携带历史。仅保留各会话自己的近期片段。"
+    "hint": "默认 8 条。填 0 不携带历史。只读取当前会话在保留时间内的片段，条数越多越消耗输入 Token。",
+    "min": 0
   },
   "memory_minutes": {
     "description": "聊天保留分钟数",
     "type": "int",
     "default": 180,
-    "slider": {
-      "min": 5,
-      "max": 1440,
-      "step": 1
-    }
+    "min": 1,
+    "hint": "默认 180 分钟。聊天只保存在内存里，插件重载后清空。"
   },
   "allow_replan": {
     "description": "失败时尝试一次新计划",
@@ -279,41 +256,29 @@
     "description": "低血撤退阈值",
     "type": "int",
     "default": 7,
-    "slider": {
-      "min": 2,
-      "max": 16,
-      "step": 1
-    }
+    "min": 1,
+    "hint": "默认 7 点。原版满血为 20 点，模组服可按实际血量调整。"
   },
   "follow_distance": {
     "description": "跟随间距",
     "type": "int",
     "default": 3,
-    "slider": {
-      "min": 2,
-      "max": 8,
-      "step": 1
-    }
+    "min": 1,
+    "hint": "默认 3 格。超过玩家可见范围时，旅伴会等待重逢。"
   },
   "max_range": {
     "description": "单次最大目标距离",
     "type": "int",
     "default": 160,
-    "slider": {
-      "min": 8,
-      "max": 1024,
-      "step": 1
-    }
+    "min": 1,
+    "hint": "默认 160 格。寻路还受区块加载和地形影响。"
   },
   "max_blocks": {
     "description": "单座建筑方块上限",
     "type": "int",
     "default": 160,
-    "slider": {
-      "min": 8,
-      "max": 512,
-      "step": 1
-    }
+    "min": 1,
+    "hint": "默认 160 块。模型图纸须符合 12 × 12 × 6 的尺寸要求，施工指令还受服务器规则约束。"
   },
   "report_tasks": {
     "description": "回报任务结果",

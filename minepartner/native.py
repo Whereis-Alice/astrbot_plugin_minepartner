@@ -262,10 +262,7 @@ class Turn:
                     return "\n".join(f"{k} · {HELP[k]}" for k in keys) or "当前没有此工具。"
                 if line == "chat":
                     rows = s.journal.recent(peer.room, s.cfg.history_lines, s.cfg.memory_minutes)
-                    return (
-                        "\n".join(x.show() for x in rows if x.source in ("MC", "任务"))[-1000:]
-                        or "暂无游戏记录。"
-                    )
+                    return "\n".join(x.show() for x in rows if x.source in ("MC", "任务")) or "暂无游戏记录。"
                 query = local(line)
                 if not query or query["op"] not in QUERIES:
                     raise Refused("请提供一项有效的游戏查询。")

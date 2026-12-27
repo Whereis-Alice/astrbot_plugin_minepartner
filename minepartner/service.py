@@ -198,7 +198,7 @@ class Service:
         self.ctx, self.cfg, self.home = ctx, cfg, home
         self.send = send
         self.rooms = Rooms(home / "rooms.json", cfg.world)
-        self.journal = Journal()
+        self.journal = Journal(cfg.history_lines)
         self.ledger = Usage(home / "usage.sqlite3")
         self.brain = Brain(ctx, cfg, self.rooms, self.journal, self.ledger)
         self.engine = engine_class(cfg, home, self.on_engine)
@@ -644,7 +644,7 @@ class Service:
         ticket = self.ticket if role in ("chat", "game") else self.reserve(peer)
         epoch = self.companion.epoch(peer.room) if game else None
         snapshot = self.engine.state
-        if role in ("plan", "build", "replan") and self.cfg.max_calls_hour:
+        if role in ("plan", "build", "replan") and self.brain.can_call():
             with contextlib.suppress(Refused):
                 observed = await self.engine.rpc("query", op="observe", timeout=1.8)
                 if isinstance(observed, dict):

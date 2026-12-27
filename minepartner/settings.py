@@ -86,7 +86,7 @@ class Settings:
     view_distance: str = "tiny"
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> Settings:
+    def from_dict(cls, data: Mapping[str, Any], *, defer_login: bool = False) -> Settings:
         fields = asdict(cls())
         for k, default in fields.items():
             val = data.get(k, default)
@@ -104,17 +104,21 @@ class Settings:
             raise Refused("服务器地址请填域名或 IP，端口单独填写。")
         if not re.fullmatch(r"(?:\d{1,3}\.){1,3}\d{1,3}|", cfg.version):
             raise Refused("版本留空自动协商，或填写如 1.21.4。")
-        if cfg.auth not in ("offline", "microsoft") or not NAME.fullmatch(cfg.username):
-            raise Refused("请选择 offline 或 microsoft，游戏名或账号标记限 1–16 位字母、数字和下划线。")
+        if not defer_login and cfg.login_error:
+            raise Refused(cfg.login_error)
         if cfg.alias and not re.fullmatch(r"[\w·-]{1,32}", cfg.alias):
             raise Refused("呼唤名可留空，或填写 1–32 个文字、数字、下划线、短横线或间隔号。")
         if cfg.companion_mode not in ("quiet", "natural", "lively"):
             raise Refused("请选择安静、自然或活跃。")
         if cfg.view_distance not in ("tiny", "short", "normal"):
             raise Refused("请选择有效视距。")
-        for key, (lo, hi) in LIMITS.items():
-            if not lo <= fields[key] <= hi:
-                raise Refused(f"{key} 须在 {lo}–{hi} 之间。")
+        for key, minimum in MINIMUMS.items():
+            if fields[key] < minimum:
+                if minimum == -1:
+                    raise Refused("每小时调用次数请填 -1（不限）、0（关闭）或正整数。")
+                raise Refused(f"{key} 须为不小于 {minimum} 的整数。")
+        if cfg.port > 65535 or cfg.relay_port > 65535:
+            raise Refused("网络端口不能超过 65535。")
         if set(cfg.commands) - {
             "time",
             "weather",
@@ -130,11 +134,24 @@ class Settings:
         return cfg
 
     @property
+    def login_error(self) -> str:
+        if self.auth not in ("offline", "microsoft"):
+            return "登录方式请选择 offline（离线）或 microsoft（微软正版）。"
+        if not NAME.fullmatch(self.username):
+            return (
+                "游戏登录名或账号标记请填 1–16 位英文字母、数字或下划线，如 Alice。"
+                "中文名请填到「游戏内额外呼唤名」。"
+            )
+        return ""
+
+    @property
     def commands(self) -> list[str]:
         return [v.strip() for v in self.command_types.split(",") if v.strip()]
 
     @property
     def world(self) -> str:
+        if self.login_error:
+            return "@invalid-login"
         return f"{self.transport}/{self.host.lower()}:{self.port}/{self.username.lower()}/{self.auth}"
 
     def engine(self) -> dict:
@@ -163,18 +180,18 @@ class Settings:
         }
 
 
-LIMITS = {
-    "relay_port": (1024, 65535),
-    "port": (1, 65535),
-    "max_calls_hour": (0, 600),
-    "scene_calls_hour": (0, 30),
-    "followup_seconds": (0, 180),
-    "followup_turns": (0, 8),
-    "max_reply_tokens": (96, 2048),
-    "history_lines": (0, 32),
-    "memory_minutes": (5, 1440),
-    "retreat_hp": (2, 16),
-    "follow_distance": (2, 8),
-    "max_range": (8, 1024),
-    "max_blocks": (8, 512),
+MINIMUMS = {
+    "relay_port": 1024,
+    "port": 1,
+    "max_calls_hour": -1,
+    "scene_calls_hour": -1,
+    "followup_seconds": 0,
+    "followup_turns": 0,
+    "max_reply_tokens": 1,
+    "history_lines": 0,
+    "memory_minutes": 1,
+    "retreat_hp": 1,
+    "follow_distance": 1,
+    "max_range": 1,
+    "max_blocks": 1,
 }

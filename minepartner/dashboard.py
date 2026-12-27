@@ -166,10 +166,14 @@ class Dashboard:
         if changed_world:
             s.reset(s.engine.state)
             s.rooms = s.brain.rooms = s.rooms.switch(cfg.world)
-            s.journal = s.brain.journal = Journal()
+            s.journal = s.brain.journal = Journal(cfg.history_lines)
             s.resume.clear()
             s.notes.clear()
             s.owner = s.job = None
+        elif cfg.history_lines != old.history_lines:
+            s.journal.resize(cfg.history_lines)
+        if cfg.memory_minutes < old.memory_minutes:
+            s.journal.prune(cfg.memory_minutes)
         if (cfg.persona, cfg.alias) != (old.persona, old.alias):
             s.voices.clear()
         if old != cfg:
@@ -251,6 +255,8 @@ class Dashboard:
                 return {"message": s.engine.reason}
             if op == "save":
                 return await self._configure(data)
+            if op == "bookmark" and s.cfg.login_error:
+                raise Refused(s.cfg.login_error)
             if op in ("bookmark", "remove_bookmark"):
                 return await self._profile(data, op == "remove_bookmark")
             if op == "rotate":

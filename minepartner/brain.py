@@ -91,11 +91,22 @@ class Brain:
         self.totals = Counter()
         self.busy: set[str] = set()
 
+    def _expire_calls(self) -> None:
+        cutoff = time.monotonic() - 3600
+        for window in (self.calls, self.scenes):
+            while window and window[0] <= cutoff:
+                window.popleft()
+
+    def can_call(self, *, scene: bool = False) -> bool:
+        """Keep counting while unlimited so a live limit change respects recent usage."""
+        self._expire_calls()
+        total, active = self.cfg.max_calls_hour, self.cfg.scene_calls_hour
+        return (total == -1 or len(self.calls) < total) and (
+            not scene or active == -1 or len(self.scenes) < active
+        )
+
     def usage(self) -> dict:
-        while self.calls and self.calls[0] < time.monotonic() - 3600:
-            self.calls.popleft()
-        while self.scenes and self.scenes[0] < time.monotonic() - 3600:
-            self.scenes.popleft()
+        self._expire_calls()
         return {
             "scene_hour": len(self.scenes),
             "scene_limit": self.cfg.scene_calls_hour,
@@ -188,14 +199,14 @@ class Brain:
 
     def scene_evidence(self, peer: Peer, state: dict, event: str) -> dict:
         link = self.rooms.link(peer)
-        rows = self.journal.recent(peer.room, min(self.cfg.history_lines, 6), min(8, self.cfg.memory_minutes))
+        rows = self.journal.recent(peer.room, self.cfg.history_lines, self.cfg.memory_minutes)
         return {
             "刚刚发生": event,
             "同伴游戏名": link.player if link else "",
             "我": {k: state.get(k) for k in ("hp", "food", "time", "rain")},
             "最近对话，仅供参考": [
                 f"{x.author}：{x.text[:64]}" for x in rows if x.source in ("旅伴", "MC", "QQ")
-            ][-4:],
+            ],
         }
 
     async def _complete(
@@ -205,7 +216,7 @@ class Brain:
         key = "scene" if scene else peer.room
         if key in self.busy or (scene and peer.room in self.busy) or len(self.busy - {"scene"}) >= 3:
             raise Refused("上个请求还在规划，可以直接说「停下」或稍后再试。")
-        if self.usage()["hour"] >= self.cfg.max_calls_hour:
+        if not self.can_call(scene=scene):
             raise Refused("本小时的模型额度已用完，跟随、采集等本地动作仍可用。")
         if not scene and not self.journal.allow(("llm", peer.room, peer.uid), 5, 50):
             raise Refused("请给我一点时间，稍后再安排新计划。")
@@ -282,15 +293,15 @@ class Brain:
                     if failure:
                         evidence["刚才遇到的问题"] = clean(failure)
                         system += "上次行动失败，仅允许尝试一次不同方案。禁止重复已完成的部分，不能绕过保护，无法解决就说明需要什么。"
-                if self.usage()["hour"] >= self.cfg.max_calls_hour:
-                    raise Refused("已到达本小时模型调用上限。")
                 if self.cfg is not cfg or (guard and not guard()):
                     raise StaleTurn("本轮对话已结束。")
+                # Provider/persona resolution can yield to a request in another room.
+                if not self.can_call(scene=scene):
+                    raise Refused("已到达本小时模型调用上限。")
+                now = time.monotonic()
                 if scene:
-                    if len(self.scenes) >= self.cfg.scene_calls_hour:
-                        return ""
-                    self.scenes.append(time.monotonic())
-                self.calls.append(time.monotonic())
+                    self.scenes.append(now)
+                self.calls.append(now)
                 self.totals[role] += 1
                 res = None
                 status = "failed"
@@ -299,7 +310,7 @@ class Brain:
                         chat_provider_id=provider,
                         prompt=dump(evidence),
                         system_prompt=system,
-                        max_tokens=min(96, self.cfg.max_reply_tokens) if scene else self.cfg.max_reply_tokens,
+                        max_tokens=self.cfg.max_reply_tokens,
                     )
                     if field(res, "role") != "err":
                         status = "completed"

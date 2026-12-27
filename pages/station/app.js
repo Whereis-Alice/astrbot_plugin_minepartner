@@ -21,7 +21,7 @@ const icons = {
 }
 const groups = {
   server: 'transport auth host port username version view_distance relay_port paper_channel legacy_chat auto_connect reconnect',
-  brain: 'alias persona companion_mode scene_calls_hour followup_seconds followup_turns chat_provider scene_provider plan_provider build_provider replan_provider max_calls_hour max_reply_tokens history_lines memory_minutes allow_replan native_tool native_snapshot official_push',
+  brain: 'alias persona companion_mode followup_seconds followup_turns scene_calls_hour max_calls_hour chat_provider scene_provider plan_provider build_provider replan_provider max_reply_tokens history_lines memory_minutes allow_replan native_tool native_snapshot official_push',
   rules: 'follow_distance retreat_hp max_range max_blocks auto_eat auto_defend allow_dig allow_build allow_storage allow_commands command_types report_tasks'
 }
 const options = { quiet: '安静', natural: '自然', lively: '活跃', local: '本地引擎 · AstrBot 主机', connector: '内网连接器 · 电脑', offline: '离线账号', microsoft: '微软正版账号', tiny: '极小', short: '较小', normal: '普通' }
@@ -107,6 +107,17 @@ function renderForm (id) {
   for (const k of keys) {
     const heading = { companion_mode: '同行时怎样聊天', chat_provider: '模型分工', max_reply_tokens: '回复与记忆', native_tool: 'QQ 自然聊天' }[k]
     if (heading) form.append(el('h3', heading, 'wide formHeading'))
+    if (k === 'scene_calls_hour') {
+      const limits = value => {
+        for (const name of ['scene_calls_hour', 'max_calls_hour']) {
+          const field = form.elements.namedItem(name)
+          field.value = value ?? config.schema[name].default
+          field.dispatchEvent(new Event('input', { bubbles: true }))
+        }
+      }
+      form.append(div('wide formHeading row between', el('span', '近一小时调用次数'),
+        div('row', btn('两项均不限', () => limits(-1), 'link'), btn('恢复默认次数', () => limits(), 'link'))))
+    }
     const spec = config.schema[k]
     const value = config.settings[k]
     let input
@@ -123,13 +134,25 @@ function renderForm (id) {
       input.type = spec.type === 'int' ? 'number' : spec.type === 'bool' ? 'checkbox' : 'text'
       if (input.type === 'checkbox') input.checked = value
       else input.value = value
-      if (spec.slider) { Object.assign(input, spec.slider); input.required = true }
+      if (input.type === 'number') {
+        Object.assign(input, spec.slider || { min: spec.min, step: 1 })
+        input.required = true
+        input.oninput = () => input.setCustomValidity(input.value && !Number.isSafeInteger(input.valueAsNumber) ? '请输入浏览器可精确表示的整数' : '')
+      }
+      if (k === 'username') {
+        input.required = true
+        input.pattern = '[A-Za-z0-9_]{1,16}'
+        input.title = spec.hint
+        input.oninput = () => input.setCustomValidity(input.validity.patternMismatch || !input.value ? spec.hint : '')
+        input.oninput()
+      }
       if (k === 'alias') input.placeholder = '留空，沿用人设与游戏名'
       if (k === 'version') input.placeholder = '自动识别'
       if (k === 'host') input.placeholder = 'mc.example.org'
     }
     input.name = k
-    const label = el('label', null, spec.type === 'bool' ? 'toggle' : k === 'command_types' ? 'wide' : '')
+    if (k === 'auth') input.required = true
+    const label = el('label', null, spec.type === 'bool' ? 'toggle' : ['command_types', 'companion_mode'].includes(k) ? 'wide' : '')
     const title = el('span', spec.description)
     if (spec.hint && spec.type === 'bool') title.append(el('small', spec.hint))
     if (spec.type === 'bool') label.append(input, title)
@@ -169,6 +192,7 @@ function renderProfiles () {
         if (!node) continue
         if (node.type === 'checkbox') node.checked = value
         else node.value = value
+        node.dispatchEvent(new Event('input', { bubbles: true }))
       }
       form.oninput()
       toast('已填入连接信息，保存后切换')
@@ -204,6 +228,7 @@ function renderRuntime () {
     root.append(el('p', '仅监听 127.0.0.1。连接器配置中的地址须指向本机隧道或 WSS 反代。'), rotate)
     if (!state.connector) hint = '内网连接器尚未上线，请在游戏所在网络启动连接器。'
   }
+  if (state.login_error) hint = state.login_error
   $('setup').hidden = !hint
   if (hint) $('setup').replaceChildren(hint, btn('查看设置', () => nav('server')))
 }
@@ -264,6 +289,9 @@ function progress (value, max, title) {
   bar.value = value
   return bar
 }
+function quotaText (limit) {
+  return limit === -1 ? '次 · 不限' : limit === 0 ? '次 · 已关闭' : '/ ' + limit + ' 次'
+}
 function render () {
   const b = state.state
   const cfg = config.settings
@@ -276,10 +304,10 @@ function render () {
   $('connection').classList.toggle('online', !!online)
   $('edition').textContent = 'JAVA ' + (b.version || cfg.version || 'EDITION')
   $('hello').textContent = online ? nickname + ' 正在冒险' : active ? nickname + ' 正准备出发' : nickname + ' 在营地待命'
-  $('reason').textContent = serverTitle() + '　·　' + (online ? (b.name + '　' + b.time + (b.rain ? '，下雨' : '')) : state.reason + (state.retry ? '（' + state.retry + ' 秒）' : ''))
+  $('reason').textContent = serverTitle() + '　·　' + (online ? (b.name + '　' + b.time + (b.rain ? '，下雨' : '')) : state.login_error ? '请检查登录设置' : state.reason + (state.retry ? '（' + state.retry + ' 秒）' : ''))
   $('connect').querySelector('span').textContent = active ? '离开游戏' : '加入游戏'
   $('connect').querySelector('i').replaceChildren(icon(active ? 'square' : 'play'))
-  $('connect').disabled = !active && (state.installing || (cfg.transport === 'local' ? !state.node || !state.dependencies : !state.paired))
+  $('connect').disabled = !active && (state.login_error || state.installing || (cfg.transport === 'local' ? !state.node || !state.dependencies : !state.paired))
   $('panic').disabled = !online && !state.thinking
   $('login').hidden = !state.login?.code
   $('login').querySelector('code').textContent = state.login?.code || ''
@@ -296,15 +324,19 @@ function render () {
   $('relay').replaceChildren(joined.length ? line('已启用 ' + joined.length + ' 个会话', '转发 ' + state.forwarded + ' 条 · 跳过 ' + state.skipped + ' 条') : blank('尚未接入 QQ。发送 /mp apply 开始配对。'))
   const u = state.usage
   const meter = el('div', u.hour, 'meter')
-  meter.append(el('small', '/ ' + u.limit + ' 次 · 近一小时插件直调'))
+  meter.append(el('small', quotaText(u.limit) + ' · 近一小时插件直调'))
   const today = u.today
   const tokens = !today ? u.tokens.toLocaleString() : today.reported ? today.total.toLocaleString() : today.records ? '未报告' : '—'
-  $('usage').replaceChildren(meter, progress(u.hour, u.limit, '插件直接调用次数'), div('usageGrid', div('', el('small', '本次本地处理'), el('b', state.local + ' 次')), div('', el('small', today ? '今日已报告 Token' : '本次已报告 Token'), el('b', tokens))))
+  $('usage').replaceChildren(meter)
+  if (u.limit > 0) $('usage').append(progress(u.hour, u.limit, '插件直接调用次数'))
+  $('usage').append(div('usageGrid', div('', el('small', '本次本地处理'), el('b', state.local + ' 次')), div('', el('small', today ? '今日已报告 Token' : '本次已报告 Token'), el('b', tokens))))
   if (today?.error || today?.records > today?.reported || today?.partial) $('usage').append(el('small', today.error ? '用量存储异常，详见明细' : '今日有未完整报告的用量', 'warning'))
   if (current === 'report') loadReport()
   $('modelUsage').replaceChildren(...Object.entries(roles).map(([k, v]) => line(v, (u.calls[k] || 0) + ' 次')), line('报告用量的请求', u.reported + ' 次'), line('已报告 Token', u.tokens.toLocaleString()))
   const social = u.social || {}
-  const sceneUsage = (u.scene_hour || 0) + ' / ' + (u.scene_limit ?? cfg.scene_calls_hour) + ' 次'
+  const sceneLimit = u.scene_limit ?? cfg.scene_calls_hour
+  const sceneUsage = (u.scene_hour || 0) + ' ' + (u.limit === 0 ? '次 · 直调已关闭'
+    : sceneLimit === -1 && u.limit > 0 ? '次 · 仅受总额限制' : quotaText(sceneLimit))
   const chatMode = options[state.companion_mode || cfg.companion_mode] || '自然'
   $('social').replaceChildren(line('当前陪伴模式', chatMode), line('近一小时主动判断', sceneUsage),
     line('主动开口', (social.spoken || 0) + ' 次'), line('本地即时提醒', (social.instant || 0) + ' 次'),

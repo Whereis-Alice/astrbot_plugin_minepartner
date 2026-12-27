@@ -1,6 +1,6 @@
 name: MinePartnerBridge
 main: org.minepartner.bridge.MinePartnerBridge
-version: 1.2.0
+version: 1.2.1
 api-version: '1.20'
 author: Whereis-Alice
 description: Optional outgoing chat channel for MinePartner

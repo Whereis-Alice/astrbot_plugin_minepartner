@@ -95,21 +95,38 @@ class Line:
 
 
 class Journal:
-    def __init__(self) -> None:
+    def __init__(self, history_lines: int = 0) -> None:
         self.lines: dict[str, deque[Line]] = {}
+        self.capacity = max(100, history_lines)
         self.seen: dict[tuple, float] = {}
         self.rates: dict[tuple, deque] = {}
 
+    def resize(self, history_lines: int) -> None:
+        # Keep a small local log for /mp log and snapshots even with model history off.
+        self.capacity = max(100, history_lines)
+        for rows in self.lines.values():
+            while len(rows) > self.capacity:
+                rows.popleft()
+
     def remember(self, key: str, source: str, author: str, text: str) -> None:
-        self.lines.setdefault(key, deque(maxlen=100)).append(
-            Line(int(time.time()), source, clean(author, 48), clean(text, 420))
-        )
+        rows = self.lines.setdefault(key, deque())
+        rows.append(Line(int(time.time()), source, clean(author, 48), clean(text, 420)))
+        if len(rows) > self.capacity:
+            rows.popleft()
 
     def recent(self, key: str, n: int, minutes: int) -> list[Line]:
         if n <= 0:
             return []
         cutoff = time.time() - minutes * 60
-        return [row for row in self.lines.get(key, ()) if row.at >= cutoff][-n:]
+        result = []
+        for row in reversed(self.lines.get(key, ())):
+            if row.at < cutoff:
+                continue
+            result.append(row)
+            if len(result) == n:
+                break
+        result.reverse()
+        return result
 
     def prune(self, minutes: int) -> None:
         cutoff = time.time() - minutes * 60

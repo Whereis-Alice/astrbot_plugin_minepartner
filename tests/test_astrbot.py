@@ -612,6 +612,35 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("失效", await self.plugin.minepartner_action(ev, "guard"))
         self.assertIsNone(svc.job)
 
+    async def test_invalid_login_keeps_view_available_and_blocks_start_until_repaired(self):
+        from astrbot.api import AstrBotConfig
+
+        home = Path(self.cfg.config_path).parent / "recovery"
+        home.mkdir()
+        cfg = AstrBotConfig(str(home / "settings.json"), schema=self.cfg.schema)
+        cfg.update({"username": "爱丽丝", "alias": "爱丽丝", "auto_connect": True})
+        with patch.object(self.m.StarTools, "get_data_dir", return_value=home):
+            bot = self.m.MinePartner(self.ctx, cfg)
+            await bot.initialize()
+        self.addAsyncCleanup(bot.terminate)
+        panel = bot.panel
+        self.assertIn("额外呼唤名", panel.state()["login_error"])
+        self.assertFalse(panel.state()["desired"])
+        with self.assertRaisesRegex(self.m.Refused, "额外呼唤名"):
+            await panel.control({"op": "connect", "revision": panel.revision})
+        self.assertIsNone(bot.service.engine.proc)
+        await panel.control(
+            {
+                "op": "save",
+                "revision": panel.revision,
+                "settings": {"username": "Alice", "auto_connect": False},
+            }
+        )
+        self.assertEqual(panel.settings()["settings"]["alias"], "爱丽丝")
+        self.assertFalse(panel.state()["login_error"])
+        self.assertFalse(panel.state()["desired"])
+        self.ctx.llm_generate.assert_not_called()
+
     async def test_view_bridge(self):
         from astrbot.api.web import PluginRequest, bind_request_context
         from starlette.requests import Request
@@ -632,8 +661,19 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         data = json.loads(resp.body)["data"]
         self.assertFalse(data["state"]["online"])
 
+        settings = {
+            "alias": "方灯",
+            "max_calls_hour": -1,
+            "scene_calls_hour": -1,
+            "history_lines": 250,
+            "max_reply_tokens": 16384,
+            "memory_minutes": 10080,
+            "followup_seconds": 900,
+            "followup_turns": 99,
+        }
+
         async def receive():
-            payload = {"op": "save", "revision": data["revision"], "settings": {"alias": "方灯"}}
+            payload = {"op": "save", "revision": data["revision"], "settings": settings}
             return {"type": "http.request", "body": json.dumps(payload).encode()}
 
         req = Request(
@@ -649,7 +689,10 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         with bind_request_context(PluginRequest(req)):
             response = await self.plugin.control()
         self.assertEqual(json.loads(response.body)["status"], "ok")
-        self.assertEqual(json.loads(Path(self.cfg.config_path).read_text("utf-8-sig"))["alias"], "方灯")
+        saved = json.loads(Path(self.cfg.config_path).read_text("utf-8-sig"))
+        self.assertEqual({k: saved[k] for k in settings}, settings)
+        self.assertEqual(self.plugin.panel.state()["usage"]["limit"], -1)
+        self.assertEqual(self.plugin.service.journal.capacity, 250)
         await self.plugin.terminate()
         self.assertFalse(self.ctx.registered_web_apis)
         self.assertFalse(self.plugin.service.engine.tasks)
