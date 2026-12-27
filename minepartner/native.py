@@ -65,8 +65,8 @@ BY_OP = {op: tool for tool, ops in DOMAINS.items() for op in ops}
 HELP = {
     ACTION: "follow/come/look/wave [玩家]，go/face x y z，return 地标，revisit 方块，wait 1–10秒，jump/dance/sleep/wake/ride/dismount/stay/stop。跨类用 -> 串联最多8步，每类须获授权。",
     COMBAT: "guard [玩家] 守在身边，attack [敌怪ID] 限范围追击，clear 1–5 [敌怪ID]，disengage 脱战跟随，retreat 后撤。仅普通敌怪。",
-    CRAFT: "craft 物品 数量 直接做，make 物品 数量 自动做中间材料。先查 needs 物品 数量，例如 needs wooden_pickaxe 1。数量指产物数。明确允许放工作台时可用 make wooden_pickaxe 1 bench，另需建造。",
-    GATHER: "collect 方块 数量（1–32），dig x y z，tend 收割并补种（还需建造）。",
+    CRAFT: "craft 物品 数量 直接做，make 物品 数量 自动做中间材料。先查 needs 物品 数量。planks 指任意普通原木做木板。数量指产物数。明确允许放工作台时可用 make wooden_pickaxe 1 bench，另需建造。",
+    GATHER: "collect 方块 数量（1–32），泛指木头请用 collect logs 3，只采带相应树冠的树干。dig x y z，tend 收割并补种（还需建造）。",
     ITEMS: "give 物品 数量 [玩家]，equip 物品，gear 补齐护甲和盾，eat 吃饭，pickup 捡起，fish 钓鱼。",
     INTERACT: "contents 查看附近箱子，store/take/smelt 物品 数量，use 物品，activate x y z，interact 与附近村民等互动。",
     BUILD: "prepare（还需合成）/build 建筑名 [x y z]，place 方块 x y z，resume，自定义 design JSON。内置 cabin/bridge/tower/wall/camp/pavilion。",
@@ -142,6 +142,9 @@ def instructions(s: Service, peer: Peer, text: str, names: set[str]) -> str:
         result += "发言仅给绑定角色。" if peer.private else "游戏发言会公开。"
         if room.relay == "all":
             result += "普通回复已同步，无需重复发言。"
+    if QUERY in names and (topic := s.companion.recent_recipe(peer)):
+        count = " " + str(topic["count"]) if "count" in topic else ""
+        result += f"若追问刚才的材料，重新查 {topic['op']} {topic['item']}{count}。"
     if PROPOSE in names:
         result += "可建议的指令类型：" + ",".join(s.cfg.commands) + "。"
     if (

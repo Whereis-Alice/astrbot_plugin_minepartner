@@ -15,6 +15,8 @@ const out = msg => process.stdout.write(JSON.stringify(msg) + '\n')
 let peer
 let stock = Array(46).fill(null)
 let workshopOnly = false
+let woodland = false
+let denied = false
 const items = ['oak_log', 'oak_planks', 'glass', 'cobblestone', 'stone_bricks', 'oak_fence', 'iron_axe', 'iron_pickaxe']
 const Item = require('prismarine-item')(version)
 const stacks = items.map(name => new Item(data.itemsByName[name].id, data.itemsByName[name].stackSize))
@@ -58,7 +60,10 @@ server.on('playerJoin', client => {
     items: [...grid, ...stock.slice(9, 45)].map(i => Item.toNotch(i)), carriedItem: Item.toNotch(null) })
   function resolveRecipe (id) {
     const pattern = grid.slice(1).map(i => i?.name || '').join(',')
-    if (!id && grid.filter(Boolean).length === 1 && grid.some(i => i?.name === 'oak_log')) return ['oak_planks', 4]
+    if (!id && grid.filter(Boolean).length === 1) {
+      const input = grid.find(Boolean).name
+      if (['oak_log', 'spruce_log', 'birch_log'].includes(input)) return [input.replace('_log', '_planks'), 4]
+    }
     if (!id && pattern === 'oak_planks,,oak_planks,,,,,,') return ['stick', 4]
     if (!id && pattern === 'oak_planks,oak_planks,oak_planks,oak_planks,,,,,') return ['crafting_table', 1]
     if (id === 1 && pattern === 'oak_planks,oak_planks,oak_planks,,stick,,,stick,') return ['wooden_pickaxe', 1]
@@ -121,9 +126,19 @@ server.on('playerJoin', client => {
     const { x, y, z } = packet.location
     const key = new Vec3(x,y,z).toString()
     if (packet.status === 2 && placed.has(key)) {
+      const block = placed.get(key)
+      if (denied) {
+        client.write('block_change', { location: packet.location, type: data.blocksByName[block].defaultState })
+        return out({ refused: key })
+      }
       placed.delete(key)
       client.write('block_change', { location: packet.location, type: 0 })
       out({ dug: key })
+      if (woodland && ['spruce_log', 'birch_log'].includes(block)) {
+        const slot = block === 'birch_log' ? 37 : 38
+        stock[slot] = new Item(data.itemsByName[block].id, 1)
+        client.write('set_slot', { windowId: 0, stateId: 3, slot, item: Item.toNotch(stock[slot]) })
+      }
     }
   })
   client.on('use_entity', p => { if (p.mouse === 1) out({ attack: p.target }) })
@@ -141,6 +156,13 @@ const input = require('node:readline').createInterface({ input: process.stdin })
 input.on('line', line => {
   const { op, text } = JSON.parse(line)
   if (!peer) return
+  if (op === 'denyDig') { denied = true; return }
+  if (op === 'forest') {
+    woodland = workshopOnly = true
+    stock = Array(46).fill(null)
+    stock[36] = new Item(data.itemsByName.iron_axe.id, 1)
+    return peer.write('window_items', { windowId: 0, stateId: 1, items: stock.map(item => Item.toNotch(item)), carriedItem: Item.toNotch(null) })
+  }
   if (op === 'logs') {
     workshopOnly = true
     stock = Array(46).fill(null)

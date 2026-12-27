@@ -6,13 +6,62 @@ const { goals: G } = require('mineflayer-pathfinder')
 const { AIR, DANGER, HOSTILE, FORBIDDEN, SENSITIVE, ITEM, checkPoint, ensure, findPlayer, uuidOf, visible, runCommand, readable } = require('./safety')
 const { blueprint, survey } = require('./blueprints')
 const { watchDelivery } = require('./delivery')
-const { inventory, optionsFor, demand, supplies, craftPlan, planBench, freeBenchSite } = require('./workshop')
+const { inventory, optionsFor, demand, supplies, craftPlan, planBench, freeBenchSite, treeLogs, plankPlan } = require('./workshop')
 
 const EDIBLE = ('cooked_beef cooked_porkchop golden_carrot cooked_mutton cooked_chicken cooked_salmon ' +
   'bread baked_potato cooked_cod cooked_rabbit carrot apple melon_slice sweet_berries glow_berries potato dried_kelp').split(' ')
 const CROPS = { wheat: [7, 'wheat_seeds'], carrots: [7, 'carrot'], potatoes: [7, 'potato'], beetroots: [3, 'beetroot_seeds'] }
 const up = new Vec3(0, 1, 0)
 const sides = [up, new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)]
+// For unspecified wood use a conservative hint of a tree, not the nearest log in a wall.
+// This cannot prove ownership. Named block harvesting still uses the explicit block ID.
+function underCanopy (bot, block) {
+  if (!treeLogs.includes(block?.name) || block.getProperties?.()?.axis !== 'y') return false
+  const leaves = block.name.replace(/_log$/, '_leaves')
+  for (let h = 0; h <= 8; h++) {
+    const trunk = block.position.offset(0, h, 0)
+    const part = bot.blockAt(trunk, false)
+    if (part?.name !== block.name || part.getProperties?.()?.axis !== 'y') break
+    for (const d of sides) {
+      const pos = trunk.plus(d)
+      const leaf = bot.blockAt(pos, false)
+      if (leaf?.name !== leaves || String(leaf.getProperties?.()?.persistent) !== 'false') continue
+      if (inspect(bot, pos)?.name === leaves) return true
+    }
+  }
+  return false
+}
+// Mineflayer predicts air locally at the end of dig(). Wait for a matching
+// inbound server update as well. A sequence acknowledgement alone says nothing
+// about a protection plugin accepting the edit. Stop the batch if unsure.
+class DigUnconfirmed extends Error {}
+function watchDig (bot, pos) {
+  let resolve, confirmed = false
+  const answer = new Promise(done => { resolve = done })
+  function update (id) {
+    confirmed = id === 0 || AIR.has(bot.registry.blocksByStateId?.[id]?.name)
+    if (confirmed) resolve()
+  }
+  function single (packet) {
+    const p = packet.location
+    if (p && p.x === pos.x && p.y === pos.y && p.z === pos.z) update(packet.type)
+  }
+  function multi (packet) {
+    const section = packet.chunkCoordinates
+    if (!section || section.x !== (pos.x >> 4) || section.y !== (pos.y >> 4) || section.z !== (pos.z >> 4)) return
+    const offset = ((pos.x & 15) << 8) | ((pos.z & 15) << 4) | (pos.y & 15)
+    for (const record of packet.records) {
+      const n = Number(record)
+      if (Number.isSafeInteger(n) && (n & 4095) === offset) update(n >>> 12)
+    }
+  }
+  bot._client.on('block_change', single)
+  bot._client.on('multi_block_change', multi)
+  return { answer, confirmed: () => confirmed, close () {
+    bot._client.off('block_change', single)
+    bot._client.off('multi_block_change', multi)
+  } }
+}
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 function tuple (v) { return [Math.floor(v.x), Math.floor(v.y), Math.floor(v.z)] }
 function food (bot) {
@@ -76,7 +125,7 @@ function query (bot, cfg, args) {
     const entities = query(bot, cfg, { op: 'nearby' }).slice(0, 6)
     const blocks = []
     const groups = [ ['crafting_table', 'furnace', 'chest', 'barrel', 'white_bed', 'red_bed'],
-      ['oak_log', 'spruce_log', 'birch_log', 'jungle_log', 'cherry_log', 'acacia_log', 'dark_oak_log', 'mangrove_log'],
+      treeLogs,
       ['coal_ore', 'iron_ore', 'copper_ore', 'diamond_ore', 'deepslate_diamond_ore', 'deepslate_iron_ore', 'ancient_debris'], ['water', 'lava', 'wheat', 'carrots', 'potatoes'] ]
     const seen = new Set()
     for (const group of groups) {
@@ -188,7 +237,7 @@ class Skills {
     await this.wait(b.equip(item, hand))
   }
 
-  async dig (block) {
+  async dig (block, tree = false) {
     const bot = this.bot
     ensure(this.cfg.allow_dig && block?.diggable && !SENSITIVE.test(block.name) && !FORBIDDEN.test(block.name), '目标不可采掘或已受保护')
     const b = await this.reach(block)
@@ -205,40 +254,67 @@ class Skills {
     if (bot.game.gameMode !== 'creative') ensure(b.canHarvest(bot.heldItem?.type ?? null), '缺少合适的采掘工具')
     this.check()
     ensure(bot.canDigBlock(b), '无法触及目标')
-    await this.wait(bot.dig(b, true, 'raycast'), 24000)
-    ensure(bot.blockAt(pos)?.name !== b.name, '服务端未确认破坏')
+    if (tree) ensure(underCanopy(bot, inspect(bot, pos)), '靠近后看不到匹配树冠，已停手')
+    const receipt = watchDig(bot, pos)
+    try {
+      await this.wait(bot.dig(b, true, 'raycast'), 24000)
+      if (!receipt.confirmed()) await this.wait(receipt.answer, 2200)
+      ensure(receipt.confirmed() && AIR.has(bot.blockAt(pos)?.name), '目标方块未消失')
+    } catch (err) {
+      if (bot.targetDigBlock?.position?.equals(pos)) bot.stopDigging()
+      this.check()
+      throw new DigUnconfirmed('未确认采掘结果，已停手。请检查领地权限或目标位置 ' + tuple(pos).join(' '))
+    } finally {
+      receipt.close()
+    }
   }
 
   async collect (s) {
     const b = this.bot
-    const id = b.registry.blocksByName[s.item]?.id
-    ensure(id != null && id !== 0, '请指定要采集的方块 ID')
+    const tree = s.item === 'logs'
+    const names = tree ? treeLogs : [s.item]
+    const ids = names.map(name => b.registry.blocksByName[name]?.id).filter(id => id > 0)
+    ensure(this.cfg.allow_dig && Number.isSafeInteger(s.count) && s.count > 0 && s.count <= 32, '采掘未授权或数量不在1–32之间')
+    ensure(ids.length, '请指定要采集的方块 ID')
     const skip = new Set()
+    const gathered = new Map()
+    const before = tree ? inventory(b) : null
     let n = 0
     let last = ''
     while (n < s.count) {
       this.check()
-      const positions = b.findBlocks({ matching: id, count: 16, maxDistance: 32 })
-      const pos = positions.find(p => !skip.has(p.toString()) && inspect(b, p)?.name === s.item)
-      ensure(pos && skip.size < 8, '已采掘 ' + n + '/' + s.count + '，' + (last || '没有更多可达的 ' + s.item))
+      const positions = b.findBlocks({ matching: ids, count: tree ? 32 : 16, maxDistance: Math.min(32, this.cfg.max_range) })
+      const pos = positions.find(p => {
+        if (skip.has(p.toString())) return false
+        const block = inspect(b, p)
+        return names.includes(block?.name) && (!tree || underCanopy(b, block))
+      })
+      ensure(pos && skip.size < 8, '已采掘 ' + n + '/' + s.count + '，' + (last || (tree ? '没看到带匹配树冠的树干' : '没有更多可达的 ' + s.item)))
       checkPoint(b, this.cfg, tuple(pos))
+      const block = b.blockAt(pos)
       try {
-        await this.dig(b.blockAt(pos))
+        await this.dig(block, tree)
       } catch (e) {
         this.check()
+        if (e instanceof DigUnconfirmed) throw new Error('已确认 ' + n + '/' + s.count + '，' + e.message)
         last = readable(e)
         skip.add(pos.toString())
         continue
       }
       n++
-      this.owner.progress(n, s.count, s.item)
+      gathered.set(block.name, (gathered.get(block.name) || 0) + 1)
+      this.owner.progress(n, s.count, block.name)
       await this.wait(sleep(270))
       const drop = b.nearestEntity(e => e.name === 'item' && e.position.distanceTo(pos) < 3)
       if (drop && drop.position.distanceTo(b.entity.position) > 1.2) {
         try { await this.walk(new G.GoalNear(...tuple(drop.position), 1), 4500) } catch { this.check() }
       }
     }
-    return '已采掘 ' + s.item + ' ×' + n
+    const summary = [...gathered].map(([name, count]) => name + ' ×' + count).join('，')
+    if (!tree) return '已采掘 ' + summary
+    const after = inventory(b)
+    const delta = [...gathered.keys()].reduce((sum, name) => sum + (after[name] || 0) - (before[name] || 0), 0)
+    return '已采掘 ' + summary + '，背包对应原木净增加 ' + delta
   }
 
   async jumpPlace (pos, name, goal) {
@@ -368,6 +444,7 @@ class Skills {
 
   async craft (s) {
     const b = this.bot
+    if (s.item === 'planks') return this.produce({ ...s, op: 'make' })
     const id = b.registry.itemsByName[s.item]?.id
     ensure(id != null, '未知物品')
     let recipe = b.recipesFor(id, null, s.count, null)[0]
@@ -392,8 +469,9 @@ class Skills {
     const b = this.bot
     const make = s.op === 'make'
     const order = make ? { [s.item]: s.count } : blueprint({ name: s.name }, this.cfg.max_blocks).totals
-    const plan = demand(b, order, make)
-    if (make) ensure(plan.estimate, '没有可用的普通合成配方')
+    const planks = make && s.item === 'planks'
+    const plan = planks ? plankPlan(b, s.count) : demand(b, order, make)
+    if (make && !planks) ensure(plan.estimate, '没有可用的普通合成配方')
     ensure(!Object.keys(plan.missing).length, '未消耗材料。仍需补齐 ' + JSON.stringify(plan.estimate?.costs || plan.missing))
     if (!plan.steps.length) return '蓝图材料已经备齐'
     let table = plan.table ? findSeen(b, ['crafting_table'], 16) : null

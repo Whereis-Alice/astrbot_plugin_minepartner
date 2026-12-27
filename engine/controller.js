@@ -6,11 +6,20 @@ const { DANGER, HOSTILE, ensure, findPlayer, readable, uuidOf, visible } = requi
 const { resetSight, glance } = require('./perception')
 const { Skills, food, inventory, tuple } = require('./skills')
 
-function safeExit (bot, enemy, distance = 8) {
+function safeExit (bot, enemy, distance = 8, dead = null) {
   const p = bot.entity.position.floored()
   let result = null
   let best = -Infinity
   const away = enemy ? p.minus(enemy.position) : new Vec3(0, 0, 0)
+  // A retreat from one creeper can lead straight into the next. Score both the
+  // destination and the initial direction, using a bounded list of visible mobs.
+  const others = Object.values(bot.entities || {}).filter(e => e && e !== enemy && e.isValid &&
+    e.type !== 'player' && HOSTILE.has(e.name) && !dead?.has(e) && p.distanceTo(e.position) <= distance + 8)
+    .sort((a, b) => p.distanceTo(a.position) - p.distanceTo(b.position)).slice(0, 16)
+    .filter(e => visible(bot, e)).map(e => ({
+      pos: e.position, radius: ['creeper', 'warden'].includes(e.name) ? 6 : 3,
+      start: p.distanceTo(e.position), delta: e.position.minus(p)
+    }))
   for (const radius of [distance, Math.floor(distance / 2), 2]) {
     for (let i = 0; i < 12; i++) {
       const theta = i * Math.PI / 6
@@ -22,7 +31,15 @@ function safeExit (bot, enemy, distance = 8) {
         const feet = bot.blockAt(t)
         const head = bot.blockAt(t.offset(0, 1, 0))
         if (!feet || !head || [feet, head].some(b => b.boundingBox !== 'empty' || DANGER.has(b.name) || b.name === 'water')) continue
-        const score = enemy ? t.distanceTo(enemy.position) + away.dot(t.minus(p)) * 0.06 - Math.abs(dy) : -radius - Math.abs(dy)
+        const move = t.minus(p)
+        let score = enemy ? t.distanceTo(enemy.position) + away.dot(move) * 0.06 - Math.abs(dy) : -radius - Math.abs(dy)
+        for (const other of others) {
+          const end = t.distanceTo(other.pos)
+          const along = Math.min(1, Math.max(0, move.dot(other.delta) / move.dot(move)))
+          const closest = move.scaled(along).distanceTo(other.delta)
+          score -= Math.max(0, other.radius + 1 - end) * 4
+          score -= Math.max(0, Math.min(other.start, other.radius) - closest) * 5
+        }
         if (score > best) { result = t; best = score }
         break
       }
@@ -315,7 +332,7 @@ class Controller {
     this.peaceUntil = Date.now() + 20000
     const enemy = this.threat(16)
     if (!enemy) return '已停止追击，附近暂未发现敌怪'
-    const next = safeExit(b, enemy, Math.min(8, this.cfg.max_range))
+    const next = safeExit(b, enemy, Math.min(8, this.cfg.max_range), this.dead)
     ensure(next && next.distanceTo(enemy.position) > b.entity.position.distanceTo(enemy.position), '未找到安全退路')
     await skills.walk(new G.GoalNear(...tuple(next), 1), 8500)
     return '已后撤至 ' + tuple(b.entity.position).join(' ')
@@ -488,7 +505,7 @@ class Controller {
         this.battle = this.attacker = null
         this.cue('danger', now, { mob: hostile?.name, reason: drowning ? 'water' : burning ? 'heat' : urgent ? 'mob' : 'health' })
         this.reflex = drowning ? '上浮' : burning ? '脱离火源' : '避险'
-        const point = safeExit(b, hostile)
+        const point = safeExit(b, hostile, Math.min(8, this.cfg.max_range), this.dead)
         if (point) b.pathfinder.setGoal(new G.GoalNear(...tuple(point), 1))
       }
       if (drowning || burning) { b.setControlState('jump', true); this.oxygenJump = true }

@@ -17,7 +17,7 @@ from .settings import Refused, Settings, clean
 
 ACTIONS = """只输出 JSON {"say":"一句角色台词","actions":[{"op":"follow","player":"me"}]}。不需动作就给空数组。最多8步。
 follow/guard/come/look/wave 的 player 用 me 指当前发言人或在线玩家名。go/dig/activate 需 pos:[x,y,z]。
-collect(采掘方块)/craft(直接合成)/make(用背包自动补中间材料)/give/store/take/smelt 用 item 英文ID 和 count 整数，give 加 player。equip/use 用 item，place 加 pos。只有玩家明确允许放工作台时，make 可加 bench:true，优先用附近工作台。
+collect(采掘方块)/craft(直接合成)/make(用背包自动补中间材料)/give/store/take/smelt 用 item 英文ID 和 count 整数，give 加 player。泛指砍木头用 collect 的 logs，任意原木做木板用 craft 的 planks。equip/use 用 item，place 加 pos。只有玩家明确允许放工作台时，make 可加 bench:true，优先用附近工作台。
 build 用 name=cabin/bridge/camp/tower/wall/pavilion，pos 可选。prepare 用 name 仅用背包物品备齐该建筑材料。return 用 name 地标。gear 按空位穿戴护甲和盾。无参数有 gear/stop/stay/eat/sleep/wake/attack/pickup/ride/dismount/fish/tend/dance/interact。
 revisit 用 item 指回到曾亲眼见过的方块附近并重新核实，如 crafting_table。
 attack 可加 mob 指定普通敌怪英文 ID，clear 用 count 1–5 清理附近敌怪，mob 可选。retreat 撤退，disengage 停止追击。jump 跳一下，face 用 pos 注视，wait 用 seconds 1–10，contents 查看附近箱子。不得攻击玩家、动物、苦力怕或监守者。

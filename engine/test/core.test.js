@@ -41,6 +41,123 @@ function setup () {
 }
 const settle = () => new Promise(resolve=>setImmediate(resolve))
 
+function forest () {
+  const { bot, c, items } = setup()
+  const blocks = new Map(), dug = []
+  c.cfg.allow_dig = true
+  c.progress = () => {}
+  c.job = { controller: new AbortController(), until: Date.now() + 15000 }
+  const skills = new Skills(c, c.job)
+  skills.reach = async block => block
+  bot.registry.blocksByName.birch_log = { id: 2 }
+  bot.registry.blocksByName.spruce_log = { id: 3 }
+  function put (position, name, props = { axis: 'y' }) {
+    const block = { position, name, diggable: true, canHarvest: () => true, getProperties: () => props }
+    blocks.set(position.toString(), block)
+    return block
+  }
+  bot.blockAt = p => blocks.get(p.toString()) || { position: p, name: 'air' }
+  bot.findBlocks = ({ matching }) => [...blocks.values()].filter(b => matching.includes(bot.registry.blocksByName[b.name]?.id)).map(b => b.position)
+  bot.pathfinder.bestHarvestTool = () => null
+  bot.nearestEntity = () => null
+  bot.canDigBlock = () => true
+  bot.dig = async block => {
+    dug.push(block.name)
+    blocks.delete(block.position.toString())
+    if (block.name === 'birch_log') items.push({ name: block.name, count: 1 })
+    if (block.name === 'spruce_log') {
+      const { x, y, z } = block.position
+      bot._client.emit('multi_block_change', { chunkCoordinates: { x: x >> 4, y: y >> 4, z: z >> 4 },
+        records: [((x & 15) << 8) | ((z & 15) << 4) | (y & 15)] })
+    } else bot._client.emit('block_change', { location: block.position, type: 0 })
+  }
+  return { bot, c, skills, put, blocks, dug }
+}
+
+test('generic timber skips walls, beams and decorative leaves, and reports inventory separately', async () => {
+  const { bot, c, skills, put, dug } = forest()
+  put(point(1), 'oak_log')
+  put(point(3), 'oak_log')
+  put(point(3).offset(0, 1, 0), 'oak_leaves', { persistent: true })
+  put(point(5), 'oak_log', { axis: 'x' })
+  put(point(5).offset(0, 1, 0), 'oak_leaves', { persistent: false })
+  put(point(7), 'oak_log')
+  put(point(7).offset(0, 1, 0), 'spruce_leaves', { persistent: false })
+  put(point(9), 'birch_log')
+  put(point(9).offset(0, 1, 0), 'birch_leaves', { persistent: false })
+  put(point(-3, -1), 'spruce_log')
+  put(point(-3, -1).offset(0, 1, 0), 'spruce_leaves', { persistent: false })
+  const result = await skills.collect({ item: 'logs', count: 2 })
+  assert.deepEqual(dug, ['birch_log', 'spruce_log'])
+  assert.match(result, /birch_log ×1，spruce_log ×1，背包对应原木净增加 1/)
+  assert.equal(bot._client.listenerCount('block_change') + bot._client.listenerCount('multi_block_change'), 0)
+  await assert.rejects(skills.collect({ item: 'logs', count: 1 }), /树冠/)
+  await assert.rejects(skills.collect({ item: 'logs', count: 33 }), /32/)
+  await skills.collect({ item: 'oak_log', count: 1 })
+  assert.deepEqual(dug, ['birch_log', 'spruce_log', 'oak_log'])
+  c.cfg.allow_dig = false
+  await assert.rejects(skills.collect({ item: 'oak_log', count: 1 }), /未授权/)
+})
+
+test('tree canopy must still be visible on arrival and unconfirmed digging stops the batch', async () => {
+  for (const reason of ['gone', 'hidden', 'no-axis', 'local-only', 'unloaded', 'denied']) {
+    const { bot, skills, put, blocks, dug } = forest()
+    const trunk = point(2), top = trunk.offset(0, 1, 0)
+    put(trunk, 'oak_log', reason === 'no-axis' ? {} : { axis: 'y' })
+    put(top, 'oak_leaves', { persistent: false })
+    if (reason === 'hidden') bot.world.raycast = (p, dir) => dir.y > -0.1 ? { position: point(1) } : null
+    if (reason === 'gone') skills.reach = async block => { blocks.delete(top.toString()); return block }
+    const predicted = ['local-only', 'unloaded', 'denied'].includes(reason)
+    if (predicted) {
+      put(point(5), 'birch_log')
+      put(point(5).offset(0, 1, 0), 'birch_leaves', { persistent: false })
+      bot.dig = async block => {
+        dug.push(block.name)
+        blocks.delete(block.position.toString())
+        bot._client.emit('block_change', { location: point(0), type: 0 })
+        if (reason === 'denied') bot._client.emit('block_change', { location: trunk, type: 1 })
+        if (reason === 'unloaded') {
+          bot._client.emit('block_change', { location: trunk, type: 0 })
+          bot.blockAt = () => null
+        }
+      }
+      const wait = skills.wait.bind(skills)
+      skills.wait = (p, ms) => wait(p, Math.min(ms, 60))
+    }
+    await assert.rejects(skills.collect({ item: 'logs', count: 1 }), predicted ? /未确认采掘/ : /树冠/, reason)
+    assert.deepEqual(dug, predicted ? ['oak_log'] : [], reason)
+    assert.equal(bot._client.listenerCount('block_change') + bot._client.listenerCount('multi_block_change'), 0)
+  }
+})
+
+test('generic planks use ordinary logs only, preflight the entire order and verify every batch', async () => {
+  const { craftPlan } = require('../workshop')
+  const { c, bot, skills } = forest()
+  bot.registry = require('prismarine-registry')('1.20.4')
+  const recipes = require('prismarine-recipe')(bot.registry).Recipe
+  bot.recipesAll = id => recipes.find(id, null)
+  const stock = { birch_log: 1, spruce_log: 2, stripped_oak_log: 4, oak_wood: 8, crimson_stem: 2 }
+  bot.inventory.items = () => Object.entries(stock).map(([name, count]) => ({ name, count }))
+  bot.craft = async recipe => {
+    for (const d of recipe.delta) {
+      const name = bot.registry.items[d.id].name
+      stock[name] = (stock[name] || 0) + d.count
+      assert.ok(stock[name] >= 0)
+    }
+  }
+  assert.deepEqual(craftPlan(bot, 'planks', 14).missing, { logs: 1 })
+  await assert.rejects(skills.craft({ op: 'craft', item: 'planks', count: 14 }), /未消耗材料/)
+  assert.equal(stock.spruce_log, 2)
+  assert.deepEqual(craftPlan(bot, 'planks', 9).summary, [['spruce_planks', 8], ['birch_planks', 4]])
+  await skills.craft({ op: 'craft', item: 'planks', count: 9 })
+  assert.equal(stock.spruce_planks + stock.birch_planks, 12)
+  assert.equal(stock.stripped_oak_log + stock.oak_wood + stock.crimson_stem, 14)
+  assert.equal(craftPlan(bot, 'planks', 1).ready, false)
+  bot.craft = async () => {}
+  stock.birch_log = 1
+  await assert.rejects(new Skills(c, c.job).produce({ op: 'make', item: 'planks', count: 4 }), /未确认合成/)
+})
+
 test('delivery receipts require a newly spawned stack and the same visible recipient', async () => {
   const { watchDelivery } = require('../delivery')
   for (const scenario of ['recipient', 'other', 'changed', 'old', 'partial', 'ambiguous', 'cancelled']) {
@@ -123,6 +240,23 @@ test('offline safety reflexes prefer creeper escape over nearby combat',async()=
   assert.ok(safeExit(bot,bot.entities.two).x<0)
   c.stop(true); hist.length=0; tick()
   assert.equal(hist.length,0)
+})
+test('withdrawal accounts for other visible threats but ignores hidden, dead and friendly entities', () => {
+  const { bot, c } = setup()
+  const first = entity(4, 'creeper')
+  const second = entity(-6, 'creeper')
+  bot.entities = { first, second }
+  const next = safeExit(bot, first)
+  assert.ok(next.distanceTo(first.position) > 7 && next.distanceTo(second.position) > 7)
+  assert.ok(Math.abs(next.z) >= 6)
+  const straight = point(-8)
+  bot.emit('entityDead', second)
+  assert.deepEqual(safeExit(bot, first, 8, c.dead), straight)
+  second.type = 'player'
+  assert.deepEqual(safeExit(bot, first), straight)
+  second.type = 'mob'
+  bot.world.raycast = (from, dir) => dir.x < 0 ? { position: point(-2) } : null
+  assert.deepEqual(safeExit(bot, first), straight)
 })
 test('surface when air is low and release jump afterwards',()=>{
   const {bot,tick,hist,c}=setup()

@@ -19,10 +19,10 @@
 
 | 文件 | 放在哪里 | 用途 |
 | --- | --- | --- |
-| [AstrBot 插件 ZIP](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest/download/astrbot_plugin_minepartner-v1.1.0.zip) | AstrBot 插件管理 → 上传安装 | 必装。自带管理页、游戏引擎源码和依赖锁文件 |
-| [电脑连接器 ZIP](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest/download/MinePartner-Connector-v1.1.0.zip) | 能访问内网游戏服的电脑 | 电脑主动连 AstrBot，家中无需开放 Minecraft 端口 |
-| [Paper / Spigot 桥](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest/download/MinePartner-Paper-v1.1.0.jar) | 对应服务端的 `plugins/` | 聊天被改写时提供显式消息和 UUID 通道 |
-| [Fabric 1.21.1 桥](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest/download/MinePartner-Fabric-1.21.1-v1.1.0.jar) | Fabric 独立服务端的 `mods/` | 提供 `/mpchat` 和 `/mpwhisper`，需 Fabric API |
+| [AstrBot 插件 ZIP](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest/download/astrbot_plugin_minepartner-v1.1.1.zip) | AstrBot 插件管理 → 上传安装 | 必装。自带管理页、游戏引擎源码和依赖锁文件 |
+| [电脑连接器 ZIP](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest/download/MinePartner-Connector-v1.1.1.zip) | 能访问内网游戏服的电脑 | 电脑主动连 AstrBot，家中无需开放 Minecraft 端口 |
+| [Paper / Spigot 桥](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest/download/MinePartner-Paper-v1.1.1.jar) | 对应服务端的 `plugins/` | 聊天被改写时提供显式消息和 UUID 通道 |
+| [Fabric 1.21.1 桥](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest/download/MinePartner-Fabric-1.21.1-v1.1.1.jar) | Fabric 独立服务端的 `mods/` | 提供 `/mpchat` 和 `/mpwhisper`，需 Fabric API |
 | [探险机器人皮肤](assets/scout-classic.png) | 旅伴的 Java 账号或兼容的皮肤插件 | 64 × 64，选择经典手臂 |
 
 需要 AstrBot 4.30.5 至 4.x，游戏引擎所在的机器需要 Node.js 22+ 和 npm。使用连接器时 AstrBot 主机可以不装 Node.js。默认离线、无会话、无管理指令权限。没有额外的 Python 包或独立数据库。
@@ -64,7 +64,8 @@
 | `/mp threats`、`/mp clear 3 zombie`、`/mp disengage` | 观察威胁、清理最多三只附近僵尸、脱战 |
 | `/mp needs wooden_pickaxe 1` | 查木镐用料、中间步骤、工作台位置和连工作台一起准备的成本 |
 | `/mp make wooden_pickaxe 1 bench` | 缺工作台时允许用背包材料制作并放置，之后合成木镐 |
-| `/mp 先砍3根原木，然后合成8块木板，再跟着我` | 本地连续任务，最多八步，失败即停 |
+| `/mp 做八块木板材料够吗？`、`/mp 现在还差什么？` | 记住你刚才问的目标，重新盘点材料，查询不动背包 |
+| `/mp 先砍三根木头，然后合成八块木板，再跟着我` | 根据树冠选择普通原木，可用多种原木分别做木板，最多八步，失败即停 |
 | `/mp mark 家`、`/mp 回家` | 记下旅伴脚下的坐标，再在同一维度寻路返回 |
 | `/mp supplies cabin`、`/mp prepare cabin` | 计算缺料，用背包里的原料连锁合成 |
 | `/mp design 用木板建个带窗的岗亭` | 建筑模型生成分层蓝图，通过施工检查后开始放置 |

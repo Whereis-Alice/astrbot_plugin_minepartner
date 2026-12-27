@@ -16,7 +16,7 @@
 
 ## 安装插件与本地引擎
 
-1. 在 [GitHub Release](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest) 下载 `astrbot_plugin_minepartner-v1.1.0.zip`，在 AstrBot 插件管理中上传。也可用 GitHub 仓库地址安装。确认状态为启用且能打开「方块旅伴」视图。原生视图复用 AstrBot 面板登录，不额外开管理网站。
+1. 在 [GitHub Release](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest) 下载 `astrbot_plugin_minepartner-v1.1.1.zip`，在 AstrBot 插件管理中上传。也可用 GitHub 仓库地址安装。确认状态为启用且能打开「方块旅伴」视图。原生视图复用 AstrBot 面板登录，不额外开管理网站。
 2. 本地模式下，在**运行 AstrBot 的同一环境**安装 Node.js 22+ 和 npm。容器需将二者装进镜像，不能只装在宿主机。服务账号应能运行 `node --version` 和 `npm --version`，并能写入此插件的 `engine/`。选择连接器模式时跳过本地依赖安装。
 3. 管理页「服务器」中点「安装引擎依赖」。插件按锁文件安装，禁用依赖生命周期脚本，精简仅供基岩版使用的数据。无需全局安装 npm 包。离线安装可以先在相同操作系统、CPU 架构和 Node 主版本的受信环境执行下列命令，再将专用 `node_modules` 放入插件的 `engine/`。
 
@@ -63,7 +63,7 @@ QQ 官方机器人默认不主动推送。可用 `/mp log` 查看最近 10 条�
 
 ### Paper 或 Spigot
 
-将 `MinePartner-Paper-v1.1.0.jar` 放进服务端的 `plugins/`，由服主在合适的维护时段加载。编译目标为 Spigot API 1.20.4、Java 17，实际运行时请遵从服务端的 Java 版本要求。生成的 `plugins/MinePartnerBridge/config.yml` 示例为
+将 `MinePartner-Paper-v1.1.1.jar` 放进服务端的 `plugins/`，由服主在合适的维护时段加载。编译目标为 Spigot API 1.20.4、Java 17，实际运行时请遵从服务端的 Java 版本要求。生成的 `plugins/MinePartnerBridge/config.yml` 示例为
 
 ```yaml
 bot-name: MinePartner
@@ -75,7 +75,7 @@ forward-visible-chat: false
 
 ### Fabric 1.21.1 独立服务端
 
-安装匹配的 Fabric Loader 0.18.6+、Fabric API 和 Java 21。将 `MinePartner-Fabric-1.21.1-v1.1.0.jar` 放进专用服务器的 `mods/`。首次加载生成 `config/minepartner-bridge.properties`，按实际游戏名和可选 UUID 修改，由服主重启后生效。
+安装匹配的 Fabric Loader 0.18.6+、Fabric API 和 Java 21。将 `MinePartner-Fabric-1.21.1-v1.1.1.jar` 放进专用服务器的 `mods/`。首次加载生成 `config/minepartner-bridge.properties`，按实际游戏名和可选 UUID 修改，由服主重启后生效。
 
 ```properties
 bot-name=MinePartner

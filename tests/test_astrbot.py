@@ -514,6 +514,27 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(svc.job)
         svc.engine.rpc.assert_not_called()
 
+    async def test_native_tool_recipe_followup_rechecks_and_does_not_create_a_job(self):
+        event = self.event("我想做八块木板，还差什么？")
+        peer = self.approve(event)
+        svc = self.plugin.service
+        svc.engine.rpc = AsyncMock(
+            side_effect=[
+                {"table": False, "missing": {"logs": 2}, "ready": False, "summary": []},
+                {"table": False, "missing": {}, "ready": True, "summary": [["birch_planks", 8]]},
+            ]
+        )
+        await self.plugin.extend_request(event, self.request(event))
+        self.assertIn("logs ×2", await self.plugin.minepartner_query(event, "needs planks 8"))
+        follow = self.event("现在呢，够了吗？")
+        req = self.request(follow)
+        await self.plugin.extend_request(follow, req)
+        self.assertIn("needs planks 8", req.system_prompt)
+        self.assertIn("birch_planks ×8", await self.plugin.minepartner_query(follow, "材料够了吗"))
+        self.assertEqual(svc.engine.rpc.await_count, 2)
+        self.assertEqual(svc.companion.recent_recipe(peer)["count"], 8)
+        self.assertIsNone(svc.job)
+
     async def test_async_query_cannot_outlive_stop(self):
         ev = self.event("看看背包")
         self.approve(ev)

@@ -139,9 +139,10 @@ def craft_report(result: dict) -> str:
                 site = " ".join(map(str, option["site"]))
                 how = "背包中的" if option["carried"] else "新制作的"
                 station += f"。同意在附近放置{how}工作台时可用 make {result['item']} {result['count']} bench，目前候选位置 {site}"
-    return (
-        "材料和工作台条件符合" if result["ready"] else "暂时无法制作"
-    ) + f"，未消耗材料。制作方案 {steps}。按这份配方还缺 {missing}。{station}。"
+    status = "材料和工作台条件符合" if result["ready"] else "暂时无法制作"
+    plan = f"制作方案 {steps}。" if steps else ""
+    lack = f"还缺 {missing}。" if result["missing"] else ""
+    return f"{status}，未消耗材料。{lack}{station}。{plan}"
 
 
 def short_state(state: dict) -> str:
@@ -369,8 +370,21 @@ class Service:
         simple = self.inspect(peer, query)
         if simple is not None:
             return simple
+        if query.get("recent"):
+            query = self.companion.recent_recipe(peer)
+            if not query:
+                return "想做哪件东西或哪座建筑？可以问我「做两把木镐还缺什么材料？」"
+        epoch, order = self.companion.epoch(peer.room), next(self.companion.topic_order)
+
+        def finish(result):
+            if self.companion.epochs.get(peer.room) is not epoch or not self.alive:
+                raise Refused("本次查询已失效，请按当前会话重新查询。")
+            if result:
+                self.companion.remember_recipe(peer, query, order)
+
         if query["op"] == "site":
             result = await self.site(query)
+            finish(result)
             missing = "、".join(f"{k} ×{n}" for k, n in result["missing"].items()) or "无"
             return (
                 f"起点 {' '.join(map(str, result['origin']))}，还要放置 {result['remaining']}/{result['total']} 块，"
@@ -385,10 +399,11 @@ class Service:
         if query["op"] == "block":
             query = {**query, "pos": position(query["pos"], self.cfg, self.engine.state)}
         result = await self.engine.rpc("query", **query)
+        finish(result)
         if query["op"] == "recall":
             return "\n".join(map(location_report, result)) or "这次联机在当前维度还没有相关地点记录。"
         if query["op"] == "needs":
-            return craft_report(result)
+            return f"{query['item']} ×{query.get('count', 1)} · " + craft_report(result)
         if query["op"] == "equipment":
             return "装备 · " + "，".join(f"{k}={v or '空'}" for k, v in result.items())
         if query["op"] == "threats":
@@ -414,9 +429,7 @@ class Service:
         if op == "supplies":
             stages = "、".join(f"{k} ×{n}" for k, n in result["summary"]) or "无需合成"
             missing = "、".join(f"{k} ×{n}" for k, n in result["missing"].items()) or "无"
-            return (
-                f"可用背包制作 {stages}（{'需要工作台' if result['table'] else '可手工'}），仍缺 {missing}。"
-            )
+            return f"{query['item']} · 可用背包制作 {stages}（{'需要工作台' if result['table'] else '可手工'}），仍缺 {missing}。"
         if op == "recipe":
             return "\n".join(
                 ("工作台 " if r["table"] else "手工 ")
@@ -561,6 +574,9 @@ class Service:
             if handover:
                 self.companion.clear()
             self.active_peer = peer
+            for step in reversed(checked):
+                if self.companion.remember_recipe(peer, step):
+                    break
             desc = " → ".join(LABELS.get(s["op"], s["op"]) for s in checked)
             self.note("task", "已提交 · " + desc)
             if len(checked) == 1 and checked[0]["op"] in ("follow", "guard") and checked[0].get("uuid"):
@@ -941,7 +957,7 @@ class Service:
 
             # A shared remark may replace the receipt, but a silent model or a timeout
             # should not leave the requester guessing whether the build succeeded.
-            def receipt():
+            def receipt(allow_game=True):
                 if (
                     not self.cfg.report_tasks
                     or self.ticket != job.ticket
@@ -958,7 +974,13 @@ class Service:
                 quiet = self.companion.mode(job.peer) == "quiet"
                 if not job.game or not ok or not quiet:
                     self.spawn(self.publish(room, "[旅伴] " + text, force=True), room.key)
-                if job.game and room.relay != "off" and not quiet and not data.get("cancelled"):
+                if (
+                    allow_game
+                    and job.game
+                    and room.relay != "off"
+                    and not quiet
+                    and not data.get("cancelled")
+                ):
                     line = result_line(step, ok, text, len(job.actions))
                     if line:
                         self.spawn(self.task_reply(job, line), room.key)
@@ -970,7 +992,7 @@ class Service:
                 and self.ticket == job.ticket
                 and self.active_peer == job.peer
                 and not data.get("cancelled")
-                and any(a["op"] in ("build", "design") for a in job.actions)
+                and step["op"] in ("build", "design")
                 and self.companion.react(
                     {"kind": "built", "player": link.player, "uuid": link.uuid}, on_silent=receipt
                 )

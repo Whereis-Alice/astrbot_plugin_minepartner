@@ -231,6 +231,37 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(Refused):
             validate([dict(steps[0], bench="yes")], Settings(), STATE)
 
+    def test_questions_and_orders_are_distinct(self):
+        for text in ("做两把木镐还缺什么材料？", "我想做2把木镐，材料够吗", "合成二把木镐需要什么"):
+            self.assertEqual(local(text), {"op": "needs", "item": "wooden_pickaxe", "count": 2})
+        self.assertEqual(local("盖个小屋还差多少材料"), {"op": "supplies", "item": "cabin"})
+        self.assertEqual(local("帮我做一把木镐"), {"op": "make", "item": "wooden_pickaxe", "count": 1})
+        self.assertEqual(local("合成4根木棍")["op"], "craft")
+        for text in ("先别做木镐", "做木镐？", "做一把木镐，然后等等", "给我做一次示范", "做木镐还是石镐"):
+            self.assertIsNone(local(text))
+        with self.assertRaises(Refused):
+            local("做65个箱子")
+
+    def test_generic_timber_only_in_harvest_and_planks_only_in_crafting(self):
+        for text, item in (
+            ("帮我砍三根木头", "logs"),
+            ("砍三根原木", "logs"),
+            ("采集三根白桦原木", "birch_log"),
+            ("砍三根橡木原木", "oak_log"),
+            ("合成三块木板", "planks"),
+            ("做三块云杉木板", "spruce_planks"),
+            ("给我三块木板", "oak_planks"),
+            ("给我三根木头", "oak_log"),
+        ):
+            step = validate([local(text)], Settings(), STATE, "Alex")[0]
+            self.assertEqual((step["item"], step["count"]), (item, 3), text)
+        self.assertEqual(local("现在木头够了吗？"), {"op": "needs", "recent": True})
+        self.assertEqual(local("做八块木板够不够？"), {"op": "needs", "item": "planks", "count": 8})
+        for text in ("别砍三根木头", "砍两根木头吗", "砍两根木头？", "砍几根木头"):
+            self.assertIsNone(local(text))
+        with self.assertRaises(Refused):
+            validate(parse_plan(GATHER, "collect logs 3"), Settings(allow_dig=False), STATE)
+
     def test_safe_template(self):
         c = Settings(allow_commands=True)
         self.assertEqual(command("/time set day", c, True), "time set day")
@@ -614,6 +645,141 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(x.args[0] == PRIVATE.umo for x in self.send.await_args_list))
         self.assertNotIn(PRIVATE.room, self.s.companion.windows)
         self.ctx.llm_generate.assert_awaited_once()
+
+    async def test_interrupted_build_acknowledgement_is_qq_only_and_once(self):
+        for reason in ("instant", "chat", "stop", "unlink"):
+            with self.subTest(reason=reason):
+                self.send.reset_mock()
+                self.accompany()
+                self.s.companion.clear(forget=True)
+                self.s.companion.last_scene = -1e9
+                started = asyncio.Event()
+
+                async def slow(started=started, **_):
+                    started.set()
+                    await asyncio.Event().wait()
+
+                self.ctx.llm_generate = slow
+                await self.s.handle(GROUP, "build cabin", game=True)
+                await self.s.on_engine(
+                    "result", {"id": self.s.job.id, "index": 0, "ok": True, "detail": "确认完工"}
+                )
+                if reason != "instant":
+                    await asyncio.wait_for(started.wait(), 1)
+                if reason == "stop":
+                    await self.s.stop()
+                elif reason == "unlink":
+                    await self.s.unlink(GROUP.room, GROUP.uid)
+                else:
+                    self.chat("还有谁在？" + reason, name="Bean", uuid="a" * 32)
+                await asyncio.gather(*list(self.s.tasks), return_exceptions=True)
+                await self.drain()
+                receipts = [c.args for c in self.send.await_args_list if "确认完工" in c.args[1]]
+                self.assertEqual(
+                    receipts, [(GROUP.umo, "[旅伴] 确认完工")] if reason in ("instant", "chat") else []
+                )
+                self.assertFalse(self.spoken())
+                self.assertFalse(self.s.companion.pending)
+
+    async def test_finished_build_speech_replaces_receipt_but_never_masks_a_later_step(self):
+        self.accompany()
+        self.ctx.respond("以后下雨有地方躲啦！")
+        await self.s.handle(GROUP, "build cabin", game=True)
+        await self.s.on_engine("result", {"id": self.s.job.id, "index": 0, "ok": True, "detail": "确认完工"})
+        await self.drain()
+        self.send.assert_awaited_once_with(GROUP.umo, "[旅伴] 以后下雨有地方躲啦！")
+        self.s.companion.clear(forget=True)
+        self.s.companion.last_scene = -1e9
+        await self.s.handle(GROUP, "build cabin -> give bread 1", game=True)
+        await self.s.on_engine(
+            "result", {"id": self.s.job.id, "index": 1, "ok": True, "detail": "有其他拾取者"}
+        )
+        await self.drain()
+        self.ctx.llm_generate.assert_awaited_once()
+        self.assertIn("别的家伙", self.spoken()[-1]["text"])
+
+    async def test_material_followup_uses_fresh_inventory_and_the_same_speaker(self):
+        bind(self.s.rooms, PRIVATE)
+        mode = self.s.companion
+        self.s.engine.rpc = AsyncMock(
+            side_effect=[
+                {
+                    "summary": [["wooden_pickaxe", 2]],
+                    "table": True,
+                    "station": [0, 64, 5],
+                    "missing": {"stick": 2},
+                    "ready": False,
+                },
+                {
+                    "summary": [["wooden_pickaxe", 2]],
+                    "table": True,
+                    "station": [0, 64, 5],
+                    "missing": {},
+                    "ready": True,
+                },
+                {"summary": [], "table": False, "missing": {"glass": 2}},
+            ]
+        )
+        self.assertIn("stick ×2", await self.s.handle(GROUP, "做两把木镐还差什么？", game=True))
+        self.assertIsNone(mode.recent_recipe(OTHER))
+        self.assertIn("想做哪件", await self.s.handle(PRIVATE, "缺什么材料"))
+        self.assertIn("材料和工作台条件符合", await self.s.handle(GROUP, "现在材料够了吗"))
+        for call in self.s.engine.rpc.await_args_list[:2]:
+            self.assertEqual(call.kwargs, {"op": "needs", "item": "wooden_pickaxe", "count": 2})
+        self.assertIn("needs wooden_pickaxe 2", instructions(self.s, GROUP, "还差啥", {QUERY}))
+        self.assertNotIn("wooden_pickaxe", instructions(self.s, GROUP, "还差啥", {CRAFT}))
+        self.assertIn("glass ×2", await self.s.handle(GROUP, "搭个亭子材料够不够"))
+        self.assertEqual(mode.recent_recipe(GROUP), {"op": "supplies", "item": "pavilion"})
+        key = (GROUP.room, GROUP.uid)
+        mode.topics[key] = (time.monotonic() - 0.1, *mode.topics[key][1:])
+        self.assertIn("想做哪件", await self.s.handle(GROUP, "缺什么材料"))
+        self.assertEqual(self.s.engine.rpc.await_count, 3)
+        self.ctx.llm_generate.assert_not_called()
+        self.assertIsNone(self.s.job)
+
+    async def test_material_topic_resists_stale_or_empty_answers(self):
+        started, finish = asyncio.Event(), asyncio.Event()
+
+        async def rpc(method, **args):
+            if args.get("op") == "recipe":
+                if args["item"] == "stone":
+                    return []
+                if args["item"] == "iron_pickaxe":
+                    started.set()
+                    await finish.wait()
+                return [{"table": True, "needs": [["stick", 2]], "makes": 1}]
+
+        self.s.engine.rpc = rpc
+        pending = asyncio.create_task(self.s.handle(GROUP, "查配方铁镐"))
+        await asyncio.wait_for(started.wait(), 1)
+        await self.s.handle(GROUP, "查配方木镐")
+        self.assertIn("没有找到", await self.s.handle(GROUP, "查配方石头"))
+        finish.set()
+        await pending
+        self.assertEqual(self.s.companion.recent_recipe(GROUP)["item"], "wooden_pickaxe")
+        started.clear()
+        finish.clear()
+        pending = asyncio.create_task(self.s.handle(GROUP, "查配方铁镐"))
+        await asyncio.wait_for(started.wait(), 1)
+        self.s.revoke(GROUP.room)
+        finish.set()
+        with self.assertRaisesRegex(Refused, "失效"):
+            await pending
+        self.assertIsNone(self.s.companion.recent_recipe(GROUP))
+
+    async def test_material_topic_from_job_is_forgotten_on_stop_and_change_of_world(self):
+        for reason in ("stop", "reset", "revoke"):
+            await self.s.handle(GROUP, "帮我做两把铁镐")
+            self.assertEqual(
+                self.s.companion.recent_recipe(GROUP), {"op": "needs", "item": "iron_pickaxe", "count": 2}
+            )
+            if reason == "stop":
+                await self.s.stop()
+            elif reason == "reset":
+                self.s.reset(self.s.engine.state)
+            else:
+                self.s.revoke(GROUP.room)
+            self.assertIsNone(self.s.companion.recent_recipe(GROUP))
 
     async def test_silent_build_still_reports_once_and_respects_task_settings(self):
         self.accompany()

@@ -106,9 +106,56 @@ MATERIAL = {
     "木镐": "wooden_pickaxe",
     "石镐": "stone_pickaxe",
     "铁镐": "iron_pickaxe",
+    "钻石镐": "diamond_pickaxe",
     "木剑": "wooden_sword",
     "石剑": "stone_sword",
+    "铁剑": "iron_sword",
+    "钻石剑": "diamond_sword",
+    "木斧": "wooden_axe",
+    "石斧": "stone_axe",
+    "铁斧": "iron_axe",
+    "盾牌": "shield",
+    "书架": "bookshelf",
+    "木桶": "barrel",
+    "漏斗": "hopper",
+    "营火": "campfire",
+    "纸": "paper",
+    "书": "book",
+    "梯子": "ladder",
+    "白桦原木": "birch_log",
+    "云杉原木": "spruce_log",
+    "白桦木板": "birch_planks",
+    "云杉木板": "spruce_planks",
+    "丛林原木": "jungle_log",
+    "金合欢原木": "acacia_log",
+    "深色橡木原木": "dark_oak_log",
+    "樱花原木": "cherry_log",
+    "红树原木": "mangrove_log",
+    "苍白橡木原木": "pale_oak_log",
+    "丛林木板": "jungle_planks",
+    "金合欢木板": "acacia_planks",
+    "深色橡木木板": "dark_oak_planks",
+    "樱花木板": "cherry_planks",
+    "红树木板": "mangrove_planks",
+    "苍白橡木木板": "pale_oak_planks",
 }
+STRUCTURES = {
+    "林间小屋": "cabin",
+    "小屋": "cabin",
+    "房子": "cabin",
+    "木桥": "bridge",
+    "桥": "bridge",
+    "瞭望塔": "tower",
+    "塔": "tower",
+    "营地": "camp",
+    "城墙": "wall",
+    "观景亭": "pavilion",
+    "亭子": "pavilion",
+}
+NUMBERS = {n: i for i, n in enumerate("零一二三四五六七八九十")} | {"两": 2}
+MISSING = (
+    r"(?:还)?(?:缺|差|要|需要)(?:啥|什么|哪些|多少)(?:材料|东西)?|(?:材料|木头|木板)?够(?:不够|了?吗)|能做吗"
+)
 ALIASES = {
     "跟上": "follow",
     "跟紧": "follow",
@@ -185,7 +232,6 @@ ALIASES = {
     "地标": "marks",
     "回家": "return 家",
     "小屋备料": "prepare cabin",
-    "缺什么材料": "supplies cabin",
     "盖房子": "build cabin",
     "盖个房子": "build cabin",
     "造房子": "build cabin",
@@ -204,6 +250,16 @@ def material(value: Any) -> str:
     if not ITEM.fullmatch(name):
         raise Refused("未知物品名称，请用如 oak_log 的英文 ID。")
     return name
+
+
+def target_item(op: str, value: Any) -> str:
+    # Only harvest and plank recipes accept families. Placement, delivery and
+    # storage still name a concrete item and cannot choose an arbitrary variant.
+    if op == "collect" and value in ("木头", "原木"):
+        return "logs"
+    if op in ("make", "craft", "needs") and value == "木板":
+        return "planks"
+    return material(value)
 
 
 def integer(value: Any, lo: int, hi: int) -> int:
@@ -339,7 +395,7 @@ def validate(
                 raise Refused("不能把自己当作目标。")
             step["player"] = p
         if op in ITEMS:
-            step["item"] = material(a.get("item"))
+            step["item"] = target_item(op, a.get("item"))
         if op in COUNT:
             step["count"] = integer(a.get("count", 1), 1, 32 if op == "collect" else 64)
         if op in POINT and (op not in ("build", "design") or a.get("pos") is not None):
@@ -372,6 +428,39 @@ def local(text: str) -> dict | None:
     text = text.strip().rstrip("。！!~～").strip()
     if not text:
         return None
+    # Questions must never turn into a craft or construction order. Match the entire
+    # sentence, preserving the distinction between asking about a recipe and using it.
+    question = text.rstrip("？?").strip()
+    if re.fullmatch(
+        r"(?:那|现在|那现在)?(?:还)?(?:(?:缺|差)(?:啥|什么|哪些|多少)(?:材料|东西)?|(?:材料|木头|原木|木板)?够(?:不够|了?吗))",
+        question,
+    ):
+        return {"op": "needs", "recent": True}
+    if m := re.fullmatch(
+        rf"(?:帮我看看|我想|咱们|我们)?(?:做|制作|合成|搭|建|盖|造)?\s*"
+        rf"(\d{{1,2}}|[一二两三四五六七八九十])?\s*(?:个|把|根|块|本|张|座|间)?\s*"
+        rf"([\w]{{1,56}}?)[,，\s]*(?:{MISSING})",
+        question,
+    ):
+        qty, item = m.groups()
+        count = integer(NUMBERS.get(qty, qty or 1), 1, 64)
+        if item in STRUCTURES or item in BUILDS:
+            if count == 1:
+                return {"op": "supplies", "item": STRUCTURES.get(item, item)}
+            return None
+        if item in MATERIAL or ITEM.fullmatch(item):
+            return {"op": "needs", "item": target_item("needs", item), "count": count}
+    if m := re.fullmatch(
+        r"(?:帮我|给我)?(?:做|制作)\s*(\d{1,2}|[一二两三四五六七八九十])?\s*(?:个|把|本|根|块|张)?\s*([\w]{1,56})",
+        text,
+    ):
+        qty, item = m.groups()
+        if item in MATERIAL or ITEM.fullmatch(item):
+            return {
+                "op": "make",
+                "item": target_item("make", item),
+                "count": integer(NUMBERS.get(qty, qty or 1), 1, 64),
+            }
     text = ALIASES.get(text, text)
     if m := re.fullmatch(r"(跟随|跟着|保护|护卫|看向|去找)\s*([A-Za-z0-9_]{1,16})", text):
         op = {
@@ -390,7 +479,7 @@ def local(text: str) -> dict | None:
         if m[2] in MATERIAL or ITEM.fullmatch(m[2]):
             return {"op": op, "item": material(m[2])}
     match = re.fullmatch(
-        r"(?:帮我)?(挖|采集|砍|合成|给我|存入|取出|烧炼)\s*(\d{0,2})\s*(?:个|块|根|份|颗)?\s*([a-zA-Z_]+|[\u4e00-\u9fff]{1,8})",
+        r"(?:帮我)?(挖|采集|砍|合成|给我|存入|取出|烧炼)\s*(\d{1,2}|[一二两三四五六七八九十])?\s*(?:个|块|根|份|颗|把)?\s*([a-zA-Z_]+|[\u4e00-\u9fff]{1,8})",
         text,
     )
     if match:
@@ -400,7 +489,7 @@ def local(text: str) -> dict | None:
         op = {"合成": "craft", "给我": "give", "存入": "store", "取出": "take", "烧炼": "smelt"}.get(
             act, "collect"
         )
-        return {"op": op, "count": qty or 1, "item": item}
+        return {"op": op, "count": NUMBERS.get(qty, qty or 1), "item": target_item(op, item)}
     text = re.sub(r"^(?:去|前往|走到|到)\s*(?=-?\d)", "go ", text)
     op, *args = text.split()
     op = op.lower()
@@ -411,7 +500,11 @@ def local(text: str) -> dict | None:
     if op == "clear" and len(args) <= 2:
         return {"op": op, "count": args[0] if args else 3, **({"mob": args[1]} if len(args) > 1 else {})}
     if op == "needs" and len(args) in (1, 2):
-        return {"op": op, "item": material(args[0]), "count": integer(args[1] if len(args) > 1 else 1, 1, 64)}
+        return {
+            "op": op,
+            "item": target_item(op, args[0]),
+            "count": integer(args[1] if len(args) > 1 else 1, 1, 64),
+        }
     if op == "block" and len(args) == 3:
         return {"op": op, "pos": args}
     if (

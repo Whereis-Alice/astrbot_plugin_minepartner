@@ -8,8 +8,10 @@ import time
 from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import count
 from typing import TYPE_CHECKING
 
+from .intent import BUILDS
 from .rooms import Peer
 from .settings import Refused, player_id
 
@@ -68,11 +70,44 @@ class Companion:
         self.serial: dict[str, asyncio.Lock] = {}
         self.epochs: dict[str, object] = {}
         self.addressing: dict[str, tuple[str, list[str]]] = {}
+        # Never cache counts from the inventory. Only remember which recipe to check again.
+        self.topic_order = count()
+        self.topics: dict[tuple[str, str], tuple[float, dict, int]] = {}
+
+    def remember_recipe(self, peer: Peer, step: dict, order: int | None = None) -> bool:
+        op = step["op"]
+        if op in ("needs", "recipe", "make", "craft"):
+            query = {"op": "needs", "item": step["item"], "count": step.get("count", 1)}
+        elif op in ("build", "prepare", "preview", "supplies", "site"):
+            query = {"op": "supplies", "item": step.get("item") or step["name"]}
+            if query["item"] not in BUILDS:
+                return False
+        else:
+            return False
+        key = (peer.room, peer.uid)
+        if order is None:
+            order = next(self.topic_order)
+        if key in self.topics and self.topics[key][2] > order:
+            return False  # A slower answer must not replace a newer subject.
+        self.topics.pop(key, None)
+        if len(self.topics) >= 96:
+            self.topics.pop(next(iter(self.topics)))
+        self.topics[key] = (time.monotonic() + 120, query, order)
+        return True
+
+    def recent_recipe(self, peer: Peer) -> dict | None:
+        key = (peer.room, peer.uid)
+        entry = self.topics.get(key)
+        if entry and time.monotonic() < entry[0]:
+            return entry[1].copy()
+        self.topics.pop(key, None)
+        return None
 
     def epoch(self, room: str) -> object:
         return self.epochs.setdefault(room, object())
 
     def clear(self, room: str = "", *, forget: bool = False) -> None:
+        self.topics = {k: v for k, v in self.topics.items() if room and k[0] != room}
         for key in list(self.queues):
             if not room or key[0] == room:
                 self.queues.pop(key, None)
@@ -177,7 +212,7 @@ class Companion:
             k == room and norm == line and now - t < 360 for k, t, line in self.repeat
         )
 
-    def react(self, data: dict, *, on_silent: Callable[[], None] | None = None) -> bool:
+    def react(self, data: dict, *, on_silent: Callable[[bool], None] | None = None) -> bool:
         s = self.s
         kind, peer = data.get("kind"), s.active_peer
         if not peer or kind not in (LOCAL | MOMENTS.keys()) or self.mode(peer) == "quiet":
@@ -273,8 +308,11 @@ class Companion:
             self.last_scene = now
         self.last_cue[key] = now
         epoch = self.epoch(peer.room)
+        delivered = False
+        may_speak = False
 
         async def speak():
+            nonlocal delivered
             task = asyncio.current_task()
 
             def current():
@@ -285,9 +323,9 @@ class Companion:
                 return self.pending.get(peer.room) is task and time.monotonic() - now < 12 and together()
 
             def silent():
+                nonlocal may_speak
                 self.stats["silent"] += 1
-                if on_silent and current():
-                    on_silent()
+                may_speak = current()
 
             try:
                 if not current():
@@ -298,11 +336,14 @@ class Companion:
                 if not current() or not self.fresh(peer.room, reply, time.monotonic()):
                     silent()
                     return
-                if await s.game_reply(peer, reply, guard=current):
+                delivered = await s.game_reply(peer, reply, guard=current)
+                if delivered:
                     self.stats["instant" if local else "spoken"] += 1
                     self.repeat.append((peer.room, time.monotonic(), re.sub(r"[\W_]+", "", reply.casefold())))
                     if (not local or kind in {"hungry", "found", "hurt"}) and current():
                         self.open(peer, link.uuid, implicit=True)
+                else:
+                    silent()
             except asyncio.CancelledError:
                 self.stats["interrupted"] += 1
                 raise
@@ -315,4 +356,12 @@ class Companion:
         task = s.spawn(speak(), peer.room)
         if not local and task:
             self.pending[peer.room] = task
+        if task and on_silent:
+            # A player can interrupt before speak() even starts. A completed build still
+            # deserves one factual receipt, without speaking over the new conversation.
+            def finish(_task):
+                if not delivered and valid() and self.epochs.get(peer.room) is epoch:
+                    on_silent(may_speak and together())
+
+            task.add_done_callback(finish)
         return bool(task)

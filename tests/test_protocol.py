@@ -1,4 +1,8 @@
-"""Real Mineflayer and simulator, with no actual Minecraft server, QQ or provider."""
+"""Real Mineflayer and simulator, with no actual Minecraft server, QQ or provider.
+
+For a split-package check, set MINEPARTNER_TEST_CONNECTOR to the unpacked
+MinePartner-Connector directory, with its own installed dependencies.
+"""
 
 from __future__ import annotations
 
@@ -88,8 +92,10 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
                 json.dumps({**cfg.engine(), "token": secret, "url": f"ws://127.0.0.1:{relay}/minepartner"}),
                 "utf-8",
             )
+            connector_root = Path(os.environ.get("MINEPARTNER_TEST_CONNECTOR", ROOT)).resolve()
+            self.assertTrue((connector_root / "connector.js").is_file(), "Missing standalone connector")
             child = await asyncio.create_subprocess_exec(
-                "node", "connector.js", str(path), cwd=ROOT, stdin=-1, stdout=-1
+                "node", "connector.js", str(path), cwd=connector_root, stdin=-1, stdout=-1
             )
             self.addAsyncCleanup(self._finish, child)
             await wait_for(lambda: e.socket)
@@ -316,7 +322,7 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         await self._inject("resource", "oak_log 8 64 7")
         await self._inject("supply", "")
         await wait_for(lambda: engine.state.get("inventory", {}).get("iron_axe"))
-        await service.qq(group, "/mp 砍1根原木", "mine")
+        await service.qq(group, "/mp 砍1根橡木原木", "mine")
         await wait_for(lambda: service.job is None, 20)
         self.assertIn({"dug": "(8, 64, 7)"}, self.packets, str(service.notes))
         await self._inject("player", "MinePartner，保护我")
@@ -347,6 +353,70 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         ctx.llm_generate.assert_not_called()
         await engine.disconnect()
         self.assertFalse(engine.desired)
+
+    async def test_woodland_qq_followup_mixed_planks_and_claim_denial(self):
+        self.server = await asyncio.create_subprocess_exec(
+            "node", "test/fixture.js", "1.20.4", cwd=ROOT, stdin=-1, stdout=-1
+        )
+        self.addAsyncCleanup(self._finish, self.server)
+        reader = asyncio.create_task(self._reader(self.server))
+        self.addCleanup(reader.cancel)
+        await wait_for(lambda: self.packets, 20)
+        cfg = Settings(host="127.0.0.1", port=self.packets[0]["port"], version="1.20.4", max_calls_hour=0)
+        peer = Peer(
+            '["test","group","woods"]', "test:GroupMessage:woods", "aiocqhttp", "one", "橡果", False, True
+        )
+        send = AsyncMock(return_value=True)
+        ctx = SimpleNamespace(llm_generate=AsyncMock())
+        service = Service(ctx, cfg, self.home, send)
+        self.addAsyncCleanup(service.shutdown)
+        await service.initialize()
+        engine = service.engine
+        await engine.start()
+        await wait_for(lambda: engine.online)
+        await service.qq(peer, "/mp apply", "apply")
+        code = service.rooms.issue(peer, "Alex", "00000001222233334444555555555555")
+        await service.qq(peer, "/mp confirm " + code, "confirm")
+        for block in (
+            "oak_log 8 64 4",
+            "birch_log 10 64 6",
+            "birch_leaves 10 65 6",
+            "spruce_log 6 64 7",
+            "spruce_leaves 6 65 7",
+        ):
+            await self._inject("resource", block)
+        await self._inject("forest", "")
+        await wait_for(lambda: engine.state.get("inventory", {}).get("iron_axe"))
+        _, first, _ = await service.qq(peer, "/mp 做八块木板材料够吗？", "estimate")
+        self.assertIn("logs ×2", first)
+        await service.qq(peer, "/mp 帮我砍两根木头", "timber")
+        await wait_for(lambda: service.job is None, 20)
+        self.assertEqual(
+            {p["dug"] for p in self.packets if "dug" in p}, {"(10, 64, 6)", "(6, 64, 7)"}, str(service.notes)
+        )
+        await wait_for(lambda: any("净增加 2" in c.args[1] for c in send.await_args_list))
+        _, next_report, _ = await service.qq(peer, "/mp 那现在木头够了吗？", "recheck")
+        self.assertIn("材料和工作台条件符合", next_report)
+        self.assertIn("birch_planks ×4", next_report)
+        self.assertIn("spruce_planks ×4", next_report)
+        self.assertFalse(any("produced" in p for p in self.packets))
+        await service.qq(peer, "/mp 合成八块木板", "planks")
+        await wait_for(lambda: service.job is None, 20)
+        self.assertCountEqual(
+            [p["produced"] for p in self.packets if "produced" in p],
+            ["birch_planks", "spruce_planks"],
+            str(service.notes),
+        )
+        stock = await engine.rpc("query", op="inventory")
+        self.assertEqual(stock.get("birch_planks"), 4)
+        self.assertEqual(stock.get("spruce_planks"), 4)
+        await self._inject("denyDig", "")
+        await service.qq(peer, "/mp 砍1根橡木原木", "protected")
+        await wait_for(lambda: any("refused" in p for p in self.packets), 10)
+        await wait_for(lambda: service.job is None, 10)
+        await wait_for(lambda: any("未确认采掘" in c.args[1] for c in send.await_args_list))
+        self.assertNotIn({"dug": "(8, 64, 4)"}, self.packets)
+        ctx.llm_generate.assert_not_called()
 
     async def test_ambient_dusk_and_reply_without_follow_or_player_prompt(self):
         self.server = await asyncio.create_subprocess_exec(

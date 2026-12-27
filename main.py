@@ -219,7 +219,7 @@ class MinePartner(Star):
         """Minecraft 合成制作。可先用查询工具 needs 查缺料和工作台。
 
         Args:
-            action(string): make 物品ID 数量 自动补中间材料，craft 物品ID 数量 直接做。例 make wooden_pickaxe 1。玩家明确允许就地放工作台且有建造权限时方可加后缀 bench。
+            action(string): make 物品ID 数量 自动补中间材料，craft 物品ID 数量 直接做。例 make wooden_pickaxe 1，craft planks 8 用任意普通原木。玩家明确允许就地放工作台且有建造权限时方可加后缀 bench。
         """
         return await self._tool(event, CRAFT, action)
 
@@ -228,7 +228,7 @@ class MinePartner(Star):
         """Minecraft 采掘与农作。
 
         Args:
-            action(string): collect 方块ID 数量1–32、dig x y z、tend 收割补种。
+            action(string): collect 方块ID 数量1–32，未指定树种用 collect logs 3。dig x y z、tend 收割补种。
         """
         return await self._tool(event, GATHER, action)
 

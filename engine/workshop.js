@@ -3,6 +3,7 @@
 const { findSeen, recall, inspect } = require('./perception')
 const { blueprint } = require('./blueprints')
 const { ensure, AIR, DANGER, SENSITIVE, FORBIDDEN, ITEM } = require('./safety')
+const treeLogs = 'oak birch spruce jungle acacia dark_oak cherry mangrove pale_oak'.split(' ').map(n => n + '_log')
 
 // Only these intermediates may be made without an explicit request for each.
 // In particular never uncraft valuables or convert a storage block into ingots.
@@ -36,6 +37,25 @@ function optionsFor (bot, name, stock = inventory(bot)) {
   return bot.recipesAll(id, null, true).filter(r =>
     r.result.id === id && r.result.count > 0 && !r.delta.some(i => i.count > 0 && i.id !== id))
     .map(r => [r, score(r)]).sort((a, b) => a[1] - b[1]).slice(0, 32).map(([r]) => r)
+}
+// Generic planks may span several ordinary log species. Stick to a known one-log
+// recipe for each species, never spending stripped logs, wood blocks or rare stems.
+function plankPlan (bot, count) {
+  ensure(Number.isSafeInteger(count) && count > 0 && count <= 64, '木板数量应为1–64')
+  const stock = inventory(bot)
+  const steps = []
+  let batches = Math.ceil(count / 4)
+  for (const log of treeLogs.filter(n => stock[n]).sort((a, b) => stock[b] - stock[a])) {
+    const item = log.replace(/_log$/, '_planks')
+    const recipe = optionsFor(bot, item, stock).find(r => !r.requiresTable && r.result.count === 4 &&
+      r.delta.length === 2 && r.delta.some(d => d.count === -1 && bot.registry.items[d.id]?.name === log))
+    if (!recipe) continue
+    const times = Math.min(stock[log], batches)
+    steps.push({ item, recipe, count: times * 4, times })
+    batches -= times
+    if (!batches) break
+  }
+  return { steps, missing: batches ? { logs: batches } : {} }
 }
 // A plan simulates one inventory. Each alternative starts from the same stock, so
 // planks used in a handle cannot also pay for the pickaxe head. A speculative
@@ -142,6 +162,11 @@ function planBench (bot, item, count) {
   return { carried, missing, site, before: bench?.steps || [], after: result.steps }
 }
 function craftPlan (bot, item, count, chain = true, allowBuild = false) {
+  if (item === 'planks') {
+    const { steps, missing } = plankPlan(bot, count)
+    return { item, count, table: false, station: null, missing, ready: !missing.logs,
+      summary: steps.map(s => [s.item, s.count]) }
+  }
   const { estimate } = demand(bot, { [item]: count }, true, chain)
   ensure(estimate, '没有可用的普通合成配方，请核对版本、数量或工作方式（如烧炼）')
   const table = estimate.steps.some(s => !!s.recipe.requiresTable)
@@ -162,4 +187,4 @@ function supplies (bot, cfg, name) {
   const { summary, missing, table } = demand(bot, totals)
   return { totals, summary, missing, table }
 }
-module.exports = { craftPlan, optionsFor, demand, supplies, inventory, planBench, freeBenchSite }
+module.exports = { craftPlan, optionsFor, demand, supplies, inventory, planBench, freeBenchSite, treeLogs, plankPlan }
