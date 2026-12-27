@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import importlib
 import importlib.metadata
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -21,6 +25,7 @@ from unittest.mock import AsyncMock, patch
 class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from astrbot.api import AstrBotConfig
+        from astrbot.core.provider.register import llm_tools
         from astrbot.core.star.context import Context
         from astrbot.core.star.star_manager import PluginManager
 
@@ -43,6 +48,8 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(meta.views[0].name, "station")
         ctx = SimpleNamespace(
             registered_web_apis=[],
+            get_llm_tool_manager=lambda: llm_tools,
+            llm_generate=AsyncMock(),
             send_message=AsyncMock(),
             get_all_providers=list,
             persona_manager=SimpleNamespace(personas_v3=[]),
@@ -53,6 +60,20 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
             self.plugin = self.m.MinePartner(ctx, self.cfg)
             await self.plugin.initialize()
         self.addAsyncCleanup(self.plugin.terminate)
+        self.manager = llm_tools
+        # Same binding as PluginManager.load. Keep the SDK's permission wrappers, and
+        # replace only the backing database reads for this isolated test.
+        for tool in self.tools():
+            handler = tool.handler
+            self.assertIs(handler, getattr(self.m.MinePartner, tool.name))
+            self.enterContext(patch.object(tool, "handler", functools.partial(handler, self.plugin)))
+            self.enterContext(patch.object(tool, "handler_module_path", self.m.__name__))
+        self.enterContext(
+            patch("astrbot.core.provider.func_tool_manager.legacy_setting", AsyncMock(return_value={}))
+        )
+        self.enterContext(
+            patch("astrbot.core.provider.func_tool_manager.sp.get_async", AsyncMock(return_value={}))
+        )
         self.assertFalse(self.plugin.service.engine.online)
         self.assertFalse(self.plugin.service.rooms.rooms)
 
@@ -99,29 +120,420 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(gate.filter(self.event("mp help", "webchat"), self.cfg))
         self.ctx.send_message.assert_not_called()
 
-    async def test_injection(self):
-        event = self.event("我背包里有什么")
-        p = self.m.Peer.of(event)
+    def tools(self):
+        return [t for t in self.manager.func_list if t.name in self.m.TOOLS]
+
+    def approve(self, event, bind=True):
+        peer = self.m.Peer.of(event)
         svc = self.plugin.service
-        svc.rooms.request(p)
-        svc.rooms.approve(p.room)
-        code = svc.rooms.issue(p, "Alex", "a" * 32)
-        svc.rooms.confirm(p, code)
+        if not svc.rooms.active(peer.room):
+            svc.rooms.request(peer)
+            svc.rooms.approve(peer.room)
+        if bind:
+            code = svc.rooms.issue(peer, "Alex", "a" * 32)
+            svc.rooms.confirm(peer, code)
         engine = svc.engine
         engine.active = True
+        self.addCleanup(setattr, engine, "active", False)
         engine.state = {"online": True, "name": "Scout", "pos": [0, 64, 0], "inventory": {"bread": 2}}
-        req = self.m.ProviderRequest(prompt="看背包", system_prompt="原有人设")
+        engine.rpc = AsyncMock(return_value={"bread": 2})
+        return peer
+
+    def request(self, event, names=None):
+        tools = self.manager.get_registered_tools()
+        return self.m.ProviderRequest(
+            prompt=event.get_message_str(),
+            system_prompt="原有人设",
+            func_tool=self.m.ToolSet(
+                tools=[t for t in tools if t.name in (self.m.TOOLS if names is None else names)]
+            ),
+        )
+
+    async def invoke(self, tool, event, **kwargs):
+        from astrbot.core.agent.run_context import ContextWrapper
+        from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
+
+        context = ContextWrapper(context=SimpleNamespace(event=event, context=self.ctx))
+        results = [r async for r in FunctionToolExecutor.execute(tool, context, **kwargs)]
+        return results[0].content[0].text
+
+    async def test_registration_and_injection(self):
+        self.assertEqual(len(self.tools()), 10)
+        self.assertEqual({t.name for t in self.tools()}, set(self.m.TOOLS))
+        for tool in self.tools():
+            self.assertEqual(len(tool.parameters["properties"]), 1)
+            self.assertIn("Minecraft", tool.description)
+        event = self.event("过来陪我一会儿")
+        event.is_at_or_wake_command = True
+        event.set_extra("_consumed_wake_prefix", "星星")
+        self.approve(event)
+        await self.plugin.on_message(event)
+        self.assertFalse(event.call_llm or event.is_stopped())
+        event.send.assert_not_called()
+        self.ctx.llm_generate.assert_not_called()
+        req = self.request(event)
+        shared = req.func_tool
         await self.plugin.extend_request(event, req)
         self.assertTrue(req.system_prompt.startswith("原有人设"))
         self.assertIn("Alex", req.system_prompt)
-        self.assertIn("bread", req.system_prompt)
-        tool = req.func_tool.get_tool("minepartner_action")
-        self.assertIsNotNone(tool)
-        self.assertIn("Scout", await tool.handler(event, action="status"))
-        self.assertIn("失效", await tool.handler(self.event("伪造"), action="status"))
+        self.assertNotIn("bread", req.system_prompt)
+        self.assertNotIn("小方", req.system_prompt)
+        self.assertIsNot(shared, req.func_tool)
+        self.assertEqual(len(shared.tools), 10)
+        self.assertEqual(len(req.func_tool.tools), 8)
+        tool = req.func_tool.get_tool(self.m.QUERY)
+        self.assertIs(tool, shared.get_tool(self.m.QUERY))
+        self.assertIn("Scout", await self.invoke(tool, event, query="status"))
+        self.assertIn("失效", await self.invoke(tool, self.event("伪造"), query="status"))
         await self.plugin.extend_request(event, req)
-        self.assertEqual(len(req.func_tool.tools), 1)
-        svc.engine.active = False
+        self.assertEqual(req.system_prompt.count("[Minecraft Java]"), 1)
+        self.assertEqual(len(req.func_tool.tools), 8)
+        self.assertIn(
+            "已安排", await self.invoke(req.func_tool.get_tool(self.m.ACTION), event, action="come")
+        )
+        self.assertEqual(
+            self.plugin.service.job.actions, [{"op": "come", "player": "Alex", "uuid": "a" * 32}]
+        )
+        self.assertIn("Scout", await self.invoke(tool, event, query="status"))
+        self.assertIn("不能覆盖", await self.plugin.minepartner_action(event, "guard"))
+        self.assertEqual(self.plugin.service.engine.rpc.await_count, 1)
+
+    async def food_loop(self, event):
+        from astrbot.core.agent.hooks import BaseAgentRunHooks
+        from astrbot.core.agent.run_context import ContextWrapper
+        from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+        from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
+        from astrbot.core.provider.entities import LLMResponse
+
+        event.is_at_or_wake_command = True
+        await self.plugin.on_message(event)
+        req = self.request(event)
+        await self.plugin.extend_request(event, req)
+        decisions = []
+
+        async def model(**kwargs):
+            messages = str(kwargs["contexts"])
+            decisions.append(messages)
+            self.assertIn("原有人设", messages)
+            self.assertIsNotNone(kwargs["func_tool"].get_tool(self.m.ACTION))
+            if len(decisions) == 1:
+                self.assertIn("有面包的话", messages)
+                return LLMResponse(
+                    role="assistant",
+                    tools_call_name=[self.m.QUERY],
+                    tools_call_args=[{"query": "inventory"}],
+                    tools_call_ids=["look"],
+                )
+            if len(decisions) == 2:
+                self.assertIn("bread ×2", messages)
+                return LLMResponse(
+                    role="assistant",
+                    tools_call_name=[self.m.ACTION],
+                    tools_call_args=[{"action": "come -> give bread 2"}],
+                    tools_call_ids=["share"],
+                )
+            self.assertIn("已安排", messages)
+            return LLMResponse(role="assistant", completion_text="我带两块面包过来。")
+
+        provider = SimpleNamespace(
+            text_chat=model,
+            get_model=lambda: "fixture",
+            provider_config={"id": "fixture", "modalities": ["text", "tool_use"]},
+        )
+        runner = ToolLoopAgentRunner()
+        await runner.reset(
+            provider=provider,
+            request=req,
+            run_context=ContextWrapper(context=SimpleNamespace(event=event, context=self.ctx)),
+            tool_executor=FunctionToolExecutor(),
+            agent_hooks=BaseAgentRunHooks(),
+        )
+        async for _ in runner.step_until_done(5):
+            pass
+        self.assertEqual(runner.get_final_llm_resp().completion_text, "我带两块面包过来。")
+        self.assertEqual(len(decisions), 3)
+        svc = self.plugin.service
+        self.assertEqual(svc.native_calls, {self.m.QUERY: 1, self.m.ACTION: 1})
+        self.ctx.llm_generate.assert_not_called()
+
+    async def test_host_tool_loop(self):
+        event = self.event("你还有吃的吗？有面包的话过来分我两块。", private=True)
+        self.approve(event)
+        await self.food_loop(event)
+        svc = self.plugin.service
+        self.assertEqual(
+            svc.job.actions,
+            [
+                {"op": "come", "player": "Alex", "uuid": "a" * 32},
+                {"op": "give", "item": "bread", "count": 2, "player": "Alex", "uuid": "a" * 32},
+            ],
+        )
+        self.ctx.llm_generate.assert_not_called()
+        self.ctx.send_message.assert_not_called()
+
+    async def test_host_loop_to_java_packets(self):
+        root = Path(__file__).resolve().parents[1] / "engine"
+        if not shutil.which("node") or not (root / "node_modules").is_dir():
+            self.skipTest("run npm setup first")
+        server = await asyncio.create_subprocess_exec(
+            "node", "test/fixture.js", "1.20.4", cwd=root, stdin=-1, stdout=-1
+        )
+        svc = self.plugin.service
+        try:
+            async with asyncio.timeout(25):
+                port = json.loads(await server.stdout.readline())["port"]
+                panel = self.plugin.panel
+                await panel.control(
+                    {
+                        "op": "save",
+                        "revision": panel.revision,
+                        "settings": {
+                            "host": "127.0.0.1",
+                            "port": port,
+                            "version": "1.20.4",
+                            "max_calls_hour": 0,
+                            "report_tasks": False,
+                        },
+                    }
+                )
+                await svc.engine.start()
+                while not svc.engine.online:
+                    await asyncio.sleep(0.05)
+                event = self.event("你还有吃的吗？有面包的话过来分我两块。", private=True)
+                p = self.m.Peer.of(event)
+                svc.rooms.request(p)
+                svc.rooms.approve(p.room)
+                code = svc.rooms.issue(p, "Alex", "00000001222233334444555555555555")
+                svc.rooms.confirm(p, code)
+                server.stdin.write(b'{"op":"bread"}\n')
+                await server.stdin.drain()
+                while not svc.engine.state.get("inventory", {}).get("bread"):
+                    await asyncio.sleep(0.05)
+                await self.food_loop(event)
+                packets = []
+                while svc.job or not any("dropped" in x for x in packets):
+                    try:
+                        data = await asyncio.wait_for(server.stdout.readline(), 0.2)
+                    except TimeoutError:
+                        if not svc.job:
+                            break
+                        continue
+                    if not data:
+                        break
+                    packets.append(json.loads(data))
+                self.assertTrue(any("moved" in x for x in packets), str(svc.notes))
+                self.assertEqual(
+                    [x for x in packets if "dropped" in x], [{"dropped": "bread", "count": 2}], str(svc.notes)
+                )
+                self.assertIsNone(svc.job)
+                self.assertTrue(
+                    any(
+                        x["kind"] == "success"
+                        and "bread" in x["text"]
+                        and "Alex 拾取了对应物品 ×2" in x["text"]
+                        for x in svc.notes
+                    ),
+                    str(svc.notes),
+                )
+                self.assertEqual(svc.brain.usage()["hour"], 0)
+                self.ctx.send_message.assert_not_called()
+        finally:
+            await svc.engine.disconnect()
+            server.stdin.close()
+            try:
+                await asyncio.wait_for(server.wait(), 4)
+            except TimeoutError:
+                server.kill()
+                await server.wait()
+
+    async def test_hidden_tools_and_host_selection(self):
+        from astrbot.api import FunctionTool
+
+        unrelated = FunctionTool(name="other", description="other", parameters={"type": "object"})
+        event = self.event("日常聊天")
+
+        async def hidden(ev):
+            req = self.request(ev)
+            req.func_tool.add_tool(unrelated)
+            await self.plugin.extend_request(ev, req)
+            self.assertEqual(req.func_tool.tools, [unrelated])
+            self.assertEqual(req.system_prompt, "原有人设")
+            self.assertIn("失效", await self.plugin.minepartner_action(ev, "follow"))
+
+        await hidden(event)
+        peer = self.approve(event, bind=False)
+        await hidden(event)
+        self.approve(event)
+        svc = self.plugin.service
+        for msg in ["/mp help", "#mc hi", "[MC] 你好", "密码: 不同步", "/其他插件"]:
+            await hidden(self.event(msg))
+        await hidden(self.event("其他平台", platform="webchat"))
+        dm = self.event("未绑定的私聊", private=True)
+        self.approve(dm, bind=False)
+        await hidden(dm)
+        with patch.object(svc, "cfg", replace(svc.cfg, native_tool=False)):
+            await hidden(event)
+        with patch.object(svc.engine, "active", False):
+            await hidden(event)
+        missing = self.m.ProviderRequest(prompt="没有工具")
+        await self.plugin.extend_request(event, missing)
+        self.assertIsNone(missing.func_tool)
+        req = self.request(event, {self.m.QUERY})
+        await self.plugin.extend_request(event, req)
+        self.assertEqual([x.name for x in req.func_tool.tools], [self.m.QUERY])
+        self.assertIn("失效", await self.plugin.minepartner_action(event, "guard"))
+        with patch.object(self.manager.get_func(self.m.QUERY), "active", False):
+            self.assertIn("失效", await self.plugin.minepartner_query(event))
+        svc.revoke(peer.room)
+        self.assertIn("失效", await self.plugin.minepartner_query(event))
+        svc.engine.rpc.assert_not_called()
+
+    async def test_invalidations_and_permissions_during_requests(self):
+        ev = self.event("我们一起走吧")
+        peer = self.approve(ev)
+        svc = self.plugin.service
+        req = self.request(ev)
+        await self.plugin.extend_request(ev, req)
+        with patch.object(self.manager, "_check_tool_permission", AsyncMock(return_value="拒绝")):
+            self.assertEqual(
+                await self.invoke(req.func_tool.get_tool(self.m.ACTION), ev, action="follow"), "拒绝"
+            )
+        svc.engine.rpc.assert_not_called()
+        await svc.stop()
+        self.assertIn("失效", await self.plugin.minepartner_action(ev, "guard"))
+        for mode in ["session", "unlink", "config", "expiry", "room"]:
+            e = self.event(mode)
+            await self.plugin.extend_request(e, self.request(e))
+            if mode == "session":
+                svc.engine.session += 1
+            elif mode == "unlink":
+                await svc.unlink(peer.room, peer.uid)
+                self.approve(e)
+            elif mode == "config":
+                svc.cfg = replace(svc.cfg, alias="另一个名字")
+            elif mode == "expiry":
+                e.get_extra(self.m.TOOL).expires = 0
+            else:
+                svc.revoke(peer.room)
+                svc.route(peer.room)
+            self.assertIn("失效", await self.plugin.minepartner_action(e, "guard"))
+        self.assertIsNone(svc.job)
+
+    async def test_real_persona_selection_including_plugin_sources(self):
+        from astrbot.core.astr_agent_runtime.main_agent.persona import apply_persona
+        from astrbot.core.star.star import star_map
+
+        m = self.m
+        self.approve(self.event("接入"))
+        source = {"kind": "tool", "source": "plugin", "source_id": m.PLUGIN, "items": None}
+        expected = set(m.TOOLS) - {m.PROPOSE, m.INTERACT}
+        with (
+            patch.dict(star_map, {m.__name__: SimpleNamespace(plugin_id=m.PLUGIN)}),
+            patch("astrbot.core.astr_agent_runtime.main_agent.persona.SkillManager") as manager,
+        ):
+            manager.return_value.list_skills.return_value = []
+            for selection, names in [
+                (None, expected),
+                ([], set()),
+                ([m.QUERY, m.COMBAT], {m.QUERY, m.COMBAT}),
+                ([source], expected),
+                ([{**source, "items": [m.CRAFT]}], {m.CRAFT}),
+                ([{**source, "source_id": "other"}], set()),
+            ]:
+                ev = self.event("陪我去冒险吧")
+                persona = {"name": "自由的名字", "prompt": "沿用当前人设", "tools": selection}
+                self.ctx.persona_manager.resolve_selected_persona = AsyncMock(
+                    return_value=("自由的名字", persona, False)
+                )
+                req = m.ProviderRequest(prompt=ev.get_message_str(), conversation=SimpleNamespace())
+                await apply_persona(
+                    req, {}, self.ctx, ev, plugin_tools=self.request(ev).func_tool, plugin_skills=[]
+                )
+                await self.plugin.extend_request(ev, req)
+                self.assertIn("沿用当前人设", req.system_prompt)
+                self.assertEqual({t.name for t in req.func_tool.tools} if req.func_tool else set(), names)
+                self.assertEqual(bool(ev.get_extra(m.TOOL)), bool(names))
+                self.assertEqual("[Minecraft Java]" in req.system_prompt, bool(names))
+
+    async def test_each_part_of_composite_plans_is_authorized_before_submission(self):
+        m = self.m
+        svc = self.plugin.service
+        self.approve(self.event("接入"))
+        for handler, line, denied in [
+            (m.ACTION, "come -> give bread 2", m.ITEMS),
+            (m.ACTION, "jump -> guard", m.COMBAT),
+            (m.ACTION, "collect oak_log 2 -> make stick 4", m.CRAFT),
+            (m.GATHER, "tend", m.BUILD),
+            (m.CRAFT, "make wooden_pickaxe 1 bench", m.BUILD),
+            (m.BUILD, "prepare cabin", m.CRAFT),
+        ]:
+            for mode in ["hidden", "disabled", "refused", "changed"]:
+                with self.subTest(line=line, denied=denied, mode=mode):
+                    ev = self.event("一起去吧")
+                    req = self.request(ev, set(m.TOOLS) - ({denied} if mode == "hidden" else set()))
+                    await self.plugin.extend_request(ev, req)
+                    called = []
+
+                    async def allow(name, *args, deny=denied, policy=mode, records=called):
+                        records.append(name)
+                        if name == deny:
+                            if policy == "changed":
+                                await svc.stop()
+                            if policy == "refused":
+                                return "不可调用"
+                        return None
+
+                    with (
+                        patch.object(self.manager, "_check_tool_permission", allow),
+                        patch.object(self.manager.get_func(denied), "active", mode != "disabled"),
+                    ):
+                        reply = await self.invoke(req.func_tool.get_tool(handler), ev, action=line)
+                    self.assertRegex(reply, "没有授权|已失效")
+                    self.assertFalse(svc.job)
+                    if mode in ("changed", "refused"):
+                        self.assertIn(denied, called)
+        self.assertFalse(any(call.args[0] == "action" for call in svc.engine.rpc.await_args_list))
+
+    async def test_proposal_grammar_and_approval_remain_separate(self):
+        m = self.m
+        ev = self.event("请把天调亮")
+        ev.role = "admin"
+        self.approve(ev)
+        svc = self.plugin.service
+        svc.cfg = replace(svc.cfg, allow_commands=True, command_types="time,fill")
+        req = self.request(ev, {m.PROPOSE})
+        await self.plugin.extend_request(ev, req)
+        tool = req.func_tool.get_tool(m.PROPOSE)
+        for line in ["/", "////", "  ", "cmd time set day"]:
+            answer = await self.invoke(tool, ev, command=line)
+            self.assertRegex(answer, "无效|为空|模板")
+            self.assertFalse(svc.proposals)
+        self.assertIn("没有授权", await self.invoke(tool, ev, command="/fill 1 64 2 2 64 2 stone keep"))
+        self.assertIn("尚未执行", await self.invoke(tool, ev, command="time set day"))
+        self.assertTrue(svc.proposals)
+        self.assertFalse(svc.job)
+        svc.engine.rpc.assert_not_called()
+
+    async def test_async_query_cannot_outlive_stop(self):
+        ev = self.event("看看背包")
+        self.approve(ev)
+        svc = self.plugin.service
+        gate = asyncio.Event()
+
+        async def rpc(method, **kwargs):
+            if method == "query":
+                await gate.wait()
+                return {"diamond": 3}
+
+        svc.engine.rpc = rpc
+        await self.plugin.extend_request(ev, self.request(ev))
+        pending = asyncio.create_task(self.plugin.minepartner_query(ev, "inventory"))
+        await asyncio.sleep(0)
+        await svc.stop()
+        gate.set()
+        self.assertIn("失效", await pending)
+        self.assertIn("失效", await self.plugin.minepartner_action(ev, "guard"))
+        self.assertIsNone(svc.job)
 
     async def test_view_bridge(self):
         from astrbot.api.web import PluginRequest, bind_request_context

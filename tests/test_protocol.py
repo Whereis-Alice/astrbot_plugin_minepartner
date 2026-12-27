@@ -319,13 +319,15 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         await service.qq(group, "/mp 砍1根原木", "mine")
         await wait_for(lambda: service.job is None, 20)
         self.assertIn({"dug": "(8, 64, 7)"}, self.packets, str(service.notes))
-        await self._inject("player", "小方，保护我")
+        await self._inject("player", "MinePartner，保护我")
         await wait_for(lambda: (engine.state.get("escort") or {}).get("mode") == "guard")
         await wait_for(lambda: any("moved" in p for p in self.packets))
         await self._inject("mob", "zombie 13.5 7.5")
+        await self._inject("hurt", "")
+        await wait_for(lambda: any("你还好吗" in p.get("public", "") for p in self.packets), 5)
         await wait_for(lambda: any("attack" in p for p in self.packets), 10)
         self.assertEqual({p["attack"] for p in self.packets if "attack" in p}, {13})
-        await self._inject("player", "小方，急停")
+        await self._inject("player", "MinePartner，急停")
         await wait_for(lambda: engine.state.get("suspended"))
         attacked = sum("attack" in p for p in self.packets)
         await asyncio.sleep(0.85)
@@ -345,6 +347,65 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         ctx.llm_generate.assert_not_called()
         await engine.disconnect()
         self.assertFalse(engine.desired)
+
+    async def test_ambient_dusk_and_reply_without_follow_or_player_prompt(self):
+        self.server = await asyncio.create_subprocess_exec(
+            "node", "test/fixture.js", "1.20.4", cwd=ROOT, stdin=-1, stdout=-1
+        )
+        self.addAsyncCleanup(self._finish, self.server)
+        reader = asyncio.create_task(self._reader(self.server))
+        self.addCleanup(reader.cancel)
+        await wait_for(lambda: self.packets, 20)
+        cfg = Settings(
+            host="127.0.0.1",
+            port=self.packets[0]["port"],
+            version="1.20.4",
+            scene_provider="dusk",
+            chat_provider="social",
+            scene_calls_hour=1,
+        )
+        peer = Peer(
+            '["demo","group","demo"]', "demo:GroupMessage:demo", "aiocqhttp", "one", "小树", False, True
+        )
+        persona = {"name": "林间", "prompt": "住在树林里的萤火虫"}
+        pm = SimpleNamespace(
+            personas_v3=[persona], resolve_selected_persona=AsyncMock(return_value=("林间", persona, False))
+        )
+        model = AsyncMock(
+            side_effect=[
+                SimpleNamespace(completion_text="天黑了，今晚在哪儿落脚？"),
+                SimpleNamespace(completion_text='{"say":"好啊，就住树屋吧。","actions":[{"op":"attack"}]}'),
+            ]
+        )
+        ctx = SimpleNamespace(llm_generate=model, persona_manager=pm)
+        send = AsyncMock(return_value=True)
+        svc = Service(ctx, cfg, self.home, send)
+        self.addAsyncCleanup(svc.shutdown)
+        await svc.initialize()
+        await svc.engine.start()
+        await wait_for(lambda: svc.engine.online)
+        await svc.qq(peer, "/mp apply", "apply")
+        code = svc.rooms.issue(peer, "Alex", "00000001222233334444555555555555")
+        await svc.qq(peer, "/mp confirm " + code, "confirm")
+        await self._inject("time", "1000")
+        await svc.qq(peer, "/mp 来我这", "meet")
+        await wait_for(lambda: (svc.engine.state.get("escort") or {}).get("mode") == "nearby")
+        await asyncio.sleep(15.2)
+        model.assert_not_called()
+        await self._inject("time", "13700")
+        await wait_for(lambda: any("天黑了" in p.get("public", "") for p in self.packets), 10)
+        # Game packets and the adapter notification have independent consumers.
+        await wait_for(lambda: any("天黑了" in c.args[1] for c in send.await_args_list), 4)
+        self.assertEqual(sum("天黑了" in c.args[1] for c in send.await_args_list), 1)
+        await self._inject("player", "住在树屋吧")
+        await wait_for(lambda: any(p.get("public") == "好啊，就住树屋吧。" for p in self.packets))
+        self.assertEqual([c.kwargs["chat_provider_id"] for c in model.await_args_list], ["dusk", "social"])
+        self.assertEqual(svc.brain.usage()["scene_hour"], 1)
+        self.assertEqual(svc.companion.stats["followup"], 1)
+        self.assertEqual(svc.ticket, 1)
+        self.assertFalse(svc.job)
+        self.assertFalse(any("attack" in p for p in self.packets))
+        self.assertIn("住在树林里的萤火虫", model.await_args.kwargs["system_prompt"])
 
     async def test_persona_to_design_and_confirmed_command(self):
         """Use a deterministic model with real Java wire packets for the entire action path."""
@@ -408,7 +469,7 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         await service.qq(peer, "/mp confirm " + code, "confirm")
         await self._inject("supply", "")
         await wait_for(lambda: service.engine.state.get("inventory", {}).get("oak_planks"))
-        await self._inject("bridge_group", "小方，你好")
+        await self._inject("bridge_group", "林间，你好")
         await wait_for(lambda: any(p.get("public") == "你好呀，小树" for p in self.packets))
         self.assertTrue(any("你好呀，小树" in c.args[1] for c in send.await_args_list))
         _, reply, _ = await service.qq(peer, "/mp design 用圆石和木板搭台阶", "design")
@@ -433,6 +494,111 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("萤火虫", system)
             self.assertEqual(evidence["当前发言人"], {"QQ称呼": "小树", "同一人的游戏名": "Alex"})
         self.assertEqual(service.brain.usage()["tokens"], 246)
+
+    async def laboratory(self, **overrides):
+        async def receive(kind, data):
+            self.events.append((kind, data))
+
+        server = self.server = await asyncio.create_subprocess_exec(
+            "node", "test/fixture.js", "1.20.4", cwd=ROOT, stdin=-1, stdout=-1
+        )
+        self.addAsyncCleanup(self._finish, server)
+        reader = asyncio.create_task(self._reader(server))
+        self.addCleanup(reader.cancel)
+        await wait_for(lambda: self.packets, 20)
+        cfg = Settings(
+            host="127.0.0.1", port=self.packets[0]["port"], version="1.20.4", reconnect=False, **overrides
+        )
+        e = Engine(cfg, self.home, receive)
+        self.addAsyncCleanup(e.shutdown)
+        await e.initialize()
+        await e.start()
+        await wait_for(lambda: e.online, 20)
+        return e
+
+    def result_for(self, ident):
+        return next((d for k, d in self.events if k == "result" and d["id"] == ident), None)
+
+    async def test_make_workbench_from_scratch_requires_enough_for_both(self):
+        e = await self.laboratory()
+        await self._inject("logs", "2")
+        await asyncio.sleep(0.35)
+        action = {"op": "make", "item": "wooden_pickaxe", "count": 1, "bench": True}
+        plan = await e.rpc("query", op="needs", item="wooden_pickaxe", count=1)
+        self.assertEqual(plan["bench"]["missing"], {"oak_log": 1}, plan)
+        await e.rpc("action", id="short", actions=[action])
+        self.assertFalse((await wait_for(lambda: self.result_for("short")))["ok"])
+        self.assertEqual(await e.rpc("query", op="inventory"), {"oak_log": 2})
+        await self._inject("logs", "3")
+        await asyncio.sleep(0.35)
+        await e.rpc("action", id="plain", actions=[dict(action, bench=False)])
+        self.assertFalse((await wait_for(lambda: self.result_for("plain")))["ok"])
+        self.assertFalse(any("produced" in p or "put" in p for p in self.packets))
+        await e.rpc("action", id="set-up", actions=[action])
+        result = await wait_for(lambda: self.result_for("set-up"), 35)
+        self.assertTrue(result["ok"], (result, self.packets))
+        self.assertEqual([x["put"] for x in self.packets if "put" in x], ["crafting_table"])
+        self.assertEqual(
+            [x["produced"] for x in self.packets if "produced" in x],
+            ["oak_planks", "crafting_table", "oak_planks", "oak_planks", "stick", "wooden_pickaxe"],
+        )
+        self.assertEqual((await e.rpc("query", op="inventory")).get("wooden_pickaxe"), 1)
+
+    async def test_workbench_and_landmark(self):
+        e = await self.laboratory()
+        await self._inject("logs", "1")
+        await self._inject("resource", "crafting_table 10 64 5")
+        await asyncio.sleep(0.35)
+        plan = await e.rpc("query", op="needs", item="wooden_pickaxe", count=1)
+        self.assertEqual(plan["missing"], {"oak_log": 1})
+        self.assertEqual(plan["station"], [10, 64, 5])
+        job = [{"op": "make", "item": "wooden_pickaxe", "count": 1}]
+        await e.rpc("action", id="short", actions=job)
+        done = await wait_for(lambda: self.result_for("short"))
+        self.assertFalse(done["ok"])
+        self.assertEqual(await e.rpc("query", op="inventory"), {"oak_log": 1})
+        self.assertFalse(any("produced" in x for x in self.packets))
+        await self._inject("resource", "stone 9 65 5")
+        await self._inject("resource", "stone 9 64 5")
+        await asyncio.sleep(0.25)
+        self.assertFalse((await e.rpc("query", op="recall", item="crafting_table"))[0]["visible"])
+        with self.assertRaises(Refused):
+            await e.rpc("query", op="block", pos=[10, 64, 5])
+        await self._inject("logs", "2")
+        await self._inject("resource", "air 9 65 5")
+        await self._inject("resource", "air 9 64 5")
+        await asyncio.sleep(0.35)
+        plan = await e.rpc("query", op="needs", item="wooden_pickaxe", count=1)
+        self.assertTrue(plan["ready"], plan)
+        await e.rpc("action", id="make", actions=job)
+        result = await wait_for(lambda: self.result_for("make"), 28)
+        self.assertTrue(result["ok"], (result, self.packets))
+        await wait_for(lambda: any("closedTable" in p for p in self.packets), 4)
+        self.assertEqual(
+            [p["produced"] for p in self.packets if "produced" in p],
+            ["oak_planks", "oak_planks", "stick", "wooden_pickaxe"],
+            self.packets,
+        )
+        self.assertEqual((await e.rpc("query", op="inventory")).get("wooden_pickaxe"), 1)
+
+    async def test_melee_behind_cover_and_death(self):
+        e = await self.laboratory(auto_defend=False)
+        await self._inject("resource", "stone 9 65 5")
+        await self._inject("mob", "zombie 10.5 5.5")
+        await asyncio.sleep(0.35)
+        self.assertEqual(await e.rpc("query", op="threats"), [])
+        await e.rpc("action", id="hidden", actions=[{"op": "attack"}])
+        self.assertFalse((await wait_for(lambda: self.result_for("hidden")))["ok"])
+        self.assertFalse(any("attack" in p for p in self.packets))
+        await self._inject("resource", "air 9 65 5")
+        await asyncio.sleep(0.25)
+        self.assertEqual((await e.rpc("query", op="threats"))[0][0], "zombie")
+        await e.rpc("action", id="defend", actions=[{"op": "attack", "mob": "zombie"}])
+        await wait_for(lambda: any(p.get("attack") == 13 for p in self.packets), 4)
+        await self._inject("dead", "13")
+        result = await wait_for(lambda: self.result_for("defend"), 4)
+        self.assertTrue(result["ok"], result)
+        self.assertIn("确认死亡 1", result["detail"])
 
     async def test_local_protocol(self):
         await self._exercise("1.20.4")

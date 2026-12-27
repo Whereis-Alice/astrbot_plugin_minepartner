@@ -10,14 +10,18 @@ from typing import Any
 from .settings import ITEM, NAME, Refused, Settings
 
 PLAYER = {"follow", "guard", "come", "give", "look", "wave"}
-ITEMS = {"collect", "craft", "make", "equip", "give", "smelt", "store", "take", "place", "use"}
+ITEMS = {"revisit", "collect", "craft", "make", "equip", "give", "smelt", "store", "take", "place", "use"}
 COUNT = {"collect", "craft", "make", "give", "smelt", "store", "take"}
-POINT = {"go", "place", "dig", "activate", "build", "design"}
+POINT = {"face", "go", "place", "dig", "activate", "build", "design"}
 SIMPLE = {
+    "jump",
+    "contents",
+    "disengage",
     "stop",
     "stay",
     "sleep",
     "attack",
+    "retreat",
     "eat",
     "tend",
     "fish",
@@ -30,7 +34,30 @@ SIMPLE = {
     "gear",
 }
 BUILDS = {"cabin", "bridge", "tower", "camp", "pavilion", "wall"}
-OPS = PLAYER | ITEMS | POINT | SIMPLE | {"command", "return", "prepare"}
+OPS = PLAYER | ITEMS | POINT | SIMPLE | {"command", "return", "prepare", "clear", "wait"}
+MOBS = {
+    "僵尸": "zombie",
+    "骷髅": "skeleton",
+    "小白": "skeleton",
+    "蜘蛛": "spider",
+    "洞穴蜘蛛": "cave_spider",
+    "女巫": "witch",
+    "溺尸": "drowned",
+    "尸壳": "husk",
+    "史莱姆": "slime",
+    "掠夺者": "pillager",
+    "烈焰人": "blaze",
+    "幻翼": "phantom",
+    "苦力怕": "creeper",
+    "监守者": "warden",
+}
+HOSTILES = set(
+    (
+        "zombie zombie_villager husk drowned skeleton bogged stray spider cave_spider witch "
+        "slime magma_cube blaze ghast pillager vindicator evoker vex ravager guardian elder_guardian phantom "
+        "silverfish endermite hoglin zoglin piglin_brute wither_skeleton shulker breeze"
+    ).split()
+)
 QUERIES = {
     "status",
     "inventory",
@@ -43,6 +70,12 @@ QUERIES = {
     "supplies",
     "site",
     "scan",
+    "block",
+    "search",
+    "equipment",
+    "needs",
+    "threats",
+    "recall",
 }
 MARK = re.compile(r"[\w\-]{1,20}")
 MATERIAL = {
@@ -124,7 +157,20 @@ ALIASES = {
     "侦察": "scan",
     "捡东西": "pickup",
     "收庄稼": "tend",
+    "跳一下": "jump",
+    "看箱子": "contents",
+    "别打了": "disengage",
+    "脱战": "disengage",
     "打怪": "attack",
+    "清怪": "clear 3",
+    "清理附近的怪": "clear 3",
+    "快撤": "retreat",
+    "撤退": "retreat",
+    "附近有怪吗": "threats",
+    "查看装备": "equipment",
+    "还记得哪里": "recall",
+    "回到工作台": "revisit crafting_table",
+    "工作台在哪": "recall crafting_table",
     "上船": "ride",
     "下船": "dismount",
     "状态": "status",
@@ -261,10 +307,29 @@ def validate(
             raise Refused("停止、待命或管理指令需要单独执行。")
         if op in ("collect", "dig", "tend") and not cfg.allow_dig:
             raise Refused("已关闭采掘。")
-        if op in ("build", "design", "place", "tend") and not cfg.allow_build:
+        if op in ("build", "design", "place", "tend", "prepare") and not cfg.allow_build:
             raise Refused("已关闭建造。")
-        if op in ("store", "take", "smelt", "activate", "interact", "use") and not cfg.allow_storage:
+        if (
+            op in ("contents", "store", "take", "smelt", "activate", "interact", "use")
+            and not cfg.allow_storage
+        ):
             raise Refused("请先在面板允许容器与使用交互。")
+        if "bench" in a:
+            if op != "make" or type(a["bench"]) is not bool:
+                raise Refused("只有连锁合成可以指定是否放置工作台。")
+            if a["bench"]:
+                if not cfg.allow_build:
+                    raise Refused("放置工作台需要建造权限。")
+                step["bench"] = True
+        if op == "clear":
+            step["count"] = integer(a.get("count", 3), 1, 5)
+        if op == "wait":
+            step["seconds"] = integer(a.get("seconds", 1), 1, 10)
+        if op in ("attack", "clear") and a.get("mob"):
+            mob = material(MOBS.get(str(a["mob"]), a["mob"]))
+            if mob not in HOSTILES:
+                raise Refused("只能选择普通敌怪。苦力怕和监守者请保持距离。")
+            step["mob"] = mob
         if op in PLAYER:
             p = a.get("player") or "me"
             p = me if p in ("me", "我", "self") else p
@@ -339,18 +404,35 @@ def local(text: str) -> dict | None:
     text = re.sub(r"^(?:去|前往|走到|到)\s*(?=-?\d)", "go ", text)
     op, *args = text.split()
     op = op.lower()
-    if op in SIMPLE | {"status", "inventory", "nearby", "players", "marks", "scan"} and not args:
+    if op == "attack" and len(args) == 1:
+        return {"op": op, "mob": args[0]}
+    if op == "wait" and len(args) == 1:
+        return {"op": op, "seconds": args[0]}
+    if op == "clear" and len(args) <= 2:
+        return {"op": op, "count": args[0] if args else 3, **({"mob": args[1]} if len(args) > 1 else {})}
+    if op == "needs" and len(args) in (1, 2):
+        return {"op": op, "item": material(args[0]), "count": integer(args[1] if len(args) > 1 else 1, 1, 64)}
+    if op == "block" and len(args) == 3:
+        return {"op": op, "pos": args}
+    if (
+        op
+        in SIMPLE
+        | {"status", "inventory", "nearby", "players", "marks", "scan", "equipment", "threats", "recall"}
+        and not args
+    ):
         return {"op": op}
     if op == "site" and len(args) in (1, 4):
         return {"op": op, "name": args[0], "pos": args[1:] or None}
-    if op in {"recipe", "find", "preview", "supplies"} and len(args) == 1:
+    if op in {"recipe", "find", "preview", "supplies", "search", "recall", "revisit"} and len(args) == 1:
         return {"op": op, "item": material(args[0])}
     if op in PLAYER - {"give"} and len(args) <= 1:
         return {"op": op, "player": args[0] if args else "me"}
-    if op in {"go", "dig", "activate"} and len(args) == 3:
+    if op in {"go", "face", "dig", "activate"} and len(args) == 3:
         return {"op": op, "pos": args}
     if op == "place" and len(args) == 4:
         return {"op": op, "item": args[0], "pos": args[1:]}
+    if op == "make" and len(args) == 3 and args[2] == "bench":
+        return {"op": op, "item": args[0], "count": args[1], "bench": True}
     if op in COUNT and 1 <= len(args) <= (3 if op == "give" else 2):
         return {
             "op": op,

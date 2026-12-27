@@ -75,16 +75,17 @@
     "default": true
   },
   "alias": {
-    "description": "游戏中的呼唤名",
+    "description": "游戏内额外呼唤名（可选）",
     "type": "string",
-    "default": "小方"
+    "default": "",
+    "hint": "游戏公屏可直接喊当前人设名或游戏名。此处只增加一种叫法，不会给角色改名。QQ 沿用 AstrBot 唤醒设置。"
   },
   "persona": {
     "description": "游戏人设",
     "type": "string",
     "default": "",
     "_special": "select_persona",
-    "hint": "留空跟随该 QQ 会话在 AstrBot 的人设。"
+    "hint": "留空跟随对应会话。仅影响游戏对话、台词和独立规划，QQ 自然聊天始终使用 AstrBot 当前人设。"
   },
   "chat_provider": {
     "description": "角色对话模型",
@@ -92,6 +93,57 @@
     "default": "",
     "_special": "select_provider",
     "hint": "留空跟随当前会话的聊天模型。"
+  },
+  "scene_provider": {
+    "description": "同行主动发言模型",
+    "type": "string",
+    "default": "",
+    "_special": "select_provider",
+    "hint": "留空沿用角色对话模型，仅在真实场景发生时决定是否开口。"
+  },
+  "companion_mode": {
+    "description": "同行时的说话频率",
+    "type": "string",
+    "default": "natural",
+    "options": [
+      "quiet",
+      "natural",
+      "lively"
+    ],
+    "hint": "quiet 安静，只在点名或私聊时回复。natural 自然，有共同经历才主动说。lively 活跃，增加天气和旅途感想。"
+  },
+  "scene_calls_hour": {
+    "description": "每小时主动发言模型调用上限",
+    "type": "int",
+    "default": 4,
+    "slider": {
+      "min": 0,
+      "max": 30,
+      "step": 1
+    },
+    "hint": "与总预算同时生效，选择沉默也计一次。0 保留本地提醒，完全关闭主动模型。"
+  },
+  "followup_seconds": {
+    "description": "游戏公屏接话时间（秒）",
+    "type": "int",
+    "default": 60,
+    "slider": {
+      "min": 0,
+      "max": 180,
+      "step": 1
+    },
+    "hint": "点名后，同一名绑定玩家可在窗口内继续说话。0 关闭。"
+  },
+  "followup_turns": {
+    "description": "公屏免点名接话次数",
+    "type": "int",
+    "default": 3,
+    "slider": {
+      "min": 0,
+      "max": 8,
+      "step": 1
+    },
+    "hint": "仅接同一人的话。其他人插话、停下或对话结束会提前关闭窗口。0 关闭。"
   },
   "plan_provider": {
     "description": "任务规划模型",
@@ -162,9 +214,16 @@
     "default": true
   },
   "native_tool": {
-    "description": "为相关 QQ 对话提供游戏工具",
+    "description": "允许 QQ 聊天模型自主调用游戏工具",
     "type": "bool",
-    "default": true
+    "default": true,
+    "hint": "在线且会话已授权时生效，遵守 AstrBot 人设工具列表与权限。请使用支持工具调用的模型。"
+  },
+  "native_snapshot": {
+    "description": "在相关对话中预先附上游戏快照",
+    "type": "bool",
+    "default": false,
+    "hint": "默认只提供角色关联，模型按需查询。开启后在游戏话题或近期有 MC 消息时额外附上精简状态和聊天片段。"
   },
   "official_push": {
     "description": "允许 QQ 官方机器人尝试主动发送",

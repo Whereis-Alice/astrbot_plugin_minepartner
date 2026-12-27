@@ -13,6 +13,8 @@ const uuid = '00000001-2222-3333-4444-555555555555'
 const server = mc.createServer({ 'online-mode': false, host: '127.0.0.1', port: 0, version })
 const out = msg => process.stdout.write(JSON.stringify(msg) + '\n')
 let peer
+let stock = Array(46).fill(null)
+let workshopOnly = false
 const items = ['oak_log', 'oak_planks', 'glass', 'cobblestone', 'stone_bricks', 'oak_fence', 'iron_axe', 'iron_pickaxe']
 const Item = require('prismarine-item')(version)
 const stacks = items.map(name => new Item(data.itemsByName[name].id, data.itemsByName[name].stackSize))
@@ -22,6 +24,7 @@ function giveItems (raw = false) {
   const slots = Array(46).fill(null)
   stacks.forEach((item,index) => { slots[36+index] = item })
   if (raw) slots[37] = null
+  stock = slots.map(i => i && new Item(i.type, i.count))
   peer.write('window_items', { windowId: 0, stateId: 1, items: slots.map(item => Item.toNotch(item)), carriedItem: Item.toNotch(null) })
   peer.write('held_item_slot', { slot: 0 })
 }
@@ -44,34 +47,74 @@ server.on('playerJoin', client => {
   else client.write('spawn_entity', { entityId: 8, objectUUID: uuid, type: data.entitiesByName.player.id,
     x: 14.5, y: 64, z: 5.5, pitch: 0, yaw: 0, headPitch: 0, objectData: 0, velocity: { x: 0, y: 0, z: 0 } })
   client.write('update_health', { health: 20, food: 19, foodSaturation: 4 })
-  // Model the one-log -> four-plank inventory recipe and its result-slot acknowledgement.
-  let recipeInput = false
+  // Recognise only the four recipes under test. Derive output from the cells the
+  // client actually clicked. Inventory and 3x3 workbench have different offsets.
+  let xSelf = position.x
+  client.on('position', p => { xSelf = p.x })
+  client.on('position_look', p => { xSelf = p.x })
+  let cursor
+  let grid = Array(10).fill(null)
+  const syncTable = () => client.write('window_items', { windowId: 1, stateId: 10,
+    items: [...grid, ...stock.slice(9, 45)].map(i => Item.toNotch(i)), carriedItem: Item.toNotch(null) })
+  function resolveRecipe (id) {
+    const pattern = grid.slice(1).map(i => i?.name || '').join(',')
+    if (!id && grid.filter(Boolean).length === 1 && grid.some(i => i?.name === 'oak_log')) return ['oak_planks', 4]
+    if (!id && pattern === 'oak_planks,,oak_planks,,,,,,') return ['stick', 4]
+    if (!id && pattern === 'oak_planks,oak_planks,oak_planks,oak_planks,,,,,') return ['crafting_table', 1]
+    if (id === 1 && pattern === 'oak_planks,oak_planks,oak_planks,,stick,,,stick,') return ['wooden_pickaxe', 1]
+    return null
+  }
   client.on('window_click', packet => {
-    if (packet.windowId !== 0 || packet.slot < 0 || packet.slot > 4) return
-    if (packet.slot === 0) {
-      if (recipeInput) out({ produced: 'oak_planks', count: 4 })
-      recipeInput = false
-    } else {
-      const input = packet.changedSlots.find(c => c.location === packet.slot)
-      recipeInput = !!input && Item.fromNotch(input.item)?.name === 'oak_log'
+    const id = packet.windowId
+    if (packet.slot === -999 && packet.mode === 5 && id === 1) return syncTable()
+    if (packet.slot === -999 && cursor) {
+      const count = packet.mouseButton === 1 ? 1 : cursor.count
+      out({ dropped: cursor.name, count })
+      if (cursor.name === 'bread' && version === '1.20.4') {
+        client.write('spawn_entity', { entityId: 27, objectUUID: '00000003-2222-3333-4444-555555555555', type: data.entitiesByName.item.id,
+          x: xSelf, y: 65.25, z: position.z, pitch: 0, yaw: 0, headPitch: 0, objectData: 0, velocity: { x: 0, y: 0, z: 0 } })
+        client.write('entity_metadata', { entityId: 27, metadata: [{ key: 8, type: 'item_stack', value: Item.toNotch(new Item(cursor.type, count)) }] })
+        client.write('collect', { collectedEntityId: 27, collectorEntityId: 8, pickupItemCount: count })
+      }
     }
-    const result = recipeInput ? new Item(data.itemsByName.oak_planks.id, 4) : null
-    client.write('set_slot', { windowId: 0, stateId: 3, slot: 0, item: Item.toNotch(result) })
+    cursor = Item.fromNotch(packet.cursorItem)
+    const result = packet.slot === 0 ? resolveRecipe(id) : null
+    for (const c of packet.changedSlots) {
+      const item = Item.fromNotch(c.item)
+      if (c.location >= (id ? 10 : 9)) stock[c.location - (id ? 1 : 0)] = item
+      else if (c.location > 0 && c.location <= (id ? 9 : 4)) grid[c.location] = item
+    }
+    if (packet.slot < 0 || packet.slot > (id ? 9 : 4)) return
+    if (packet.slot === 0) {
+      if (result) out({ produced: result[0], count: result[1] })
+      else out({ invalidRecipe: grid.slice(1).map(i => i?.name || null) })
+      grid = Array(10).fill(null)
+    }
+    const next = resolveRecipe(id)
+    const output = next ? new Item(data.itemsByName[next[0]].id, next[1]) : null
+    client.write('set_slot', { windowId: id, stateId: 3, slot: 0, item: Item.toNotch(output) })
   })
+  client.on('close_window', packet => { if (packet.windowId === 1) out({ closedTable: true }) })
   let hotbar = 0
   client.on('held_item_slot', packet => { hotbar = packet.slotId })
   client.on('block_place', packet => {
     const loc = packet.location
+    if (placed.get(new Vec3(loc.x, loc.y, loc.z).toString()) === 'crafting_table' && version === '1.20.4') {
+      out({ openedTable: true })
+      client.write('open_window', { windowId: 1, inventoryType: 12, windowTitle: chatComponent('Workbench') })
+      return syncTable()
+    }
     const [x,y,z] = directions[packet.direction]
     const position = new Vec3(loc.x + x,loc.y + y,loc.z + z)
-    const material = items[hotbar]
+    const it = workshopOnly ? stock[36 + hotbar] : stacks[hotbar]
+    const material = it?.name
     if (!material || !data.blocksByName[material] || placed.has(position.toString()) || position.y < 64) return
     if (loc.y !== 63 && !placed.has(new Vec3(loc.x,loc.y,loc.z).toString())) return
     placed.set(position.toString(), material)
     client.write('block_change', { location: position, type: data.blocksByName[material].defaultState })
     out({ put: material, pos: position.toString() })
-    const it = stacks[hotbar]
     it.count--
+    if (workshopOnly && !it.count) stock[36 + hotbar] = null
     client.write('set_slot', { windowId: 0, stateId: 2, slot: 36 + hotbar, item: Item.toNotch(it.count ? it : null) })
   })
   client.on('block_dig', packet => {
@@ -98,6 +141,15 @@ const input = require('node:readline').createInterface({ input: process.stdin })
 input.on('line', line => {
   const { op, text } = JSON.parse(line)
   if (!peer) return
+  if (op === 'logs') {
+    workshopOnly = true
+    stock = Array(46).fill(null)
+    if (Number(text)) stock[36] = new Item(data.itemsByName.oak_log.id, Number(text))
+    return peer.write('window_items', { windowId: 0, stateId: 1, items: stock.map(item => Item.toNotch(item)), carriedItem: Item.toNotch(null) })
+  }
+  if (op === 'time') return peer.write('update_time', { age: 8000n, time: BigInt(text) })
+  if (op === 'hurt') return peer.write('damage_event', { entityId: 8, sourceTypeId: 0, sourceCauseId: 14, sourceDirectId: 14 })
+  if (op === 'dead') return peer.write('entity_status', { entityId: Number(text || 13), entityStatus: 3 })
   if (op === 'mob') {
     const [name, x, z] = text.split(' ')
     return peer.write('spawn_entity', { entityId: 13, objectUUID: '00000002-2222-3333-4444-555555555555', type: data.entitiesByName[name].id,
@@ -109,6 +161,11 @@ input.on('line', line => {
     const location = new Vec3(Number(x), Number(y), Number(z))
     placed.set(location.toString(), name)
     return peer.write('block_change', { location, type: data.blocksByName[name].defaultState })
+  }
+  if (op === 'bread') {
+    const slots = Array(46).fill(null)
+    slots[37] = new Item(data.itemsByName.bread.id, 2)
+    return peer.write('window_items', { windowId: 0, stateId: 1, items: slots.map(item => Item.toNotch(item)), carriedItem: Item.toNotch(null) })
   }
   if (op === 'supply') return giveItems()
   if (op === 'raw') return giveItems(true)

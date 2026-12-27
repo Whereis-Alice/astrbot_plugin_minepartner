@@ -13,6 +13,7 @@ const mock = {
   state: {
     state: { online: false }, reason: '尚未连接', revision: 'abc', node: true, dependencies: true,
     rooms: [], pending: [], events: [], usage: { hour: 0, limit: 36, calls: {}, reported: 0, tokens: 0 },
+    tools: ['query', 'action', 'combat', 'gather', 'craft', 'items', 'interact', 'build', 'say', 'propose'].map((name, i) => ({ name: 'minepartner_' + name, title: ['观察与配方', '同行与组合行动', '战斗与护卫', '采掘与农作', '合成', '装备与分享', '容器、熔炉与交互', '建造', '发言', '指令建议'][i], state: 'active', calls: 0 })),
     local: 0, thinking: 0, forwarded: 0, skipped: 0, login: {}
   },
   settings: { schema, templates, settings, revision: 'abc', profiles: {}, personas: ['示例人设'], providers: ['demo'] }
@@ -68,6 +69,26 @@ async function run () {
     assert.equal(await page.locator('[name]').count() > Object.keys(schema).length, true)
     for (const key of Object.keys(schema)) assert.equal(await page.locator('form [name="' + key + '"]').count(), 1)
     assert.equal(await page.locator('#panic').isDisabled(), true)
+    await nav('brain')
+    assert.equal(await page.inputValue('[name="alias"]'), '')
+    assert.equal(await page.isChecked('[name="native_tool"]'), true)
+    assert.equal(await page.isChecked('[name="native_snapshot"]'), false)
+    assert.match(await page.textContent('#toolStatus'), /离线/)
+    assert.match(await page.textContent('#tools'), /minepartner_action/)
+    assert.match(await page.textContent('#registered'), /10 \/ 10/)
+    assert.match(await page.textContent('#tools'), /minepartner_craft/)
+    assert.equal(await page.inputValue('[name="companion_mode"]'), 'natural')
+    assert.match(await page.textContent('[name="scene_provider"]'), /跟随角色对话/)
+    assert.equal(await page.inputValue('[name="followup_seconds"]'), '60')
+    assert.equal(await page.inputValue('[name="followup_turns"]'), '3')
+    assert.equal(await page.inputValue('[name="scene_calls_hour"]'), '4')
+    await page.selectOption('[name="companion_mode"]', 'lively')
+    await page.selectOption('[name="scene_provider"]', 'demo')
+    await page.fill('[name="scene_calls_hour"]', '6')
+    await page.locator('#brainForm button[type="submit"]').click()
+    assert.equal(await page.evaluate(() => window.actions.at(-1).settings.scene_calls_hour), 6)
+    assert.equal(await page.evaluate(() => window.actions.at(-1).settings.scene_provider), 'demo')
+    assert.equal(await page.evaluate(() => window.actions.at(-1).settings.companion_mode), 'lively')
     await nav('server')
     await page.fill('input[name="host"]', 'mc.example.org')
     await page.locator('#serverForm button[type="submit"]').click()
@@ -81,13 +102,24 @@ async function run () {
           players: ['Alex'], ping: 61, escort: { mode: 'guard', player: 'Alex' } },
         desired: true, rooms: [{ key: 'room', title: '演示 · 群聊', enabled: true, links: [{ uid: 'tester', name: '<img src=x>', player: 'Alex' }],
           platform: 'aiocqhttp', relay: 'prefix', control: 'bound', marks: {} }],
-        usage: { calls: { chat: 2, plan: 8 }, hour: 10, limit: 36, tokens: 4352, reported: 10 },
+        usage: { scene_hour: 2, scene_limit: 6, social: { spoken: 1, silent: 1, instant: 3, followup: 5, merged: 2 }, calls: { chat: 2, plan: 6, scene: 2 }, hour: 10, limit: 36, tokens: 4352, reported: 10 },
         events: [{ kind: 'success', time: Date.now() / 1000, text: '模拟 · 已进入世界' }]
       })
       return refresh(true)
     })
     await page.setViewportSize({ width: 1280, height: 930 })
-    for (const key of ['home', 'chat', 'build']) { await nav(key); await shot(key + 'dark') }
+    assert.match(await page.textContent('#toolStatus'), /已在线/)
+    assert.match(await page.textContent('#social'), /2 \/ 6 次/)
+    assert.match(await page.textContent('#social'), /免点名接话5 句/)
+    for (const width of sizes) {
+      await page.setViewportSize({ width, height: 930 })
+      for (const key of ['home', 'server', 'chat', 'brain', 'rules', 'build']) {
+        await nav(key)
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, key + ' dark ' + width)
+        if (width === 1280) await shot(key + 'dark')
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 930 })
     assert.equal(await page.locator('#rooms img[src="x"]').count(), 0)
     assert.ok((await page.locator('#rooms').textContent()).includes('<img src=x>'))
     const canvas = () => page.locator('canvas').evaluate(c => {

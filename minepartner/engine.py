@@ -54,13 +54,13 @@ class Engine:
         """Fence actions that were queued before a stop, reset, or permission change."""
         self.action_fence = max(self.action_fence, ticket)
 
-    async def submit_action(self, ticket: int, **args):
+    async def submit_action(self, ticket: int, *, _guard=None, **args):
         if type(ticket) is not int or ticket <= max(self.action_fence, self.action_latest):
             raise Refused("操作已过期，未提交到游戏。")
         self.action_latest = ticket
 
         def current() -> bool:
-            return ticket > self.action_fence and ticket == self.action_latest
+            return ticket > self.action_fence and ticket == self.action_latest and (not _guard or _guard())
 
         return await self.rpc("action", _guard=current, **args)
 

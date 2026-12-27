@@ -19,14 +19,14 @@ const icons = {
 }
 const groups = {
   server: 'transport auth host port username version view_distance relay_port paper_channel legacy_chat auto_connect reconnect',
-  brain: 'alias persona chat_provider plan_provider build_provider replan_provider max_calls_hour max_reply_tokens history_lines memory_minutes allow_replan native_tool official_push',
+  brain: 'alias persona companion_mode scene_calls_hour followup_seconds followup_turns chat_provider scene_provider plan_provider build_provider replan_provider max_calls_hour max_reply_tokens history_lines memory_minutes allow_replan native_tool native_snapshot official_push',
   rules: 'follow_distance retreat_hp max_range max_blocks auto_eat auto_defend allow_dig allow_build allow_storage allow_commands command_types report_tasks'
 }
-const options = { local: '本地引擎 · AstrBot 主机', connector: '内网连接器 · 电脑', offline: '离线账号', microsoft: '微软正版账号', tiny: '极小', short: '较小', normal: '普通' }
-const labels = { gear: '整备', equip: '装备', follow: '跟随', guard: '护卫', attack: '战斗', collect: '采集', place: '放置', go: '移动', build: '建造', design: '定制施工', give: '交付', craft: '合成', make: '连锁合成', prepare: '备料', eat: '进食', sleep: '睡眠', dig: '挖掘', come: '靠近', wave: '挥手', dance: '跳舞', fish: '钓鱼', look: '看向', tend: '农作' }
+const options = { quiet: '安静', natural: '自然', lively: '活跃', local: '本地引擎 · AstrBot 主机', connector: '内网连接器 · 电脑', offline: '离线账号', microsoft: '微软正版账号', tiny: '极小', short: '较小', normal: '普通' }
+const labels = { nearby: '在身边', clear: '清理敌怪', retreat: '撤退', disengage: '脱战', revisit: '重访地点', contents: '查看箱子', store: '存入', take: '取出', smelt: '烧炼', jump: '跳跃', wait: '等待', face: '注视', pickup: '拾取', ride: '乘坐', dismount: '下车', wake: '起床', use: '使用物品', activate: '使用开关', interact: '交互', command: '发送指令', gear: '整备', equip: '装备', follow: '跟随', guard: '护卫', attack: '战斗', collect: '采集', place: '放置', go: '移动', build: '建造', design: '定制施工', give: '交付', craft: '合成', make: '连锁合成', prepare: '备料', eat: '进食', sleep: '睡眠', dig: '挖掘', come: '靠近', wave: '挥手', dance: '跳舞', fish: '钓鱼', look: '看向', tend: '农作' }
 const blueprints = { cabin: '林间小屋', pavilion: '观景亭', camp: '营地', bridge: '木桥', tower: '瞭望塔', wall: '城墙' }
 const materials = { oak_log: ['橡木原木', '#93663f'], oak_planks: ['橡木木板', '#c8985a'], cobblestone: ['圆石', '#808e97'], glass: ['玻璃', '#92e3df'], stone_bricks: ['石砖', '#9ba7ac'], oak_fence: ['橡木栅栏', '#bb7f46'] }
-const roles = { lines: '角色台词', command: '指令建议', chat: '角色对话', plan: '任务规划', build: '建筑设计', replan: '失败重规划' }
+const roles = { scene: '主动发言判断', lines: '角色台词', command: '指令建议', chat: '指定对话', game: '游戏对话', plan: '任务规划', build: '建筑设计', replan: '失败重规划' }
 let current = 'home', selected = 'cabin', rotation = 2, slice = 6, state, config, timer, roomCache, busy = false, pending = false, epoch = 0, stale = false
 const dirty = new Set()
 function el (tag, text, cls) {
@@ -102,6 +102,8 @@ function renderForm (id) {
   form.replaceChildren()
   const notice = el('small', '')
   for (const k of keys) {
+    const heading = { companion_mode: '同行时怎样聊天', chat_provider: '模型分工', max_reply_tokens: '回复与记忆', native_tool: 'QQ 自然聊天' }[k]
+    if (heading) form.append(el('h3', heading, 'wide formHeading'))
     const spec = config.schema[k]
     const value = config.settings[k]
     let input
@@ -109,7 +111,7 @@ function renderForm (id) {
       input = select(Object.fromEntries(spec.options.map(v => [v, options[v] || v])), value)
     } else if (spec._special) {
       const list = k === 'persona' ? config.personas : config.providers
-      const fallback = ['build_provider', 'replan_provider'].includes(k) ? '跟随任务规划' : '跟随当前会话'
+      const fallback = k === 'scene_provider' ? '跟随角色对话' : ['build_provider', 'replan_provider'].includes(k) ? '跟随任务规划' : '跟随当前会话'
       const values = Object.fromEntries([['', fallback], ...list.map(v => [v, v])])
       if (value && !Object.hasOwn(values, value)) values[value] = value + '（未加载）'
       input = select(values, value)
@@ -119,6 +121,7 @@ function renderForm (id) {
       if (input.type === 'checkbox') input.checked = value
       else input.value = value
       if (spec.slider) { Object.assign(input, spec.slider); input.required = true }
+      if (k === 'alias') input.placeholder = '留空，沿用人设与游戏名'
       if (k === 'version') input.placeholder = '自动识别'
       if (k === 'host') input.placeholder = 'mc.example.org'
     }
@@ -129,7 +132,7 @@ function renderForm (id) {
     if (spec.type === 'bool') label.append(input, title)
     else {
       label.append(title, input)
-      if (spec.hint && !spec._special) label.append(el('small', spec.hint))
+      if (spec.hint && (!spec._special || k === 'persona')) label.append(el('small', spec.hint))
     }
     form.append(label)
   }
@@ -264,7 +267,7 @@ function render () {
   const online = b.online
   const active = state.desired || state.connecting || online
   const action = b.task || {}
-  const nickname = cfg.alias
+  const nickname = online ? b.name : cfg.auth === 'offline' ? cfg.username : '游戏角色'
   const mode = online ? '已连接' : !active ? '游戏离线' : state.retry ? '重连中' : '正在连接'
   $('connection').textContent = mode
   $('connection').classList.toggle('online', !!online)
@@ -279,7 +282,7 @@ function render () {
   $('login').querySelector('code').textContent = state.login?.code || ''
   $('place').textContent = online ? [b.dimension, b.ping != null ? b.ping + ' ms' : ''].filter(Boolean).join(' · ') : '等待加入游戏'
   $('stats').replaceChildren(stat('生命值', 'heart', online ? Math.round(b.hp) + ' / 20' : '—'), stat('饱食度', 'food', online ? b.food + ' / 20' : '—'), stat('坐标 XYZ', 'pin', b.pos?.join('  ') || '—'))
-  const task = b.reflex || (b.suspended ? '急停中' : labels[action.op] || action.op || (b.escort ? labels[b.escort.mode] + ' ' + b.escort.player + (b.escort.lost ? ' · 等待队友' : '') : state.thinking ? '规划中' : '待命'))
+  const task = b.reflex || (b.suspended ? '急停中' : labels[action.op] || action.op || (b.escort ? labels[b.escort.mode] + ' ' + b.escort.player + (b.escort.lost ? ' · 等待队友' : b.escort.searching ? ' · 返回最后见面处' : '') : state.thinking ? '规划中' : '待命'))
   $('task').replaceChildren(div('row between', el('b', online ? '当前行动　' + task : '暂无进行中的行动'), el('small', action.progress ? action.progress.done + ' / ' + action.progress.total : b.danger ? '附近 · ' + b.danger : online ? '附近玩家 ' + (b.players?.length || 0) : '离线')))
   if (action.progress) $('task').append(progress(action.progress.done, action.progress.total, '任务进度'))
   for (const item of document.querySelectorAll('#quick button,#action input,#action button')) item.disabled = !online
@@ -293,6 +296,18 @@ function render () {
   meter.append(el('small', '/ ' + u.limit + ' 次 · 过去一小时'))
   $('usage').replaceChildren(meter, progress(u.hour, u.limit, '模型调用次数'), div('usageGrid', div('', el('small', '本地处理'), el('b', state.local + ' 次')), div('', el('small', '已报告 Token'), el('b', u.tokens.toLocaleString()))))
   $('modelUsage').replaceChildren(...Object.entries(roles).map(([k, v]) => line(v, (u.calls[k] || 0) + ' 次')), line('报告用量的请求', u.reported + ' 次'), line('已报告 Token', u.tokens.toLocaleString()))
+  const social = u.social || {}
+  const sceneUsage = (u.scene_hour || 0) + ' / ' + (u.scene_limit ?? cfg.scene_calls_hour) + ' 次'
+  const chatMode = options[state.companion_mode || cfg.companion_mode] || '自然'
+  $('social').replaceChildren(line('当前陪伴模式', chatMode), line('近一小时主动判断', sceneUsage),
+    line('主动开口', (social.spoken || 0) + ' 次'), line('本地即时提醒', (social.instant || 0) + ' 次'),
+    line('免点名接话', (social.followup || 0) + ' 句'), line('合并连发', (social.merged || 0) + ' 句'),
+    line('保持沉默或已打断', ((social.silent || 0) + (social.interrupted || 0)) + ' 次'))
+  const tools = state.tools || []
+  const activeTools = tools.filter(x => x.state === 'active').length
+  $('toolStatus').textContent = !cfg.native_tool ? '自然聊天工具已关闭' : !online ? '游戏离线 · 暂不提供工具' : !joined.length ? '等待会话接入' : '已在线 · 按会话和人设授权'
+  $('registered').textContent = activeTools + ' / ' + tools.length + ' 启用'
+  $('tools').replaceChildren(...tools.map(x => line(div('', el('strong', x.title), el('small', x.name)), x.state === 'active' ? x.calls + ' 次' : x.state === 'disabled' ? '已停用' : '未注册')))
   const events = state.events.map(note => {
     const entry = el('li')
     entry.append(el('time', new Date(note.time * 1000).toLocaleTimeString('zh-CN', { hour12: false })), el('span', note.text, note.kind === 'success' ? 'ok' : note.kind))

@@ -13,6 +13,7 @@ from dataclasses import asdict
 
 from .engine import ROOT
 from .intent import MARK, local
+from .native import TOOLS, registration
 from .rooms import Journal, Peer
 from .service import Service
 from .settings import Refused, Settings, clean
@@ -86,7 +87,17 @@ class Dashboard:
                 {"key": r.key, "title": r.title, "platform": r.platform} for r, _ in rooms.pending.values()
             ],
             "events": list(s.notes),
-            "usage": s.brain.usage(),
+            "companion_mode": s.companion.mode(s.active_peer) if s.active_peer else s.cfg.companion_mode,
+            "usage": {**s.brain.usage(), "social": dict(s.companion.stats)},
+            "tools": [
+                {
+                    "name": name,
+                    "title": label,
+                    "state": registration(s, name),
+                    "calls": s.native_calls.get(name, 0),
+                }
+                for name, label in TOOLS.items()
+            ],
             "local": s.local_count,
             "forwarded": s.forwarded,
             "skipped": s.skipped,
@@ -161,6 +172,8 @@ class Dashboard:
             s.owner = s.job = None
         if (cfg.persona, cfg.alias) != (old.persona, old.alias):
             s.voices.clear()
+        if old != cfg:
+            s.companion.clear(forget=True)
         s.cfg = e.cfg = s.brain.cfg = cfg
         self.revision = secrets.token_hex(6)
         s.note("config", "已保存配置" + ("，已切换服务器的会话和地标" if changed_world else ""))

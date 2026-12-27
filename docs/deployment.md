@@ -16,7 +16,7 @@
 
 ## 安装插件与本地引擎
 
-1. 在 [GitHub Release](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest) 下载 `astrbot_plugin_minepartner-v1.0.0.zip`，在 AstrBot 插件管理中上传。也可用 GitHub 仓库地址安装。确认状态为启用且能打开「方块旅伴」视图。原生视图复用 AstrBot 面板登录，不额外开管理网站。
+1. 在 [GitHub Release](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest) 下载 `astrbot_plugin_minepartner-v1.1.0.zip`，在 AstrBot 插件管理中上传。也可用 GitHub 仓库地址安装。确认状态为启用且能打开「方块旅伴」视图。原生视图复用 AstrBot 面板登录，不额外开管理网站。
 2. 本地模式下，在**运行 AstrBot 的同一环境**安装 Node.js 22+ 和 npm。容器需将二者装进镜像，不能只装在宿主机。服务账号应能运行 `node --version` 和 `npm --version`，并能写入此插件的 `engine/`。选择连接器模式时跳过本地依赖安装。
 3. 管理页「服务器」中点「安装引擎依赖」。插件按锁文件安装，禁用依赖生命周期脚本，精简仅供基岩版使用的数据。无需全局安装 npm 包。离线安装可以先在相同操作系统、CPU 架构和 Node 主版本的受信环境执行下列命令，再将专用 `node_modules` 放入插件的 `engine/`。
 
@@ -26,7 +26,7 @@ npm run setup
 ```
 
 4. 填域名、IPv4 或 IPv6，端口单填，默认 25565。不要填 `https://`、路径或带端口的整串地址。协议版本可留空自动协商。代理或多版本服可指定已知兼容版本，例如 `1.21.1`。开始时保留最小视距，并保持自动加入关闭。
-5. 保存并在「营地」点「加入游戏」。有白名单时，先由服主为独立游戏角色开通。游戏角色名和唤醒称呼是两项设置，默认分别为 `MinePartner` 与「小方」。
+5. 保存并在「营地」点「加入游戏」。有白名单时，先由服主为独立游戏角色开通。离线账号名默认是 `MinePartner`。游戏公屏支持当前人设名、实际在线游戏名和可选的额外呼唤名。额外呼唤名默认留空，QQ 仍按 AstrBot 的配置唤醒。
 
 ## 登录方式与皮肤
 
@@ -48,13 +48,22 @@ npm run setup
 
 QQ 官方机器人默认不主动推送。可用 `/mp log` 查看最近 10 条同步记录。仅当平台、账号与当前消息场景均允许时才考虑开启「官方 QQ 主动推送」。即使打开也可能受窗口、配额或平台策略限制。其他两类接入也需遵守所在平台的使用规则。
 
+## 让 QQ 聊天模型使用游戏工具
+
+1. 在「人设与模型」确认原生工具已开启，检查十类工具的注册状态。在 AstrBot 里为目标 QQ 会话选用支持工具调用的聊天模型。若人设设有工具白名单，按[工具表](commands.md#人设智能与消耗)逐项添加。每个组合动作依赖的工具都要有权限。
+2. 确认游戏在线，目标会话已启用且发言人有控制权。正常唤醒 AstrBot，说「看看你身上有什么，够做一把木镐吗」。查看 `minepartner_query` 的调用计数和模型回答。离线时注册仍可见，普通请求不带游戏工具。
+3. QQ 自然聊天使用宿主的模型与人设。游戏内对话、主动发言、规划、建筑和失败重规划可以分别选模型。QQ 中的 `/mp chat`、`/mp plan` 等显式命令使用插件的模型分工。这里选择的固定人设只影响插件直接发起的请求。
+4. 只想偶尔聊天时，可将主动判断上限降到 1，或设为 0 停用主动模型调用。希望一起安静行动时使用 `/mp 陪伴 安静`。需要停止游戏操作时请用急停。
+
+从 v1.0.0 升级时请同步更新电脑连接器。若旧配置保留了不需要的默认呼唤名，请在面板中清空并保存。已使用人设白名单的用户需要确认新增分类工具的权限。
+
 ## 可选聊天桥
 
 先试普通游戏聊天和原版 `/tell`。服务器插件改变聊天格式、使用私有频道或把所有消息变成系统信息时，可由服主在下列两种桥中选一种。管理页同时开启「接收服务端聊天通道」，保存后重新加入。通道为 `minepartner:chat`，只接收与在线玩家列表匹配的 UUID 和名称。
 
 ### Paper 或 Spigot
 
-将 `MinePartner-Paper-v1.0.0.jar` 放进服务端的 `plugins/`，由服主在合适的维护时段加载。编译目标为 Spigot API 1.20.4、Java 17，实际运行时请遵从服务端的 Java 版本要求。生成的 `plugins/MinePartnerBridge/config.yml` 示例为
+将 `MinePartner-Paper-v1.1.0.jar` 放进服务端的 `plugins/`，由服主在合适的维护时段加载。编译目标为 Spigot API 1.20.4、Java 17，实际运行时请遵从服务端的 Java 版本要求。生成的 `plugins/MinePartnerBridge/config.yml` 示例为
 
 ```yaml
 bot-name: MinePartner
@@ -66,7 +75,7 @@ forward-visible-chat: false
 
 ### Fabric 1.21.1 独立服务端
 
-安装匹配的 Fabric Loader 0.18.6+、Fabric API 和 Java 21。将 `MinePartner-Fabric-1.21.1-v1.0.0.jar` 放进专用服务器的 `mods/`。首次加载生成 `config/minepartner-bridge.properties`，按实际游戏名和可选 UUID 修改，由服主重启后生效。
+安装匹配的 Fabric Loader 0.18.6+、Fabric API 和 Java 21。将 `MinePartner-Fabric-1.21.1-v1.1.0.jar` 放进专用服务器的 `mods/`。首次加载生成 `config/minepartner-bridge.properties`，按实际游戏名和可选 UUID 修改，由服主重启后生效。
 
 ```properties
 bot-name=MinePartner

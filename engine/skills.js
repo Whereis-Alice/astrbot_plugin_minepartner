@@ -1,10 +1,12 @@
 'use strict'
 
+const { inspect, findSeen, recall } = require('./perception')
 const { Vec3 } = require('vec3')
 const { goals: G } = require('mineflayer-pathfinder')
-const { AIR, DANGER, FORBIDDEN, SENSITIVE, ITEM, checkPoint, ensure, findPlayer, uuidOf, visible, runCommand, readable } = require('./safety')
+const { AIR, DANGER, HOSTILE, FORBIDDEN, SENSITIVE, ITEM, checkPoint, ensure, findPlayer, uuidOf, visible, runCommand, readable } = require('./safety')
 const { blueprint, survey } = require('./blueprints')
-const { inventory, demand, supplies } = require('./workshop')
+const { watchDelivery } = require('./delivery')
+const { inventory, optionsFor, demand, supplies, craftPlan, planBench, freeBenchSite } = require('./workshop')
 
 const EDIBLE = ('cooked_beef cooked_porkchop golden_carrot cooked_mutton cooked_chicken cooked_salmon ' +
   'bread baked_potato cooked_cod cooked_rabbit carrot apple melon_slice sweet_berries glow_berries potato dried_kelp').split(' ')
@@ -21,20 +23,20 @@ function entityOf (bot, name, uuid) {
   const player = findPlayer(bot, name)
   ensure(!uuid || uuidOf(player?.uuid) === uuid, '目标的游戏身份已变化，请重新确认')
   const entity = player?.entity
-  ensure(entity && entity.isValid !== false, '暂时看不到 ' + name + '，请靠近或共享坐标')
+  ensure(visible(bot, entity), '暂时看不到 ' + name + '，请靠近或共享坐标')
   return entity
 }
 function nearBlock (bot, names, range = 24) {
   const ids = names.map(n => bot.registry.blocksByName[n]?.id).filter(id => id != null)
   ensure(ids.length, '当前版本没有该方块')
-  const block = bot.findBlock({ matching: ids, maxDistance: range })
-  ensure(block, '附近 ' + range + ' 格未找到 ' + names.join('/'))
+  const block = findSeen(bot, names, range)
+  ensure(block, '附近 ' + range + ' 格看不到 ' + names.join('/'))
   return block
 }
 function recipes (bot, item) {
   const id = bot.registry.itemsByName[item]?.id
   ensure(id != null, '没有这个物品')
-  return bot.recipesAll(id, null, true).slice(0, 5).map(r => ({
+  return optionsFor(bot, item).slice(0, 5).map(r => ({
     table: !!r.requiresTable,
     needs: r.delta.filter(i => i.count < 0).map(i => [bot.registry.items[i.id]?.name, -i.count]),
     makes: r.result.count
@@ -42,6 +44,27 @@ function recipes (bot, item) {
 }
 function query (bot, cfg, args) {
   if (args.op === 'inventory') return inventory(bot)
+  if (args.op === 'needs') return craftPlan(bot, args.item, args.count, args.chain !== false, cfg.allow_build)
+  if (args.op === 'recall') return recall(bot, args.item)
+  if (args.op === 'block') {
+    checkPoint(bot, cfg, args.pos)
+    const b = inspect(bot, new Vec3(...args.pos))
+    ensure(b, '目前看不到这个位置，可能有遮挡、太远或区块尚未加载')
+    return { name: b.name, pos: args.pos, solid: b.boundingBox === 'block',
+      dangerous: DANGER.has(b.name), properties: b.getProperties() }
+  }
+  if (args.op === 'equipment') {
+    const gear = { hand: bot.heldItem?.name || null }
+    for (const slot of ['head', 'torso', 'legs', 'feet', 'off-hand']) {
+      gear[slot] = bot.inventory.slots[bot.getEquipmentDestSlot(slot)]?.name || null
+    }
+    return gear
+  }
+  if (args.op === 'search') {
+    ensure(ITEM.test(args.item) && args.item.length >= 2, '请用至少两个字符的物品名片段')
+    return Object.keys(bot.registry.itemsByName).filter(n => n.includes(args.item))
+      .sort((a, b) => a.length - b.length || a.localeCompare(b)).slice(0, 18)
+  }
   if (args.op === 'supplies') return supplies(bot, cfg, args.item)
   if (args.op === 'site') {
     if (args.pos) checkPoint(bot, cfg, args.pos)
@@ -54,19 +77,19 @@ function query (bot, cfg, args) {
     const blocks = []
     const groups = [ ['crafting_table', 'furnace', 'chest', 'barrel', 'white_bed', 'red_bed'],
       ['oak_log', 'spruce_log', 'birch_log', 'jungle_log', 'cherry_log', 'acacia_log', 'dark_oak_log', 'mangrove_log'],
-      ['coal_ore', 'iron_ore', 'copper_ore', 'diamond_ore', 'water', 'lava', 'wheat', 'carrots', 'potatoes'] ]
+      ['coal_ore', 'iron_ore', 'copper_ore', 'diamond_ore', 'deepslate_diamond_ore', 'deepslate_iron_ore', 'ancient_debris'], ['water', 'lava', 'wheat', 'carrots', 'potatoes'] ]
     const seen = new Set()
     for (const group of groups) {
       const matching = group.map(n => bot.registry.blocksByName[n]?.id).filter(n => n != null)
       if (!matching.length) continue
       for (const pos of bot.findBlocks({ matching, maxDistance: 18, count: 8 })) {
-        const block = bot.blockAt(pos)
+        const block = inspect(bot, pos)
         if (!block || seen.has(block.name)) continue
         seen.add(block.name)
         blocks.push([block.name, ...tuple(pos)])
       }
     }
-    return { entities, blocks: blocks.slice(0, 8) }
+    return { entities, blocks: blocks.slice(0, 8), remembered: recall(bot).filter(r => !r.visible).slice(0, 3) }
   }
   if (args.op === 'players') return Object.values(bot.players).slice(0, 80).map(p => p.username)
   if (args.op === 'locatePlayer') {
@@ -74,10 +97,17 @@ function query (bot, cfg, args) {
     ensure(p?.uuid, '没有找到在线玩家 ' + args.player)
     return { name: p.username, uuid: p.uuid, pos: p.entity && tuple(p.entity.position) }
   }
+  if (args.op === 'threats') {
+    const pos = bot.entity.position
+    return Object.values(bot.entities).filter(e => e.isValid && e.type !== 'player' && HOSTILE.has(e.name) && pos.distanceTo(e.position) <= 24)
+      .sort((a, b) => pos.distanceTo(a.position) - pos.distanceTo(b.position)).slice(0, 24).filter(e => visible(bot, e)).slice(0, 8)
+      .map(e => [e.name, ...tuple(e.position), Math.ceil(pos.distanceTo(e.position)) + '格',
+        ['creeper', 'warden'].includes(e.name) ? '避开' : '可见'])
+  }
   if (args.op === 'nearby') {
     const pos = bot.entity.position
     return Object.values(bot.entities).filter(e => e !== bot.entity && e.position.distanceTo(pos) < 30)
-      .sort((a, b) => a.position.distanceTo(pos) - b.position.distanceTo(pos)).slice(0, 15)
+      .sort((a, b) => a.position.distanceTo(pos) - b.position.distanceTo(pos)).slice(0, 32).filter(e => visible(bot, e)).slice(0, 15)
       .map(e => [e.username || e.name, ...tuple(e.position)])
   }
   if (args.op === 'preview') {
@@ -189,7 +219,7 @@ class Skills {
     while (n < s.count) {
       this.check()
       const positions = b.findBlocks({ matching: id, count: 16, maxDistance: 32 })
-      const pos = positions.find(p => !skip.has(p.toString()))
+      const pos = positions.find(p => !skip.has(p.toString()) && inspect(b, p)?.name === s.item)
       ensure(pos && skip.size < 8, '已采掘 ' + n + '/' + s.count + '，' + (last || '没有更多可达的 ' + s.item))
       checkPoint(b, this.cfg, tuple(pos))
       try {
@@ -354,7 +384,7 @@ class Skills {
       await this.wait(b.craft(recipe, 1, table), 15000)
     }
     const delta = (inventory(b)[s.item] || 0) - before
-    ensure(delta > 0, '未确认合成产物')
+    ensure(delta >= s.count, '仅确认合成 ' + s.item + ' ×' + Math.max(0, delta))
     return '合成了 ' + s.item + ' ×' + delta
   }
 
@@ -363,20 +393,46 @@ class Skills {
     const make = s.op === 'make'
     const order = make ? { [s.item]: s.count } : blueprint({ name: s.name }, this.cfg.max_blocks).totals
     const plan = demand(b, order, make)
-    ensure(!Object.keys(plan.missing).length, '未消耗材料。仍需补齐 ' + JSON.stringify(plan.missing))
+    if (make) ensure(plan.estimate, '没有可用的普通合成配方')
+    ensure(!Object.keys(plan.missing).length, '未消耗材料。仍需补齐 ' + JSON.stringify(plan.estimate?.costs || plan.missing))
     if (!plan.steps.length) return '蓝图材料已经备齐'
-    const table = plan.table ? await this.reach(nearBlock(b, ['crafting_table'], 16)) : null
-    for (let i = 0; i < plan.steps.length; i++) {
-      const { item, times, recipe, count } = plan.steps[i]
+    let table = plan.table ? findSeen(b, ['crafting_table'], 16) : null
+    let placed = ''
+    if (plan.table && !table && make && s.bench === true) {
+      ensure(this.cfg.allow_build, '放工作台需要建造权限')
+      const option = planBench(b, s.item, s.count)
+      ensure(option?.site, '未消耗材料。附近没有可安全放置工作台的空地')
+      ensure(!Object.keys(option.missing).length, '未消耗材料。连工作台一起制作还缺 ' + JSON.stringify(option.missing))
+      checkPoint(b, this.cfg, tuple(option.site))
+      await this.craftSteps(option.before, null)
+      this.check()
+      ensure(freeBenchSite(b, option.site), '原定工作台位置已被占用，工作台留在背包')
+      await this.place(option.site, 'crafting_table')
+      table = b.blockAt(option.site)
+      ensure(table?.name === 'crafting_table', '服务端尚未确认工作台')
+      placed = '已放置工作台 ' + tuple(option.site).join(' ') + '。'
+      plan.steps = option.after
+    }
+    if (plan.table) {
+      ensure(table, '需要可见的工作台。可先查询 needs 或回到记忆中的工作台')
+      table = await this.reach(table)
+    }
+    await this.craftSteps(plan.steps, table)
+    return placed + '已合成 ' + plan.steps.map(s => s.item + ' ×' + s.count).join('，')
+  }
+
+  async craftSteps (steps, table) {
+    const b = this.bot
+    for (let i = 0; i < steps.length; i++) {
+      const { item, times, recipe, count } = steps[i]
       const before = inventory(b)[item] || 0
       for (let j = 0; j < times; j++) {
         this.check()
         await this.wait(b.craft(recipe, 1, recipe.requiresTable ? table : null), 15000)
       }
       ensure((inventory(b)[item] || 0) >= before + count, '未确认合成 ' + item)
-      this.owner.progress(i + 1, plan.steps.length, item)
+      this.owner.progress(i + 1, steps.length, item)
     }
-    return '已合成 ' + plan.summary.map(([name, n]) => name + ' ×' + n).join('，')
   }
 
   async station (s) {
@@ -384,10 +440,16 @@ class Skills {
     const smelt = s.op === 'smelt'
     const block = await this.reach(nearBlock(b, smelt ? ['furnace'] : ['chest', 'barrel'], 12))
     const id = b.registry.itemsByName[s.item]?.id
-    ensure(id != null, '未知物品')
+    ensure(id != null || s.op === 'contents', '未知物品')
     this.check()
     const window = await this.wait(smelt ? b.openFurnace(block) : b.openContainer(block))
     try {
+      if (s.op === 'contents') {
+        const stock = new Map()
+        for (const item of window.containerItems()) stock.set(item.name, (stock.get(item.name) || 0) + item.count)
+        const summary = [...stock.entries()].slice(0, 14).map(([name, count]) => name + ' ×' + count).join('、')
+        return block.name + ' ' + block.position + ' · ' + (summary || '空') + (stock.size > 14 ? ' 等' : '')
+      }
       if (smelt) {
         ensure(!window.inputItem() && !window.outputItem() && !window.fuelItem(), '炉子已被占用')
         const fuel = b.inventory.items().find(i => ['coal', 'charcoal'].includes(i.name) && i.count >= Math.ceil(s.count / 8))
@@ -457,13 +519,20 @@ class Skills {
       e = entityOf(b, s.player, s.uuid)
     }
     await this.wait(b.lookAt(e.position.offset(0, 1.3, 0), true))
+    if (['come', 'give'].includes(s.op)) this.owner.meet(s.player, s.uuid)
     if (s.op === 'give') {
       ensure(e === entityOf(b, s.player, s.uuid), '接收人身份已变化')
       ensure(e.position.distanceTo(b.entity.position) <= 3 && visible(b, e), '接收人走远或被遮挡')
       const id = b.registry.itemsByName[s.item]?.id
       ensure(id != null && (inventory(b)[s.item] || 0) >= s.count, '背包数量不足')
-      await this.wait(b.toss(id, null, s.count))
-      return '已向 ' + s.player + ' 抛出 ' + s.item + ' ×' + s.count
+      const before = inventory(b)[s.item]
+      const receipt = watchDelivery(b, e, s.item, s.count)
+      try {
+        await this.wait(b.toss(id, null, s.count))
+        const detail = await this.wait(receipt.wait(), 3500)
+        ensure(before - (inventory(b)[s.item] || 0) >= s.count, '未确认抛出数量，请先检查背包和落地点')
+        return '已向 ' + s.player + ' 抛出 ' + s.item + ' ×' + s.count + '，' + detail
+      } finally { receipt.close() }
     }
     if (s.op === 'wave') {
       for (let i = 0; i < 3; i++) {
@@ -481,9 +550,39 @@ class Skills {
     if (s.item != null) ensure(ITEM.test(s.item) && !Object.hasOwn(Object.prototype, s.item), '无效物品')
     if (s.count != null) ensure(Number.isSafeInteger(s.count) && s.count > 0 && s.count <= 64, '数量越界')
     if (s.pos) checkPoint(b, this.cfg, s.pos)
-    if (['store', 'take', 'smelt', 'use', 'interact', 'activate'].includes(s.op)) ensure(this.cfg.allow_storage, '交互已关闭')
+    if (['contents', 'store', 'take', 'smelt', 'use', 'interact', 'activate'].includes(s.op)) ensure(this.cfg.allow_storage, '交互已关闭')
     switch (s.op) {
       case 'come': case 'follow': case 'guard': case 'look': case 'give': case 'wave': return this.player(s)
+      case 'jump': {
+        ensure(b.entity.onGround && !b.isSleeping && !b.vehicle, '现在不能起跳')
+        b.setControlState('jump', true)
+        try { await this.wait(b.waitForTicks(3), 1200) } finally {
+          if (this.owner.job === this.job) b.setControlState('jump', false)
+        }
+        return '跳了一下'
+      }
+      case 'face': await this.wait(b.lookAt(new Vec3(...s.pos).offset(0.5, 0.5, 0.5), false)); return '看向 ' + s.pos.join(' ')
+      case 'wait':
+        ensure(Number.isInteger(s.seconds) && s.seconds > 0 && s.seconds <= 10, '等待时间限 1–10 秒')
+        await this.wait(sleep(s.seconds * 1000)); return '等待结束'
+      case 'disengage':
+        this.owner.peaceUntil = Date.now() + 20000
+        if (this.owner.escort?.mode === 'guard') this.owner.escort.mode = 'follow'
+        this.owner.battle = null
+        return '已脱战，20 秒内不主动还击，保留紧急避险'
+      case 'contents': return this.station(s)
+      case 'revisit': {
+        const entry = recall(b, s.item)[0]
+        ensure(entry, '没有见过该地点，或记忆已过期')
+        checkPoint(b, this.cfg, entry.pos)
+        const pos = new Vec3(...entry.pos)
+        await this.walk(new G.GoalNear(...entry.pos, 2), 50000)
+        this.check()
+        const block = inspect(b, pos)
+        ensure(block, '回到了附近，但还看不到原位置')
+        ensure(block.name === s.item, '已回到原位置，那里现在是 ' + block.name)
+        return '重新看到 ' + s.item + ' · ' + entry.pos.join(' ')
+      }
       case 'go': await this.walk(new G.GoalNear(...s.pos, 1), 85000); return '到达 ' + tuple(b.entity.position).join(' ')
       case 'build': case 'design': return this.construct(s)
       case 'dig': await this.dig(b.blockAt(new Vec3(...s.pos))); return '已采掘指定方块'
@@ -496,7 +595,7 @@ class Skills {
       case 'command': runCommand(b, this.cfg, s.text, this.job.admin); return '指令已发送，执行结果以服务器为准'
       case 'sleep': {
         ensure(['overworld', 'minecraft:overworld'].includes(b.game.dimension), '只在主世界使用床')
-        const bed = b.findBlock({ matching: block => b.isABed(block), maxDistance: 24 })
+        const bed = findSeen(b, Object.keys(b.registry.blocksByName).filter(n => n.endsWith('_bed')), 24)
         ensure(bed, '附近没有床')
         const target = await this.reach(bed)
         this.check()
@@ -553,18 +652,8 @@ class Skills {
         await this.wait(b.fish(), 68000)
         return '收竿了'
       }
-      case 'attack': {
-        const e = this.owner.threat(15)
-        ensure(e, '附近没有可攻击的敌怪')
-        ensure(!['creeper', 'warden'].includes(e.name), '与高危敌怪保持距离')
-        for (let i = 0; i < 16 && e.isValid; i++) {
-          if (b.entity.position.distanceTo(e.position) > 2.9) await this.walk(new G.GoalFollow(e, 2), 9000)
-          this.check()
-          if (e.isValid) await this.wait(this.owner.strike(e, () => this.check()))
-          await this.wait(sleep(720))
-        }
-        return '战斗结束，目标' + (e.isValid ? '仍在附近' : '已离开视野')
-      }
+      case 'retreat': return this.owner.retreat(this)
+      case 'attack': case 'clear': return this.owner.fight(this, s)
       case 'dance': {
         for (let i = 0; i < 6; i++) {
           this.check()

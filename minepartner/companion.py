@@ -1,0 +1,318 @@
+"""Conversation floor and event-triggered speech, scoped to a verified pairing."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from collections import Counter, deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from .rooms import Peer
+from .settings import Refused, player_id
+
+if TYPE_CHECKING:
+    from .service import Service
+
+# Conditions originate in the controller. Never forward an untrusted server string as a prompt.
+MOMENTS = {
+    "found": "刚刚和走散的同伴重新碰面。",
+    "calm": "刚和敌怪交过手，现在附近暂时平静，同伴还在身边。不知道谁击杀了谁。",
+    "diamond": "刚和同伴在一起时，我背包里的钻石增加了，来源不确定。",
+    "built": "刚刚完成了同伴安排的建筑，所有计划中的方块均已核验。",
+    "dusk": "和同伴在一起时天黑了。",
+    "dawn": "和同伴在一起时天亮了。",
+    "rain": "和同伴走在一起，刚开始下雨了。",
+    "journey": "和同伴已一起走了一段很长的路，附近暂时平静。",
+    "rescue": "我刚从危险中脱身，现在又回到了同伴身边。",
+}
+EXTRA = {"dawn", "rain", "journey"}
+LOCAL = {"danger", "lost", "warning", "defend", "hurt", "hungry"}
+MODE = {"安静": "quiet", "自然": "natural", "活跃": "lively", "默认": "default"}
+MODE_NAME = {v: k for k, v in MODE.items()}
+QUIET = {"安静", "安静点", "先安静一会儿", "先别说话", "先别聊天", "先安静一下"}
+FINISH = {"先不聊了", "结束聊天", "回头聊", "不用回了", "先忙吧", "不用回复"}
+
+
+@dataclass(repr=False)
+class Voice:
+    persona: tuple[str, str]
+    lines: dict[str, str]
+
+
+@dataclass
+class Window:
+    uuid: str
+    until: float
+    left: int
+    implicit: bool = False
+
+
+class Companion:
+    def __init__(self, service: Service):
+        self.s = service
+        self.windows: dict[str, Window] = {}
+        self.modes: dict[tuple[str, str], str] = {}
+        self.last_chat: dict[str, float] = {}
+        self.last_cue: dict[tuple[str, str], float] = {}
+        self.last_scene = -1e9
+        self.last_alert = -1e9
+        self.repeat: deque[tuple[str, float, str]] = deque(maxlen=16)
+        self.stats = Counter()
+        self.pending: dict[str, asyncio.Task] = {}
+        # Player and intent are both part of a queue key. Never combine a social
+        # reply with actions, or fragments from two different players.
+        self.queues: dict[tuple[str, str, bool], list[str]] = {}
+        self.serial: dict[str, asyncio.Lock] = {}
+        self.epochs: dict[str, object] = {}
+        self.addressing: dict[str, tuple[str, list[str]]] = {}
+
+    def epoch(self, room: str) -> object:
+        return self.epochs.setdefault(room, object())
+
+    def clear(self, room: str = "", *, forget: bool = False) -> None:
+        for key in list(self.queues):
+            if not room or key[0] == room:
+                self.queues.pop(key, None)
+        for table in (self.windows, self.addressing, self.epochs, self.serial, self.last_chat):
+            if room:
+                table.pop(room, None)
+            else:
+                table.clear()
+        for key in list(self.pending):
+            if not room or room == key:
+                self.cancel_scene(key)
+        if forget:
+            self.modes = {k: v for k, v in self.modes.items() if room and k[0] != room}
+            self.last_cue = {k: v for k, v in self.last_cue.items() if room and k[0] != room}
+            self.repeat = deque((v for v in self.repeat if room and v[0] != room), maxlen=16)
+
+    def mode(self, peer: Peer) -> str:
+        default = self.s.cfg.companion_mode
+        if default == "quiet":
+            return default
+        return self.modes.get((peer.room, peer.uid), default)
+
+    def configure(self, peer: Peer, choice: str) -> str:
+        key = peer.room, peer.uid
+        if choice:
+            value = MODE.get(choice, choice)
+            if value not in MODE_NAME:
+                raise Refused("可选 安静、自然、活跃、默认。")
+            if value == "default":
+                self.modes.pop(key, None)
+            else:
+                self.modes[key] = value
+            self.clear(peer.room)
+        if self.mode(peer) == "quiet":
+            return "好，先安静陪你玩。有事叫我。"
+        return f"这次同行是{MODE_NAME[self.mode(peer)]}模式。想清静就说「先别说话」。"
+
+    def cancel_scene(self, room: str) -> None:
+        task = self.pending.pop(room, None)
+        if task and task is not asyncio.current_task():
+            task.cancel()
+
+    def heard(self, room: str, uuid: str = "", *, game: bool = False) -> None:
+        self.last_chat[room] = time.monotonic()
+        self.cancel_scene(room)
+        if game:
+            candidate = self.addressing.get(room)
+            if candidate and candidate[0] != uuid:
+                self.addressing.pop(room, None)
+            window = self.windows.get(room)
+            if window and (window.uuid != uuid or time.monotonic() >= window.until):
+                self.windows.pop(room, None)
+
+    def open(self, peer: Peer, uuid: str, *, implicit=False) -> None:
+        cfg = self.s.cfg
+        if peer.private or self.mode(peer) == "quiet" or not cfg.followup_seconds or not cfg.followup_turns:
+            return
+        self.windows[peer.room] = Window(
+            uuid, time.monotonic() + cfg.followup_seconds, cfg.followup_turns, implicit
+        )
+
+    def take(self, peer: Peer, uuid: str, text: str) -> Window | None:
+        w = self.windows.get(peer.room)
+        if not w or w.uuid != uuid or w.until <= time.monotonic() or self.mode(peer) == "quiet":
+            return None
+        other = any(
+            re.match(r"^@?" + re.escape(n) + r"(?:[，,、：:\s!！]+|$)", text, re.I)
+            for n in self.s.engine.state.get("players", [])
+            if n
+        )
+        if other or text.startswith(("/", "!", "#", "@", "＠")):
+            self.windows.pop(peer.room, None)
+            return None
+        w.left -= 1
+        if w.left <= 0:
+            self.windows.pop(peer.room, None)
+        self.stats["followup"] += 1
+        return w
+
+    def _line(self, kind: str, data: dict, voice: dict) -> str:
+        if voice.get(kind):
+            return voice[kind]
+        if kind in ("warning", "danger"):
+            if data.get("mob") == "creeper":
+                return "苦力怕！先拉开！"
+            if data.get("mob") == "warden":
+                return "有监守者，先别靠近。"
+            return {
+                "water": "快没气了，我先上去换口气！",
+                "heat": "烫烫烫，我先躲一下！",
+                "health": "我血不多了，先退一下！",
+            }.get(data.get("reason"), "小心，先拉开！")
+        return {
+            "lost": "我跟丢了，等我一下？",
+            "hurt": "你还好吗？先往我这边走。",
+            "hungry": "我快饿扁了，身上还有吃的吗？",
+        }.get(kind, "")
+
+    def fresh(self, room: str, text: str, now: float) -> bool:
+        norm = re.sub(r"[\W_]+", "", text.casefold())
+        return bool(norm) and not any(
+            k == room and norm == line and now - t < 360 for k, t, line in self.repeat
+        )
+
+    def react(self, data: dict, *, on_silent: Callable[[], None] | None = None) -> bool:
+        s = self.s
+        kind, peer = data.get("kind"), s.active_peer
+        if not peer or kind not in (LOCAL | MOMENTS.keys()) or self.mode(peer) == "quiet":
+            return False
+        link = s.rooms.link(peer)
+        room = s.rooms.active(peer.room)
+        if (
+            not link
+            or not room
+            or link.uuid != player_id(data.get("uuid", ""))
+            or link.player != data.get("player")
+        ):
+            return False
+        cfg, generation, ticket, session, scope = (
+            s.cfg,
+            s.generation,
+            s.ticket,
+            s.engine.session,
+            s.route(peer.room),
+        )
+        prepared = s.voices.get((peer.room, peer.uid))
+        voice = prepared.lines if prepared else {}
+
+        def valid():
+            return (
+                s.alive
+                and s.generation == generation
+                and s.engine.online
+                and s.engine.session == session
+                and s.ticket == ticket
+                and s.cfg is cfg
+                and s.active_peer == peer
+                and s.rooms.link(peer) is link
+                and s.rooms.active(peer.room) is room
+                and room.relay != "off"
+                and s.routes.get(peer.room) == scope
+                and s.rooms.can_control(peer)
+                and self.mode(peer) != "quiet"
+                and (not voice or s.voices.get((peer.room, peer.uid)) is prepared)
+            )
+
+        if not valid():
+            return False
+        now = time.monotonic()
+        local = kind in LOCAL or kind in voice
+
+        def together():
+            escort = s.engine.state.get("escort") or {}
+            return (
+                not s.engine.state.get("danger")
+                and not s.engine.state.get("suspended")
+                and not s.engine.state.get("reflex")
+                and not escort.get("lost")
+                and not escort.get("searching")
+                and escort.get("near", True)
+                and escort.get("player") == link.player
+                and not s.job
+            )
+
+        if not local and not together():
+            return False
+        lively = self.mode(peer) == "lively"
+        if kind in EXTRA and not lively:
+            return False
+        key = (peer.room, kind)
+        if now - self.last_cue.get(key, -1e9) < (70 if local else 240 if lively else 480):
+            return False
+        phrase = self._line(kind, data, voice)
+        if local:
+            if (
+                not phrase
+                or not self.fresh(peer.room, phrase, now)
+                or (kind not in ("danger", "warning") and now - self.last_alert < 9)
+            ):
+                return False
+            if not s.journal.allow(("alerts", peer.room), 3, 60):
+                return False
+            self.cancel_scene(peer.room)
+            self.last_alert = now
+        else:
+            usage = s.brain.usage()
+            if (
+                peer.room in s.brain.busy
+                or "scene" in s.brain.busy
+                or self.pending
+                or usage["hour"] >= cfg.max_calls_hour
+                or usage["scene_hour"] >= cfg.scene_calls_hour
+                or now - self.last_scene < (50 if lively else 105)
+                or now - self.last_alert < (10 if lively else 18)
+                or now - self.last_chat.get(peer.room, -1e9) < (7 if lively else 15)
+            ):
+                return False
+            self.last_scene = now
+        self.last_cue[key] = now
+        epoch = self.epoch(peer.room)
+
+        async def speak():
+            task = asyncio.current_task()
+
+            def current():
+                if not valid() or self.epochs.get(peer.room) is not epoch:
+                    return False
+                if local:
+                    return time.monotonic() - now < 5
+                return self.pending.get(peer.room) is task and time.monotonic() - now < 12 and together()
+
+            def silent():
+                self.stats["silent"] += 1
+                if on_silent and current():
+                    on_silent()
+
+            try:
+                if not current():
+                    return
+                if kind in voice and await s.current_voice(peer) is not prepared:
+                    return
+                reply = phrase if local else await s.brain.scene(peer, s.engine.state, MOMENTS[kind], current)
+                if not current() or not self.fresh(peer.room, reply, time.monotonic()):
+                    silent()
+                    return
+                if await s.game_reply(peer, reply, guard=current):
+                    self.stats["instant" if local else "spoken"] += 1
+                    self.repeat.append((peer.room, time.monotonic(), re.sub(r"[\W_]+", "", reply.casefold())))
+                    if (not local or kind in {"hungry", "found", "hurt"}) and current():
+                        self.open(peer, link.uuid, implicit=True)
+            except asyncio.CancelledError:
+                self.stats["interrupted"] += 1
+                raise
+            except Refused:
+                silent()
+            finally:
+                if self.pending.get(peer.room) is task:
+                    self.pending.pop(peer.room, None)
+
+        task = s.spawn(speak(), peer.room)
+        if not local and task:
+            self.pending[peer.room] = task
+        return bool(task)

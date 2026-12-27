@@ -45,15 +45,27 @@ function findPlayer (bot, name) {
   if (!validName(name)) return null
   return Object.values(bot.players).find(p => p.username?.toLowerCase() === name.toLowerCase() && p.username !== bot.username) || null
 }
-function visible (bot, target) {
-  if (!target?.isValid || !bot.world?.raycast) return false
-  const eye = bot.entity.position.offset(0, bot.entity.eyeHeight || 1.62, 0)
-  const aim = target.position.offset(0, Math.min((target.height || 1.8) * 0.65, 1.45), 0)
+function eyeOf (bot) { return bot.entity.position.offset(0, bot.entity.eyeHeight || 1.62, 0) }
+function clearRay (bot, aim, endpoint = null) {
+  if (!bot.world?.raycast) return false
+  const eye = eyeOf(bot)
   const delta = aim.minus(eye)
   const distance = delta.norm()
+  if (!Number.isFinite(distance) || distance > 128) return false
+  // WorldSync skips unloaded chunks. Require all columns across the short ray to be loaded.
+  if (bot.world.getColumn) {
+    for (let x = Math.floor(Math.min(eye.x, aim.x) / 16); x <= Math.floor(Math.max(eye.x, aim.x) / 16); x++) {
+      for (let z = Math.floor(Math.min(eye.z, aim.z) / 16); z <= Math.floor(Math.max(eye.z, aim.z) / 16); z++) {
+        if (!bot.world.getColumn(x, z)) return false
+      }
+    }
+  }
   if (distance < 0.01) return true
   const hit = bot.world.raycast(eye, delta.normalize(), distance)
-  return !hit || (hit.intersect && eye.distanceTo(hit.intersect) > distance)
+  return !hit || !!(endpoint && hit.position?.equals(endpoint)) || !!(hit.intersect && eye.distanceTo(hit.intersect) > distance)
+}
+function visible (bot, target) {
+  return !!target?.isValid && clearRay(bot, target.position.offset(0, Math.min((target.height || 1.8) * 0.65, 1.45), 0))
 }
 function runCommand (bot, cfg, text, admin) {
   const verb = String(text).split(' ')[0]
@@ -90,4 +102,4 @@ function readable (e) {
   if (/token|bearer|password|https?:|secret|access.key|\beyJ/i.test(s)) return '连接或登录失败，请检查账号、网络与服务器版本'
   return s || '动作未完成'
 }
-module.exports = { AIR, ITEM, DANGER, HOSTILE, SENSITIVE, FORBIDDEN, validName, uuidOf, clean, safeChat, findPlayer, visible, runCommand, checkPoint, ensure, readable }
+module.exports = { AIR, ITEM, DANGER, HOSTILE, SENSITIVE, FORBIDDEN, validName, uuidOf, clean, safeChat, findPlayer, visible, clearRay, eyeOf, runCommand, checkPoint, ensure, readable }

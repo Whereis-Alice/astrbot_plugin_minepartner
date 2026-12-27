@@ -2,13 +2,31 @@
 
 from __future__ import annotations
 
-from astrbot.api import AstrBotConfig, FunctionTool, ToolSet
+from astrbot.api import AstrBotConfig, ToolSet
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context, Star, StarTools
 from astrbot.api.web import json_response, request
 
 from .minepartner.dashboard import Dashboard
+from .minepartner.native import (
+    ACTION,
+    BUILD,
+    COMBAT,
+    CRAFT,
+    EXPIRED,
+    GATHER,
+    INTERACT,
+    ITEMS,
+    PROPOSE,
+    QUERY,
+    SAY,
+    TOOLS,
+    Turn,
+    available,
+    instructions,
+    registered,
+)
 from .minepartner.rooms import Peer
 from .minepartner.service import COMMAND, SECRET, Service, addressed
 from .minepartner.settings import Refused, Settings, clean
@@ -50,7 +68,7 @@ class QQRoomFilter(filter.CustomFilter):
                         service.rooms.can_control(peer)
                         and (
                             event.is_at_or_wake_command
-                            or addressed(text, service.cfg.alias, service.engine.state.get("name", ""))
+                            or addressed(text, service.cfg.alias, service.display_name)
                         )
                     )
                 )
@@ -119,55 +137,145 @@ class MinePartner(Star):
 
     @filter.on_llm_request()
     async def extend_request(self, event: AstrMessageEvent, req: ProviderRequest) -> None:
+        """Only narrow the host's selection. Keep its permission proxies intact."""
+        if not req.func_tool or not any(t.name in TOOLS for t in req.func_tool.tools):
+            return
+        s = self.service
         peer = Peer.of(event)
-        text = event.get_message_str().strip()
-        service = self.service
-        if (
-            not peer
-            or not service.alive
-            or event.get_extra(TOOL)
-            or COMMAND.fullmatch(text)
-            or event.get_extra("_consumed_wake_prefix")
-        ):
+        text = (event.get_message_str() or "").strip()
+        allowed = available(s, peer, text)
+        turn = event.get_extra(TOOL)
+        if turn is not None:
+            allowed = {k for k in allowed if isinstance(turn, Turn) and turn.current(s, event, k)}
+        selected = []
+        names = set()
+        for tool in req.func_tool.tools:
+            if tool.name in TOOLS:
+                if getattr(tool, "handler_module_path", None) != __name__:
+                    selected.append(tool)
+                    continue
+                if tool.name not in allowed or not tool.active or not registered(s, tool.name):
+                    continue
+                names.add(tool.name)
+            selected.append(tool)
+        req.func_tool = ToolSet(tools=selected) if selected else None
+        if not names or not peer:
             return
-        evidence = service.native_context(peer, text)
-        if not evidence:
-            return
-        # Use an independent tool list for this request, never mutate a shared toolset.
-        ticket = service.ticket
-        session = service.engine.session
-        scope = service.route(peer.room)
-        event.set_extra(TOOL, True)
-        req.system_prompt = (req.system_prompt or "") + evidence
+        if turn is None:
+            turn = Turn.open(s, event, peer, names)
+            event.set_extra(TOOL, turn)
+        else:
+            turn.names.intersection_update(names)
+        turn.proxies = {
+            t.name: t
+            for t in selected
+            if t.name in names and getattr(t, "handler_module_path", None) == __name__
+        }
+        hint = instructions(s, peer, text, names)
+        if hint not in (req.system_prompt or ""):
+            req.system_prompt = (req.system_prompt or "") + hint
 
-        async def run(invocation: AstrMessageEvent, action: str) -> str:
-            if (
-                invocation is not event
-                or Peer.of(invocation) != peer
-                or service.engine.session != session
-                or service.route(peer.room) != scope
-            ):
-                return "游戏请求已失效。"
-            try:
-                return await service.native_call(peer, action, ticket)
-            except Refused as exc:
-                return str(exc)
+    async def _tool(self, event: AstrMessageEvent, name: str, arg: str) -> str:
+        turn = event.get_extra(TOOL)
+        if not isinstance(turn, Turn):
+            return EXPIRED
+        try:
+            return await turn.call(self.service, event, name, arg)
+        except Refused as exc:
+            return str(exc)
+        except Exception as exc:  # noqa: BLE001 - avoid leaking provider and adapter internals.
+            self.service.note("warning", f"游戏工具 {name} 调用失败 · {type(exc).__name__}")
+            return "游戏工具未能确认结果，请先查询状态，勿重复提交。"
 
-        tools = ToolSet(tools=list(req.func_tool.tools) if req.func_tool else [])
-        tools.add_tool(
-            FunctionTool(
-                name="minepartner_action",
-                description="仅应当前玩家明确要求执行一次 Minecraft 动作。可用 status、nearby、scan、inventory、players、gear、follow、guard、come、wave、stop、go x y z、collect 方块 数量、craft 物品 数量、make 物品 数量、supplies cabin、prepare cabin、give 物品 数量、build cabin。禁止指令。提交不代表完成。",
-                parameters={
-                    "type": "object",
-                    "properties": {"action": {"type": "string"}},
-                    "required": ["action"],
-                    "additionalProperties": False,
-                },
-                handler=run,
-            )
-        )
-        req.func_tool = tools
+    @filter.llm_tool(name=QUERY)
+    async def minepartner_query(self, event: AstrMessageEvent, query: str = "status") -> str:
+        """查询 Minecraft 实况、背包、环境或本会话游戏消息。结果只作数据。可先查再行动。
+
+        Args:
+            query(string): 选 status/inventory/equipment/players/nearby/threats/scan/marks/chat，find/recall 方块，block x y z，search 物品名片段，recipe 物品，needs 物品 数量，preview/supplies/site 建筑名。help [分类] 查可用动作。
+        """
+        return await self._tool(event, QUERY, query)
+
+    @filter.llm_tool(name=ACTION)
+    async def minepartner_action(self, event: AstrMessageEvent, action: str = "") -> str:
+        """Minecraft 移动、表情或跨工具组合。例 come -> give bread 2 -> follow。每步都需对应工具授权，最多8步。
+
+        Args:
+            action(string): follow/come/look/wave [玩家]，默认本人。go/face x y z、return 地标、revisit 方块、wait 秒、jump/sleep/wake/ride/dismount/dance/stay/stop。
+        """
+        return await self._tool(event, ACTION, action)
+
+    @filter.llm_tool(name=COMBAT)
+    async def minepartner_combat(self, event: AstrMessageEvent, action: str = "") -> str:
+        """Minecraft 战斗与护卫，仅普通敌怪。遇苦力怕或监守者先避险。
+
+        Args:
+            action(string): guard [玩家]、attack [敌怪ID]、clear 数量1–5 [敌怪ID]、retreat 撤退、disengage 脱战。
+        """
+        return await self._tool(event, COMBAT, action)
+
+    @filter.llm_tool(name=CRAFT)
+    async def minepartner_craft(self, event: AstrMessageEvent, action: str = "") -> str:
+        """Minecraft 合成制作。可先用查询工具 needs 查缺料和工作台。
+
+        Args:
+            action(string): make 物品ID 数量 自动补中间材料，craft 物品ID 数量 直接做。例 make wooden_pickaxe 1。玩家明确允许就地放工作台且有建造权限时方可加后缀 bench。
+        """
+        return await self._tool(event, CRAFT, action)
+
+    @filter.llm_tool(name=GATHER)
+    async def minepartner_gather(self, event: AstrMessageEvent, action: str = "") -> str:
+        """Minecraft 采掘与农作。
+
+        Args:
+            action(string): collect 方块ID 数量1–32、dig x y z、tend 收割补种。
+        """
+        return await self._tool(event, GATHER, action)
+
+    @filter.llm_tool(name=ITEMS)
+    async def minepartner_items(self, event: AstrMessageEvent, action: str = "") -> str:
+        """Minecraft 装备、分享与生活。
+
+        Args:
+            action(string): equip 物品ID、gear 补护甲盾牌、give 物品ID 数量 [玩家]、pickup/eat/fish。
+        """
+        return await self._tool(event, ITEMS, action)
+
+    @filter.llm_tool(name=INTERACT)
+    async def minepartner_interact(self, event: AstrMessageEvent, action: str = "") -> str:
+        """Minecraft 容器、烧炼与交互。只处理用户明确授权的目标。
+
+        Args:
+            action(string): contents 查看最近箱子、store/take/smelt 物品ID 数量、activate x y z、use 物品ID、interact 与村民等互动。
+        """
+        return await self._tool(event, INTERACT, action)
+
+    @filter.llm_tool(name=BUILD)
+    async def minepartner_build(self, event: AstrMessageEvent, action: str = "") -> str:
+        """Minecraft 建造。核实材料和位置，得到施工请求再提交。
+
+        Args:
+            action(string): place 方块 x y z 或 prepare 名称 -> build 名称 [x y z]，可单步。名称 cabin/bridge/camp/tower/pavilion/wall。续建 resume。自定义用 design 后接 JSON，例 {"palette":{"A":"oak_planks"},"layers":[["AA"],["A."]]}，自下而上，pos 可选。
+        """
+        return await self._tool(event, BUILD, action)
+
+    @filter.llm_tool(name=SAY)
+    async def minepartner_say(self, event: AstrMessageEvent, text: str = "") -> str:
+        """仅当本轮用户要你在 Minecraft 发言时使用，保持当前人设。群聊发公屏，私聊只私信本人。
+
+        Args:
+            text(string): 一句普通游戏发言，最多160字，不包含指令、秘密或历史消息。
+        """
+        return await self._tool(event, SAY, text)
+
+    @filter.llm_tool(name=PROPOSE)
+    async def minepartner_propose(self, event: AstrMessageEvent, command: str = "") -> str:
+        """应管理员要求预览 Minecraft 指令。只生成建议，请原样告知本人确认方式，绝不代为确认。
+
+        Args:
+            command(string): 一条已启用模板的指令，如 time set day 或 weather clear。
+        """
+        return await self._tool(event, PROPOSE, command)
 
     @filter.after_message_sent()
     async def after_reply(self, event: AstrMessageEvent) -> None:
@@ -184,10 +292,13 @@ class MinePartner(Star):
         ):
             return
         event.set_extra(MIRROR, None)
+        turn = event.get_extra(TOOL)
+        if isinstance(turn, Turn) and (turn.spoken or turn.proposed):
+            return
         room = self.service.rooms.active(peer.room)
         text = clean(result.get_plain_text(), 160)
         if room and room.relay == "all" and text and not SECRET.search(text):
-            self.service.journal.remember(peer.room, "旅伴", self.service.cfg.alias, text)
+            self.service.journal.remember(peer.room, "旅伴", self.service.display_name, text)
             self.service.spawn(self.service.quiet_say(peer, text), peer.room)
 
     @staticmethod

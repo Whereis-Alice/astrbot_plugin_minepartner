@@ -16,6 +16,20 @@ from minepartner.brain import Brain
 from minepartner.dashboard import Dashboard
 from minepartner.engine import Engine
 from minepartner.intent import command, decode, design, local, validate
+from minepartner.native import (
+    ACTION,
+    BUILD,
+    COMBAT,
+    CRAFT,
+    GATHER,
+    ITEMS,
+    PROPOSE,
+    QUERY,
+    SAY,
+    available,
+    instructions,
+    parse_plan,
+)
 from minepartner.rooms import Journal, Peer, Rooms
 from minepartner.service import Service
 from minepartner.settings import Refused, Settings, clean
@@ -133,6 +147,9 @@ class ConfigTests(unittest.TestCase):
         schema = json.loads((Path(__file__).resolve().parents[1] / "_conf_schema.json").read_text("utf8"))
         self.assertEqual({k: v["default"] for k, v in schema.items()}, asdict(Settings()))
         self.assertFalse(Settings().auto_connect)
+        self.assertEqual(Settings().alias, "")
+        self.assertEqual(Settings.from_dict({"alias": " "}).alias, "")
+        self.assertEqual(Settings.from_dict({"alias": "星-辰"}).alias, "星-辰")
         self.assertEqual(Settings().engine()["commands"], [])
 
     def test_settings(self):
@@ -147,7 +164,7 @@ class ConfigTests(unittest.TestCase):
             ("version", "foo"),
             ("max_calls_hour", 900),
             ("command_types", "stop"),
-            ("alias", " "),
+            ("alias", "/名字"),
             ("transport", "custom"),
         ]:
             with self.subTest(field=field), self.assertRaises(Refused):
@@ -201,6 +218,18 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(
             validate([local("回家")], Settings(), STATE, marks={"家": STATE})[0]["pos"], [1, 64, 2]
         )
+
+    def test_bench_is_a_separate_build_grant(self):
+        from minepartner.native import requires
+
+        steps = parse_plan(CRAFT, "make 木镐 1 bench")
+        self.assertEqual(requires(steps), {BUILD, CRAFT})
+        self.assertTrue(validate(steps, Settings(), STATE)[0]["bench"])
+        self.assertEqual(requires(parse_plan(CRAFT, "make 木镐 1")), {CRAFT})
+        with self.assertRaises(Refused):
+            validate(steps, Settings(allow_build=False), STATE)
+        with self.assertRaises(Refused):
+            validate([dict(steps[0], bench="yes")], Settings(), STATE)
 
     def test_safe_template(self):
         c = Settings(allow_commands=True)
@@ -348,7 +377,277 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
             if not self.s.tasks:
                 return
             await asyncio.gather(*list(self.s.tasks))
+            # gather may return synchronously for a just-finished child. Run its done callback.
+            await asyncio.sleep(0)
         self.fail("unbounded background task")
+
+    def chat(self, text, *, name="Alex", uuid=UUID, private=False):
+        self.s.game_chat({"player": name, "uuid": uuid, "text": text, "private": private})
+
+    def accompany(self, peer=GROUP):
+        self.s.active_peer = peer
+        self.s.engine.state.update(escort={"mode": "follow", "player": "Alex", "near": True})
+
+    def cue(self, kind):
+        return self.s.companion.react({"kind": kind, "player": "Alex", "uuid": UUID})
+
+    def spoken(self):
+        return [args for method, args in self.s.engine.sent if method == "say"]
+
+    async def test_named_burst_merges_and_window_expires(self):
+        self.ctx.respond("那一起去看看吧！")
+        self.chat("树精，你还记得吗")
+        self.chat("那片树林")
+        self.chat("就在河边")
+        await self.drain()
+        self.ctx.llm_generate.assert_awaited_once()
+        data = json.loads(self.ctx.llm_generate.await_args.kwargs["prompt"])
+        self.assertEqual(data["当前请求"], "你还记得吗，那片树林，就在河边")
+        self.assertEqual(self.s.companion.stats["merged"], 2)
+        self.chat("现在过去看看？")
+        await self.drain()
+        self.assertNotIn(GROUP.room, self.s.companion.windows)
+        self.chat("我去找找")
+        await self.drain()
+        self.assertEqual(self.ctx.llm_generate.await_count, 2)
+        self.chat("Scout，状态")
+        await self.drain()
+        self.s.companion.windows[GROUP.room].until = time.monotonic() - 1
+        self.chat("窗外是谁")
+        await self.drain()
+        self.assertEqual(self.ctx.llm_generate.await_count, 2)
+
+    async def test_slow_persona_lookup_preserves_order_and_does_not_revive_a_finished_turn(self):
+        pm = self.ctx.persona_manager
+        waiting = asyncio.Event()
+        original = pm.resolve_selected_persona.return_value
+
+        async def slow(**_):
+            await waiting.wait()
+            return original
+
+        pm.resolve_selected_persona.side_effect = slow
+        self.ctx.respond("我也看到了。")
+        self.chat("树精，快看那边")
+        self.chat("河边那片花")
+        self.chat("树精，像不像昨晚见过的")
+        await asyncio.sleep(0)
+        pm.resolve_selected_persona.assert_awaited_once()
+        waiting.set()
+        await self.drain()
+        self.ctx.llm_generate.assert_awaited_once()
+        self.assertEqual(
+            json.loads(self.ctx.llm_generate.await_args.kwargs["prompt"])["当前请求"],
+            "快看那边，河边那片花，像不像昨晚见过的",
+        )
+        waiting.clear()
+        self.chat("树精，跟着我")
+        await asyncio.sleep(0)
+        self.chat("Scout，不用回复")
+        waiting.set()
+        await self.drain()
+        self.assertIsNone(self.s.job)
+        self.assertFalse(self.s.companion.windows)
+
+    async def test_another_player_and_redirect_end_the_floor(self):
+        self.chat("Scout，状态")
+        self.chat("嗨", name="Bean", uuid="a" * 32)
+        self.chat("保护我")
+        self.chat("Scout，背包")
+        self.s.engine.state.update(players=["Alex", "Bean"])
+        self.chat("Bean，干嘛呢？")
+        self.chat("跟着我")
+        await self.drain()
+        self.assertNotIn(GROUP.room, self.s.companion.windows)
+        self.ctx.llm_generate.assert_not_called()
+        self.assertIsNone(self.s.job)
+
+    async def test_stop_and_end_conversation_preempt_pending_bursts(self):
+        self.chat("Scout，先一起聊聊")
+        self.chat("不用回复")
+        await self.drain()
+        self.ctx.llm_generate.assert_not_called()
+        self.chat("Scout，等一下再说")
+        self.chat("急停")
+        await self.drain()
+        self.assertNotIn(GROUP.room, self.s.companion.windows)
+        self.ctx.llm_generate.assert_not_called()
+        self.assertIn(("stop", {"hard": True}), self.s.engine.sent)
+
+    async def test_scene_model_can_decline_and_never_runs_actions(self):
+        c = self.s.companion
+        self.accompany()
+        self.s.cfg = self.s.brain.cfg = replace(self.s.cfg, scene_provider="a-scene-model")
+        self.ctx.respond("SKIP")
+        self.assertFalse(self.cue("rain"))
+        self.assertTrue(self.cue("dusk"))
+        self.assertFalse(self.cue("dusk"))
+        await self.drain()
+        self.assertFalse(self.spoken())
+        req = self.ctx.llm_generate.await_args.kwargs
+        self.assertEqual(req["chat_provider_id"], "a-scene-model")
+        self.assertEqual(req["max_tokens"], 96)
+        self.assertNotIn("actions", req["system_prompt"])
+        self.assertIn(self.ctx.prompt, req["system_prompt"])
+        self.assertEqual(self.s.brain.usage()["scene_hour"], 1)
+        self.assertFalse(self.cue("calm"))
+        c.last_scene -= 110
+        self.ctx.respond('{"say":"hello","actions":[{"op":"guard"}]}')
+        self.assertTrue(self.cue("calm"))
+        await self.drain()
+        self.assertFalse(self.s.engine.sent)
+        self.assertEqual(c.stats["silent"], 2)
+        c.last_scene -= 110
+        self.assertFalse(self.cue("dusk"))
+        self.assertTrue(self.cue("diamond"))
+        self.ctx.respond("正好凑一把镐！")
+        await self.drain()
+        self.assertEqual(len(self.spoken()), 1)
+        c.last_scene -= 110
+        c.last_chat.clear()
+        self.assertTrue(self.cue("built"))
+        await self.drain()
+        self.assertEqual(len(self.spoken()), 1)
+        c.last_scene -= 110
+        self.assertFalse(self.cue("rescue"))
+        self.assertEqual(self.s.brain.usage()["scene_hour"], 4)
+
+    async def test_social_turn_cannot_become_an_action(self):
+        self.accompany()
+        self.ctx.respond("天暗啦，你带火把了吗？")
+        self.assertTrue(self.cue("dusk"))
+        await self.drain()
+        self.assertTrue(self.s.companion.windows[GROUP.room].implicit)
+        self.ctx.respond('{"say":"在呢。","actions":[{"op":"guard"}]}')
+        self.chat("保护我")
+        await self.drain()
+        self.assertIsNone(self.s.job)
+        self.assertEqual(self.spoken()[-1]["text"], "在呢。")
+        self.chat("Scout，保护我")
+        await self.drain()
+        self.assertEqual(self.s.job.actions[0]["op"], "guard")
+
+    async def test_scene_requires_nearby_validated_escort_no_recent_chat_and_budget(self):
+        self.accompany()
+        c = self.s.companion
+        self.s.engine.state["escort"]["near"] = False
+        self.assertFalse(self.cue("dusk"))
+        self.s.engine.state["escort"]["near"] = True
+        self.s.engine.state["danger"] = "zombie"
+        self.assertFalse(self.cue("dusk"))
+        self.s.engine.state["danger"] = ""
+        self.s.engine.state["escort"]["player"] = "SomeoneElse"
+        self.assertFalse(self.cue("dusk"))
+        self.s.engine.state["escort"]["player"] = "Alex"
+        c.heard(GROUP.room)
+        self.assertFalse(self.cue("dusk"))
+        c.last_chat.clear()
+        for options in ({"max_calls_hour": 0}, {"scene_calls_hour": 0}, {"companion_mode": "quiet"}):
+            self.s.cfg = self.s.brain.cfg = replace(self.cfg, **options)
+            self.assertFalse(self.cue("dusk"))
+        self.ctx.llm_generate.assert_not_called()
+        self.s.cfg = self.s.brain.cfg = replace(self.cfg, max_calls_hour=0)
+        self.assertTrue(self.cue("danger"))
+        await self.drain()
+        self.assertTrue(self.spoken())
+        self.ctx.llm_generate.assert_not_called()
+
+    async def test_scene_delivery_is_cancelled_on_chat_stop_persona_change_and_disconnect(self):
+        for reason in ("chat", "persona", "stop", "disconnect", "away", "unlink"):
+            with self.subTest(reason=reason):
+                self.accompany()
+                self.s.companion.clear(forget=True)
+                self.s.companion.last_scene = -1e9
+                self.s.cfg = self.s.brain.cfg = replace(self.cfg, scene_calls_hour=10)
+                started, done = asyncio.Event(), asyncio.Event()
+
+                async def slow(started=started, done=done, **kwargs):
+                    started.set()
+                    try:
+                        await done.wait()
+                    except asyncio.CancelledError:
+                        pass  # emulate a provider that returns even after cancellation
+                    return SimpleNamespace(completion_text="不应该发送")
+
+                self.ctx.llm_generate = slow
+                self.assertTrue(self.cue("dusk"))
+                await asyncio.wait_for(started.wait(), 1)
+                if reason == "chat":
+                    self.chat("我先说一句")
+                elif reason == "persona":
+                    self.ctx.persona_manager.resolve_selected_persona.return_value = (
+                        "乙",
+                        {"prompt": "另一人设"},
+                        False,
+                    )
+                elif reason == "stop":
+                    await self.s.stop()
+                elif reason == "away":
+                    self.s.engine.state["escort"]["near"] = False
+                elif reason == "unlink":
+                    await self.s.unlink(GROUP.room, GROUP.uid)
+                else:
+                    self.s.engine.session += 1
+                done.set()
+                await asyncio.gather(*list(self.s.tasks), return_exceptions=True)
+                self.assertFalse(self.spoken())
+                self.assertFalse(self.s.companion.pending)
+                self.assertFalse(self.s.brain.busy)
+
+    async def test_private_scene_modes_and_local_throttle(self):
+        bind(self.s.rooms, PRIVATE)
+        self.accompany(PRIVATE)
+        self.assertIn("安静", await self.s.handle(PRIVATE, "陪伴 安静"))
+        self.assertFalse(self.cue("danger"))
+        self.assertFalse(self.cue("rain"))
+        self.assertEqual(self.s.companion.mode(GROUP), "natural")
+        self.assertIn("活跃", await self.s.handle(PRIVATE, "陪伴 活跃"))
+        self.ctx.respond("下雨了，躲会儿？")
+        self.assertTrue(self.cue("rain"))
+        await self.drain()
+        self.assertTrue(self.cue("hurt"))
+        self.assertFalse(self.cue("hurt"))
+        self.assertFalse(self.cue("hungry"))
+        await self.drain()
+        self.assertEqual(len(self.spoken()), 2)
+        self.assertTrue(all(packet["to"] == "Alex" for packet in self.spoken()))
+        self.assertTrue(all(x.args[0] == PRIVATE.umo for x in self.send.await_args_list))
+        self.assertNotIn(PRIVATE.room, self.s.companion.windows)
+        self.ctx.llm_generate.assert_awaited_once()
+
+    async def test_silent_build_still_reports_once_and_respects_task_settings(self):
+        self.accompany()
+        self.ctx.respond("SKIP")
+        await self.s.handle(GROUP, "build cabin", game=True)
+        await self.s.on_engine("result", {"id": self.s.job.id, "index": 0, "ok": True, "detail": "核对完工"})
+        await self.drain()
+        self.assertEqual([s["text"] for s in self.spoken()], ["搭好了，你过来看看？"])
+        self.send.assert_awaited_once_with(GROUP.umo, "[旅伴] 核对完工")
+        self.assertEqual(self.s.companion.stats["silent"], 1)
+        self.s.companion.last_scene -= 500
+        self.s.companion.last_cue.clear()
+        self.s.cfg = self.s.brain.cfg = replace(self.cfg, report_tasks=False)
+        await self.s.handle(GROUP, "build camp", game=True)
+        await self.s.on_engine(
+            "result", {"id": self.s.job.id, "index": 0, "ok": True, "detail": "新任务完工"}
+        )
+        await self.drain()
+        self.assertEqual(self.s.companion.stats["silent"], 2)
+        self.assertEqual(len(self.spoken()), 1)
+        self.send.assert_awaited_once()
+
+    async def test_successful_build_replaces_duplicate_receipts(self):
+        self.accompany()
+        self.ctx.respond("快看，屋顶像不像蘑菇？")
+        await self.s.handle(GROUP, "build cabin", game=True)
+        await self.s.on_engine(
+            "result", {"id": self.s.job.id, "index": 0, "ok": True, "detail": "已核对所有方块"}
+        )
+        await self.drain()
+        self.assertEqual([s["text"] for s in self.spoken()], ["快看，屋顶像不像蘑菇？"])
+        self.send.assert_awaited_once()
+        self.assertIn("已核对所有方块", await self.s.handle(GROUP, "log"))
+        self.assertEqual(self.s.companion.stats["spoken"], 1)
 
     async def test_persona_lines_are_opt_in_scoped_and_offline(self):
         lines = {
@@ -402,6 +701,30 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         self.s.reset(self.s.engine.state)
         self.assertFalse(self.s.voices)
 
+    async def test_lines_follow_host_persona_edits_without_another_model_call(self):
+        self.ctx.respond(
+            json.dumps(dict.fromkeys(["follow", "guard", "lost", "defend", "danger", "found"], "旧台词"))
+        )
+        await self.s.set_voice(GROUP, "on")
+        self.accompany()
+        pm = self.ctx.persona_manager
+        pm.resolve_selected_persona.return_value = (
+            "树精",
+            {"name": "树精", "prompt": "同名角色，新提示词"},
+            False,
+        )
+        self.assertTrue(self.cue("lost"))
+        await self.drain()
+        self.assertFalse(self.spoken())
+        self.assertFalse(self.s.voices)
+        self.ctx.llm_generate.assert_awaited_once()
+        await self.s.set_voice(GROUP, "on")
+        pm.resolve_selected_persona.return_value = ("小鹿", {"name": "小鹿", "prompt": "你是鹿"}, False)
+        reply = await self.s.handle(GROUP, "跟着我", game=True)
+        self.assertNotIn("旧台词", reply)
+        self.assertFalse(self.s.voices)
+        self.assertEqual(self.ctx.llm_generate.await_count, 2)
+
     async def test_local_ignores_llm(self):
         ok, reply, mirror = await self.s.qq(GROUP, "/mp 跟着我", "f")
         self.assertTrue(ok and not mirror and "跟随" in reply)
@@ -409,21 +732,21 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
             self.s.engine.sent[-1][1]["actions"],
             [{"op": "follow", "player": "Alex", "uuid": UUID.replace("-", "")}],
         )
-        await self.s.qq(GROUP, "小方，停下！", "g")
+        await self.s.qq(GROUP, "Scout，停下！", "g")
         self.assertIn(("stop", {"hard": True}), self.s.engine.sent)
         self.assertIsNone(self.s.job)
         self.assertEqual(await self.s.qq(GROUP, "mp 跟着我", "f"), (True, "", False))
         self.ctx.llm_generate.assert_not_called()
 
     async def test_local_sequence_no_llm_and_no_partial_execution(self):
-        await self.s.qq(GROUP, "小方，先砍3根原木，然后合成8块木板，再跟着我", "sequence")
+        await self.s.qq(GROUP, "/mp 先砍3根原木，然后合成8块木板，再跟着我", "sequence")
         self.assertEqual([s["op"] for s in self.s.job.actions], ["collect", "craft", "follow"])
         self.assertEqual(self.s.job.actions[-1]["player"], "Alex")
         self.assertIn("Alex", await self.s.handle(GROUP, "whoami"))
         for line in ("砍3根原木 -> cmd time set day", "保护 Alex → 急停", "先装备木镐再存入2块石头"):
             with self.subTest(line), self.assertRaises(Refused):
                 await self.s.handle(GROUP, line)
-        self.assertEqual([k for k, _ in self.s.engine.sent], ["action", "say"])
+        self.assertEqual([k for k, _ in self.s.engine.sent], ["action"])
         self.ctx.llm_generate.assert_not_called()
 
     async def test_explicit_bind(self):
@@ -459,7 +782,7 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
     async def test_untrusted_messages(self):
         for line in ["[QQ] hello", "/login hello", "密码: 空白", "[旅伴] foo"]:
             self.s.game_chat({"player": "Alex", "uuid": UUID, "text": line})
-        self.s.game_chat({"player": "Alex", "uuid": "", "text": "小方，跟着我"})
+        self.s.game_chat({"player": "Alex", "uuid": "", "text": "树精，跟着我"})
         await self.drain()
         self.assertEqual(self.send.await_count, 1)
         self.assertFalse(self.s.engine.sent)
@@ -471,23 +794,133 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("action", [k for k, _ in self.s.engine.sent])
 
     async def test_native_tool_and_ownership(self):
-        self.assertFalse(self.s.native_context(OTHER, "帮忙采集"))
-        self.assertFalse(self.s.native_context(GROUP, "你好吗"))
-        self.assertIn("Alex", self.s.native_context(GROUP, "你在矿洞吗"))
-        await self.s.native_call(GROUP, "guard", self.s.ticket)
-        with self.assertRaises(Refused):
-            await self.s.native_call(GROUP, "wave", 0)
+        self.assertFalse(available(self.s, OTHER, "帮忙采集"))
+        names = available(self.s, GROUP, "你好吗")
+        self.assertEqual(names, {ACTION, QUERY, BUILD, SAY, GATHER, CRAFT, ITEMS, COMBAT})
+        self.assertNotIn(PROPOSE, names)
+        self.assertIn(PROPOSE, available(self.s, ADMIN, "调到白天"))
+        self.assertIn("Alex", instructions(self.s, GROUP, "你在矿洞吗", names))
+        self.assertNotIn("游戏快照", instructions(self.s, GROUP, "你在矿洞吗", names))
+        await self.s.handle(GROUP, "guard")
         self.s.rooms.edit(GROUP.room, "prefix", "all", True)
         with self.assertRaises(Refused):
             await self.s.handle(OTHER, "go 2 64 2")
         await self.s.handle(OTHER, "stop")
         self.assertIsNone(self.s.owner)
 
+    async def test_natural_qq_is_handled_by_astrbot_only(self):
+        self.s.cfg = replace(self.s.cfg, alias="明月")
+        for n, msg in enumerate(
+            (
+                "明月，跟我一会儿，好吗？",
+                "你手头还有吃的吗？",
+                "我迷路了",
+                "给我面包",
+                "跟着我",
+                "Scout 帮我盖房",
+            )
+        ):
+            self.assertEqual(await self.s.qq(GROUP, msg, str(n), wake=True), (False, "", False))
+            self.assertIn(ACTION, available(self.s, GROUP, msg))
+        self.ctx.llm_generate.assert_not_called()
+        self.assertFalse(self.s.engine.sent)
+        self.assertTrue((await self.s.qq(GROUP, "急停！", "s", wake=True))[0])
+        self.assertEqual(self.s.engine.sent, [("stop", {"hard": True})])
+
+    async def test_persona_stop_preempts_pending_actions_even_when_overheard(self):
+        self.chat("树精，来我这")
+        self.chat("树精，急停！")
+        self.chat("有谁在吗", name="Other", uuid="e" * 32)
+        await self.drain()
+        self.assertEqual([m for m, _ in self.s.engine.sent if m in ("action", "stop")], ["stop"])
+        self.assertFalse(self.s.companion.windows)
+        self.ctx.llm_generate.assert_not_called()
+        self.assertTrue((await self.s.qq(GROUP, "树精，快停！", "s", wake=True))[0])
+        self.assertFalse((await self.s.qq(GROUP, "小鹿，快停！", "t", wake=True))[0])
+
+    async def test_automatic_persona_name_and_optional_alias_are_independent(self):
+        self.s.cfg = self.s.brain.cfg = replace(self.s.cfg, alias="阿星")
+
+        def receive(line):
+            self.s.game_chat({"player": "Alex", "uuid": UUID, "text": line})
+
+        receive("树精，跟着我")
+        await self.drain()
+        self.assertEqual(self.s.job.actions[0]["op"], "follow")
+        pm = self.ctx.persona_manager
+        pm.personas_v3.append({"name": "小鹿", "prompt": "你是鹿"})
+        pm.resolve_selected_persona.return_value = ("小鹿", pm.personas_v3[-1], False)
+        receive("树精，过来")
+        await self.drain()
+        self.assertEqual(self.s.job.actions[0]["op"], "follow")
+        receive("小鹿，保护我")
+        await self.drain()
+        self.assertEqual(self.s.job.actions[0]["op"], "guard")
+        receive("阿星，停下")
+        await self.drain()
+        self.assertIsNone(self.s.job)
+        self.ctx.llm_generate.assert_not_called()
+        self.ctx.respond('{"say":"我过来啦", "actions":[{"op":"come"}]}')
+        receive("小鹿，过来陪我一会儿好吗")
+        await self.drain()
+        self.assertEqual(self.s.job.actions[0]["op"], "come")
+        self.assertIn("你是鹿", self.ctx.llm_generate.await_args.kwargs["system_prompt"])
+        self.assertNotIn("阿星", self.ctx.llm_generate.await_args.kwargs["system_prompt"])
+        self.assertNotIn("小方", self.ctx.llm_generate.await_args.kwargs["system_prompt"])
+        self.assertEqual(self.ctx.llm_generate.await_args.kwargs["chat_provider_id"], "actor")
+
+    async def test_no_default_name_and_no_auto_wake_on_public_chat(self):
+        self.ctx.persona_manager.personas_v3 = [{"name": "default"}]
+        self.ctx.persona_manager.resolve_selected_persona.return_value = (
+            "default",
+            {"name": "default", "prompt": "原有提示"},
+            False,
+        )
+        for msg in ["小方，跟着我", "default，跟着我", "过来陪我一会儿", "树精，来我这"]:
+            self.s.game_chat({"player": "Alex", "uuid": UUID, "text": msg})
+        await self.drain()
+        self.ctx.llm_generate.assert_not_called()
+        self.assertFalse(self.s.engine.sent)
+
+    async def test_optional_game_context_and_identity(self):
+        self.s.cfg = replace(self.s.cfg, native_snapshot=True)
+        self.s.journal.remember(GROUP.room, "MC", "Alex", "刚挖到矿")
+        self.s.journal.remember(PRIVATE.room, "MC", "Alex", "私聊片段")
+        hint = instructions(self.s, GROUP, "真的吗？", {QUERY})
+        self.assertIn("刚挖到矿", hint)
+        self.assertNotIn("私聊片段", hint)
+        self.assertNotIn("刚挖到矿", instructions(self.s, GROUP, "真的吗？", {ACTION}))
+        self.assertNotIn(GROUP.uid, hint)
+        self.assertNotIn(UUID, hint)
+
+    async def test_native_action_and_build_contracts(self):
+        for name, line in [
+            (QUERY, "command time set day"),
+            (ACTION, "build cabin"),
+            (ACTION, "prepare camp"),
+            (ACTION, "status"),
+            (BUILD, "follow"),
+            (BUILD, "prepare cabin -> cmd time set day"),
+            (ACTION, "come -> invalid"),
+            (BUILD, 'design {"op":"command"}'),
+        ]:
+            with self.subTest(name=name, line=line), self.assertRaises(Refused):
+                parse_plan(name, line)
+        self.assertEqual(
+            [x["op"] for x in parse_plan(ACTION, "come -> give bread 2 -> follow")],
+            ["come", "give", "follow"],
+        )
+        self.assertEqual(
+            [x["op"] for x in parse_plan(BUILD, "prepare cabin -> build cabin")], ["prepare", "build"]
+        )
+        plan = parse_plan(BUILD, 'design {"palette":{"A":"oak_planks"},"layers":[["AA"]],"pos":[3,64,5]}')
+        self.assertEqual(validate(plan, self.cfg, STATE)[0]["pos"], [3, 64, 5])
+
     async def test_resource_scan_and_equipment_are_local_and_authorized(self):
         with self.assertRaises(Refused):
             await self.s.qq(OTHER, "/mp inventory", "unbound")
         with self.assertRaises(Refused):
-            await self.s.native_call(GROUP, "dig 2 64 2", self.s.ticket)
+            parse_plan(ACTION, "cmd time set day")
         self.s.engine.rpc = AsyncMock(return_value={"blocks": [["oak_log", 2, 64, 5]], "entities": []})
         _, text, _ = await self.s.qq(GROUP, "/mp 侦察", "scan")
         self.assertIn("oak_log 2 64 5", text)
@@ -660,7 +1093,7 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         stalled = asyncio.Event()
         for _ in range(48):
             self.s.spawn(stalled.wait())
-        self.s.engine.on_chat({"player": "Alex", "uuid": UUID, "text": "小方，急停！"})
+        self.s.engine.on_chat({"player": "Alex", "uuid": UUID, "text": "Scout，急停！"})
         await asyncio.sleep(0)
         self.assertIn(("stop", {"hard": True}), self.s.engine.sent)
         self.assertIsNone(self.s.job)

@@ -41,6 +41,33 @@ function setup () {
 }
 const settle = () => new Promise(resolve=>setImmediate(resolve))
 
+test('delivery receipts require a newly spawned stack and the same visible recipient', async () => {
+  const { watchDelivery } = require('../delivery')
+  for (const scenario of ['recipient', 'other', 'changed', 'old', 'partial', 'ambiguous', 'cancelled']) {
+    const { bot } = setup()
+    const target = bot.players.Alex.entity
+    target.position = point(2)
+    target.id = 33
+    const drop = { id: 42, position: point(0).offset(0.1, 1.2, 0), name: 'item', getDroppedItem: () => ({ name: 'bread', count: 2 }) }
+    const watch = watchDelivery(bot, target, 'bread', 2)
+    if (scenario !== 'old') bot.emit('entitySpawn', drop)
+    bot.emit('itemDrop', drop)
+    if (scenario === 'changed') bot.players.Alex.uuid = 'f'.repeat(32)
+    if (scenario === 'ambiguous') {
+      const duplicate = { ...drop, id: 43 }
+      bot.emit('entitySpawn', duplicate)
+      bot.emit('itemDrop', duplicate)
+    }
+    if (scenario !== 'cancelled') bot._client.emit('collect', { collectedEntityId: 42,
+      collectorEntityId: scenario === 'other' ? 99 : 33, pickupItemCount: scenario === 'partial' ? 1 : 2 })
+    const result = watch.wait()
+    watch.close()
+    assert.equal(await result, scenario === 'recipient' ? '看到 Alex 拾取了对应物品 ×2' :
+      scenario === 'other' ? '有其他拾取者，未确认交给目标' : '未确认对方拾取', scenario)
+    assert.equal(bot.listenerCount('itemDrop') + bot.listenerCount('entitySpawn') + bot._client.listenerCount('collect'), 0)
+  }
+})
+
 test('real Java recipes expand bounded intermediate steps and protect reserved logs',()=>{
   const registry=require('prismarine-registry')('1.20.4')
   const R=require('prismarine-recipe')(registry).Recipe
@@ -56,6 +83,34 @@ test('real Java recipes expand bounded intermediate steps and protect reserved l
   items[0].count=12
   assert.equal(supplies(bot,cfg,'cabin').missing.oak_planks,31)
   assert.throws(()=>demand(bot,{tnt:1},true))
+})
+
+test('recipe alternatives follow inventory across Java versions and include ordinary components', () => {
+  const { optionsFor } = require('../workshop')
+  for (const version of ['1.20.4', '1.21.1', '1.21.8', '1.21.11', '26.1']) {
+    const registry = require('prismarine-registry')(version)
+    const recipes = require('prismarine-recipe')(registry).Recipe
+    const stock = { birch_log: 4, sugar_cane: 9, leather: 3, coal: 1, iron_ingot: 5, cobblestone: 8 }
+    const bot = { registry, recipesAll: id => recipes.find(id, null),
+      inventory: { items: () => Object.entries(stock).map(([name, count]) => ({ name, count })) } }
+    for (const [name, parts] of Object.entries({
+      barrel: ['birch_planks', 'birch_slab'], bookshelf: ['book', 'paper'],
+      hopper: ['chest'], campfire: ['stick'], shield: ['birch_planks']
+    })) {
+      const plan = demand(bot, { [name]: 1 }, true)
+      assert.deepEqual(plan.missing, {}, version + ' ' + name)
+      for (const part of parts) assert.ok(plan.summary.some(([id]) => id === part), version + ' ' + part)
+      assert.equal(plan.summary.at(-1)[0], name)
+    }
+    assert.ok(optionsFor(bot, 'campfire')[0].delta.some(i => registry.items[i.id].name === 'birch_log'))
+    stock.birch_log = 3
+    assert.deepEqual(demand(bot, { campfire: 1 }, true).missing, { campfire: 1 })
+    stock.leather = 2
+    assert.deepEqual(demand(bot, { bookshelf: 1 }, true).estimate.costs, { leather: 1 })
+    stock.iron_block = 1
+    stock.iron_ingot = 0
+    assert.deepEqual(demand(bot, { hopper: 1 }, true).estimate.costs, { iron_ingot: 5 })
+  }
 })
 
 test('offline safety reflexes prefer creeper escape over nearby combat',async()=>{
@@ -225,4 +280,207 @@ test('paper messages require a matching identity, typed chat beats formatted tex
   assert.equal(hist.length,n)
   bot._client.emit('playerChat',{sender:uuid,type:0,plainMessage:'come here'})
   assert.equal(hist.at(-1).uuid,uuid)
+})
+
+
+test('combat checks team obstruction before and after equipment changes, lowers the shield on stop', async () => {
+  const { bot, c, hist, items } = setup()
+  const enemy = entity(2.6), alex = bot.players.Alex.entity
+  bot.entities = { enemy }
+  bot.inventory.slots = { 45: { name: 'shield' } }
+  bot.activateItem = off => hist.push(['shield', off])
+  bot.deactivateItem = () => hist.push(['lower'])
+  items.push({ name: 'iron_axe' }, { name: 'diamond_sword' })
+  alex.position = point(1.5)
+  assert.equal(c.canStrike(enemy), false)
+  alex.position = point(4)
+  bot.equip = async item => { bot.heldItem = item; alex.position = point(1) }
+  assert.equal(await c.strike(enemy, () => {}), false)
+  assert.equal(bot.heldItem.name, 'diamond_sword')
+  assert.ok(!hist.some(([op]) => op === 'attack'))
+  alex.position = point(4)
+  assert.equal(await c.strike(enemy, () => {}), true)
+  assert.equal(await c.strike(enemy, () => {}), false)
+  assert.ok(c.blocking)
+  assert.deepEqual(hist.slice(-2), [['attack', 'zombie'], ['shield', true]])
+  c.stop()
+  assert.equal(c.blocking, false)
+  assert.equal(hist.at(-2)[0], 'lower')
+})
+
+test('a real death event is distinct from a vanished entity and bounded clearing avoids players', async () => {
+  const { bot, c, hist } = setup()
+  const enemies = [entity(2), entity(2.4, 'skeleton')]
+  bot.entities = { ...enemies, animal: entity(1, 'pig'), player: { ...entity(1), type: 'player' } }
+  bot.attack = target => {
+    hist.push(['attack', target.name])
+    if (target === enemies[0]) bot.emit('entityDead', target)
+    else target.isValid = false
+  }
+  c.start({ id: 'sweep', actions: [{ op: 'clear', count: 4 }] })
+  await new Promise(resolve => setTimeout(resolve, 1200))
+  assert.deepEqual(hist.filter(([op]) => op === 'attack'), [['attack', 'zombie'], ['attack', 'skeleton']])
+  const result = hist.find(([op]) => op === 'result')[1]
+  assert.ok(result.ok)
+  assert.match(result.detail, /确认死亡 1.*离开视野/)
+})
+
+test('guard reacts to a verified nearby hurt companion, gives up blocked pursuit and resumes follow', () => {
+  const { bot, c, hist, tick } = setup()
+  const player = bot.players.Alex.entity
+  player.position = point(6)
+  c.setEscort('guard', 'Alex', uuid)
+  const near = entity(5), recent = entity(8, 'skeleton')
+  bot.entities = { near, recent }
+  bot.emit('entityHurt', entity(6, 'player'), near)
+  assert.equal(c.attacker, null)
+  bot.emit('entityHurt', player, recent)
+  assert.equal(c.attacker.entity, recent)
+  tick()
+  assert.equal(c.pursuing, recent)
+  assert.ok(hist.some(([op, v]) => op === 'reaction' && v.kind === 'hurt'))
+  c.pursuit.since -= 8100
+  tick()
+  assert.equal(c.pursuing, null)
+  assert.equal(c.followEntity, player)
+  bot.entities = { unrelated: entity(-7) }
+  recent.isValid = false
+  tick()
+  assert.equal(c.pursuing, null)
+  assert.equal(c.followEntity, player)
+})
+
+test('low health interrupts combat, food recovery precedes retreat reunion and disengage prevents retaliation', async () => {
+  const { bot, c, hist, tick } = setup()
+  bot.players.Alex.entity.position = point(6)
+  c.setEscort('guard', 'Alex', uuid)
+  bot.entities = { near: entity(2) }
+  bot.health = 5
+  tick()
+  assert.equal(c.reflex, '避险')
+  assert.ok(!hist.some(([op]) => op === 'attack'))
+  bot.entities = {}
+  c.escapeUntil = Date.now() - 1
+  bot.food = 16
+  tick(); await settle()
+  assert.ok(hist.some(([op]) => op === 'eat'))
+  bot.health = bot.food = 20
+  c.escapedAt = Date.now() - 21000
+  tick()
+  assert.ok(hist.some(([op, cue]) => op === 'reaction' && cue.kind === 'rescue'))
+  assert.equal(c.followEntity, bot.players.Alex.entity)
+  c.start({ id: 'halt', actions: [{ op: 'disengage' }] })
+  await settle()
+  assert.equal(c.escort.mode, 'follow')
+  bot.entities = { near: entity(2) }
+  tick(); await settle()
+  assert.ok(!hist.some(([op]) => op === 'attack'))
+  bot.entities = { near: entity(2, 'creeper') }
+  c.lastExit = 0; tick()
+  assert.equal(c.reflex, '避险')
+})
+
+test('a verified rendezvous enables a short conversation without starting pursuit', async () => {
+  const { bot, c, hist, tick } = setup()
+  bot.players.Alex.entity.position = point(1)
+  c.meet('Alex', null)
+  c.meet('Alex', 'f'.repeat(32))
+  assert.equal(c.escort, null)
+  c.start({ id: 'visit', actions: [{ op: 'come', player: 'Alex', uuid }] })
+  await settle()
+  assert.equal(c.escort.mode, 'nearby')
+  bot.time = { isDay: true }; tick()
+  bot.players.Alex.entity.position = point(8)
+  bot.time.isDay = false; c.lastScene -= 5000; tick()
+  assert.ok(hist.some(([op, detail]) => op === 'reaction' && detail.kind === 'dusk'))
+  assert.ok(!hist.some(([op, goal]) => op === 'goal' && goal))
+  c.escort.until = Date.now() - 1; tick()
+  assert.equal(c.escort, null)
+  bot.players.Alex.entity.position = point(2)
+  c.meet('Alex', uuid)
+  bot.players.Alex.uuid = 'e'.repeat(32); tick()
+  assert.equal(c.escort, null)
+  assert.ok(!hist.some(([op, detail]) => op === 'reaction' && detail.kind === 'lost'))
+})
+
+test('scene cues use transitions and proximity, not a periodic speaker', () => {
+  const { bot, c, hist, tick, items } = setup()
+  c.setEscort('follow', 'Alex', uuid)
+  bot.time = { isDay: true }; bot.isRaining = false
+  tick()
+  bot.time.isDay = false; c.lastScene -= 5000; tick()
+  bot.isRaining = true; c.lastScene -= 5000; tick()
+  items.push({ name: 'diamond', count: 1 }); c.lastScene -= 5000; tick()
+  c.lastScene -= 5000; tick()
+  items.shift(); bot.food = 4; tick()
+  c.battle = { at: Date.now() - 5000, mob: 'zombie' }; tick()
+  bot.time.isDay = true; c.lastScene -= 5000; tick()
+  c.scene.distance = 115; c.scene.at -= 110000; c.lastScene -= 5000; tick()
+  bot.players.Alex.entity.position = point(20)
+  bot.time.isDay = false; c.lastScene -= 5000; tick()
+  assert.deepEqual(hist.filter(([op]) => op === 'reaction').map(([, data]) => data.kind),
+    ['dusk', 'rain', 'diamond', 'hungry', 'calm', 'dawn', 'journey'])
+})
+
+test('walls and invalid entities prevent initial escort and player interactions', async () => {
+  const { bot, c, hist } = setup()
+  const blocked = () => ({ position: point(3) })
+  for (const op of ['follow', 'guard', 'come', 'look', 'wave', 'give']) {
+    bot.world.raycast = blocked
+    assert.throws(() => c.setEscort('guard', 'Alex', uuid), /看不到/)
+    c.start({ id: op, actions: [{ op, player: 'Alex', uuid }] })
+    await settle()
+    const result = hist.filter(([k]) => k === 'result').at(-1)[1]
+    assert.equal(result.id, op)
+    assert.equal(result.ok, false)
+    assert.match(result.detail, /看不到/)
+    assert.equal(c.escort, null)
+  }
+  bot.world.raycast = () => null
+  bot.players.Alex.entity.isValid = false
+  assert.throws(() => c.setEscort('follow', 'Alex', uuid), /看不到/)
+  assert.equal(hist.some(([k, v]) => k === 'wave' || (k === 'goal' && v)), false)
+})
+
+test('following searches the last visible corner briefly and suspends on unseen identity changes', () => {
+  const { bot, c, tick, hist } = setup()
+  c.setEscort('follow', 'Alex', uuid); tick()
+  bot.world.raycast = () => ({ position: point(3) })
+  bot.players.Alex.entity.position = point(16)
+  tick()
+  assert.ok(c.escort.searching)
+  assert.equal(hist.filter(([op]) => op === 'goal').at(-1)[1].x, 8)
+  c.escort.seenAt -= 7000; tick()
+  assert.ok(c.escort.lost && !c.escort.searching)
+  bot.world.raycast = () => null
+  tick()
+  const at = hist.findIndex(([op, data]) => op === 'reaction' && data.kind === 'found')
+  assert.equal(hist[at - 1][1].escort.lost, false)
+  bot.players.Alex.uuid = 'c'.repeat(32); tick()
+  assert.ok(c.escort.lost && !c.escort.searching)
+})
+
+test('landmark memories distinguish visible, hidden, changed, unloaded, expired and other dimensions', () => {
+  const { bot } = setup()
+  const { inspect, recall } = require('../perception')
+  const p = point(6)
+  let name = 'crafting_table'
+  bot.blockAt = pos => ({ name, position: pos })
+  inspect(bot, p, 1000)
+  assert.ok(recall(bot, name, 2000)[0].visible)
+  bot.world.raycast = () => ({ position: point(3) })
+  name = 'diamond_ore'
+  assert.equal(inspect(bot, p, 2500), null)
+  assert.equal(recall(bot, 'crafting_table', 3500)[0].age, 1)
+  assert.deepEqual(recall(bot, name, 3500), [])
+  bot.world.raycast = () => null
+  bot.world.getColumn = () => null
+  assert.equal(inspect(bot, p, 3600), null)
+  bot.world.getColumn = () => ({})
+  assert.deepEqual(recall(bot, 'crafting_table', 4000), [])
+  assert.ok(recall(bot, name, 4000)[0].visible)
+  assert.deepEqual(recall(bot, name, 4000 + 1200001), [])
+  inspect(bot, p, 5000)
+  bot.game.dimension = 'the_nether'
+  assert.deepEqual(recall(bot, name, 6000), [])
 })

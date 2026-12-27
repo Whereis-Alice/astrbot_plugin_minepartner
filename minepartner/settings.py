@@ -51,9 +51,14 @@ class Settings:
     username: str = "MinePartner"
     auto_connect: bool = False
     reconnect: bool = True
-    alias: str = "小方"
+    alias: str = ""
     persona: str = ""
     chat_provider: str = ""
+    scene_provider: str = ""
+    companion_mode: str = "natural"
+    scene_calls_hour: int = 4
+    followup_seconds: int = 60
+    followup_turns: int = 3
     plan_provider: str = ""
     build_provider: str = ""
     replan_provider: str = ""
@@ -63,6 +68,7 @@ class Settings:
     memory_minutes: int = 180
     allow_replan: bool = True
     native_tool: bool = True
+    native_snapshot: bool = False
     official_push: bool = False
     legacy_chat: bool = False
     allow_dig: bool = True
@@ -100,8 +106,10 @@ class Settings:
             raise Refused("版本留空自动协商，或填写如 1.21.4。")
         if cfg.auth not in ("offline", "microsoft") or not NAME.fullmatch(cfg.username):
             raise Refused("请选择 offline 或 microsoft，游戏名或账号标记限 1–16 位字母、数字和下划线。")
-        if not re.fullmatch(r"[\w\u4e00-\u9fff]{1,16}", cfg.alias):
-            raise Refused("称呼请填写 1–16 个汉字、字母或数字。")
+        if cfg.alias and not re.fullmatch(r"[\w·-]{1,32}", cfg.alias):
+            raise Refused("呼唤名可留空，或填写 1–32 个文字、数字、下划线、短横线或间隔号。")
+        if cfg.companion_mode not in ("quiet", "natural", "lively"):
+            raise Refused("请选择安静、自然或活跃。")
         if cfg.view_distance not in ("tiny", "short", "normal"):
             raise Refused("请选择有效视距。")
         for key, (lo, hi) in LIMITS.items():
@@ -159,6 +167,9 @@ LIMITS = {
     "relay_port": (1024, 65535),
     "port": (1, 65535),
     "max_calls_hour": (0, 600),
+    "scene_calls_hour": (0, 30),
+    "followup_seconds": (0, 180),
+    "followup_turns": (0, 8),
     "max_reply_tokens": (96, 2048),
     "history_lines": (0, 32),
     "memory_minutes": (5, 1440),
