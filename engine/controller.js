@@ -110,7 +110,7 @@ class Controller {
     moves.canOpenDoors = true
     moves.scafoldingBlocks = []
     if (moves.allow1by1towers) {
-      for (const name of ['dirt', 'cobblestone', 'cobbled_deepslate', 'netherrack']) {
+      for (const name of ['dirt', 'cobblestone', 'cobbled_deepslate', 'netherrack', 'oak_planks', 'spruce_planks', 'birch_planks']) {
         const block = bot.registry.blocksByName[name]
         if (block) moves.scafoldingBlocks.push(block.id)
       }

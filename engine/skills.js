@@ -234,9 +234,34 @@ class Skills {
     ensure(goal.isEnd(bot.entity.position.floored()), '无法抵达，可能有保护区、障碍或未加载的区块')
   }
 
+  async clearSoftObstacle (targetPos) {
+    const bot = this.bot
+    if (!this.cfg.allow_dig || !bot.world?.raycast) return
+    const soft = /(?:_leaves$|grass|fern|vine|snow|bush|flower|sapling|sugar_cane|bamboo|cobweb)/
+    for (let i = 0; i < 3; i++) {
+      this.check()
+      const eye = bot.entity.position.offset(0, bot.entity.eyeHeight || 1.62, 0)
+      const center = targetPos.offset(0.5, 0.5, 0.5)
+      const delta = center.minus(eye)
+      const dist = delta.norm()
+      if (!Number.isFinite(dist) || dist < 0.2 || dist > 5) break
+      const hit = bot.world.raycast(eye, delta.normalize(), dist)
+      if (!hit?.position || hit.position.equals(targetPos)) break
+      const obs = bot.blockAt(hit.position)
+      if (!obs?.diggable || !soft.test(obs.name) || !bot.canDigBlock(obs)) break
+      try { await this.wait(bot.dig(obs, true), 4000) } catch { break }
+    }
+  }
+
   async reach (b) {
-    await this.walk(new G.GoalLookAtBlock(b.position, this.bot.world, { reach: 4.1 }))
+    try {
+      await this.walk(new G.GoalLookAtBlock(b.position, this.bot.world, { reach: 4.1 }), 24000)
+    } catch {
+      this.check()
+      await this.walk(new G.GoalNear(b.position.x, b.position.y, b.position.z, 3), 24000)
+    }
     this.check()
+    await this.clearSoftObstacle(b.position)
     const now = this.bot.blockAt(b.position)
     ensure(now?.name === b.name, '目标方块已变化')
     return now
@@ -280,7 +305,7 @@ class Skills {
     if (tree) ensure(underCanopy(bot, inspect(bot, pos)), '靠近后看不到匹配树冠，已停手')
     const receipt = watchDig(bot, pos)
     try {
-      await this.wait(bot.dig(b, true, 'raycast'), 24000)
+      await this.wait(bot.dig(b, true), 24000)
       if (!receipt.confirmed()) await this.wait(receipt.answer, 2200)
       ensure(receipt.confirmed() && AIR.has(bot.blockAt(pos)?.name), '目标方块未消失')
     } catch (err) {
