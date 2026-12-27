@@ -20,10 +20,10 @@
     }
   },
   "paper_channel": {
-    "description": "接收服务端聊天通道",
+    "description": "启用可选聊天桥",
     "type": "bool",
     "default": false,
-    "hint": "需在信任的 Paper、Spigot 或 Fabric 1.21.1 服务器安装对应的可选聊天桥。"
+    "hint": "通常保持关闭，原版公屏和私信能直接使用。仅在服主装好对应的聊天桥后开启。"
   },
   "host": {
     "description": "Minecraft 服务器地址",

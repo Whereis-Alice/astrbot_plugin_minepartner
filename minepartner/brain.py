@@ -14,6 +14,7 @@ from typing import Any
 from .intent import decode
 from .rooms import Journal, Peer, Rooms
 from .settings import Refused, Settings, clean
+from .usage import Tokens, Usage, field, response_model
 
 ACTIONS = """只输出 JSON {"say":"一句角色台词","actions":[{"op":"follow","player":"me"}]}。不需动作就给空数组。最多8步。
 follow/guard/come/look/wave 的 player 用 me 指当前发言人或在线玩家名。go/dig/activate 需 pos:[x,y,z]。
@@ -81,8 +82,9 @@ class StaleTurn(Refused):
 
 
 class Brain:
-    def __init__(self, ctx, cfg: Settings, rooms: Rooms, journal: Journal):
+    def __init__(self, ctx, cfg: Settings, rooms: Rooms, journal: Journal, ledger: Usage | None = None):
         self.ctx, self.cfg, self.rooms, self.journal = ctx, cfg, rooms, journal
+        self.ledger = ledger
         self.calls: deque[float] = deque()
         self.scenes: deque[float] = deque()
         self.tokens = self.reported = 0
@@ -290,16 +292,29 @@ class Brain:
                     self.scenes.append(time.monotonic())
                 self.calls.append(time.monotonic())
                 self.totals[role] += 1
-                res = await self.ctx.llm_generate(
-                    chat_provider_id=provider,
-                    prompt=dump(evidence),
-                    system_prompt=system,
-                    max_tokens=min(96, self.cfg.max_reply_tokens) if scene else self.cfg.max_reply_tokens,
-                )
-                usage = getattr(res, "usage", None)
-                if usage and isinstance(getattr(usage, "total", None), int):
-                    self.reported += 1
-                    self.tokens += usage.total
+                res = None
+                status = "failed"
+                try:
+                    res = await self.ctx.llm_generate(
+                        chat_provider_id=provider,
+                        prompt=dump(evidence),
+                        system_prompt=system,
+                        max_tokens=min(96, self.cfg.max_reply_tokens) if scene else self.cfg.max_reply_tokens,
+                    )
+                    if field(res, "role") != "err":
+                        status = "completed"
+                except asyncio.CancelledError:
+                    status = "cancelled"
+                    raise
+                finally:
+                    tokens = Tokens.read(field(res, "usage"))
+                    if tokens.total is not None:
+                        self.reported += 1
+                        self.tokens += tokens.total
+                    if self.ledger:
+                        self.ledger.record(
+                            role, provider, response_model(res, self.ctx, provider), tokens, status
+                        )
                 if (
                     self.cfg is not cfg
                     or (guard and not guard())

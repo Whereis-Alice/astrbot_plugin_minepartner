@@ -195,6 +195,7 @@ class Turn:
     spoken: bool = False
     proposed: bool = False
     calls: int = 0
+    usage_recorded: bool = False
     proxies: dict = field(default_factory=dict)
 
     async def authorize(self, s: Service, event, needed: set[str]) -> None:

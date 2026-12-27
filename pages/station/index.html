@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>方块旅伴 · MinePartner</title>
-  <link rel="stylesheet" href="./style.css"><script defer src="./app.js"></script>
+  <link rel="stylesheet" href="./style.css"><script defer src="./report.js"></script><script defer src="./app.js"></script>
 </head>
 <body>
 <header><div class="bar">
@@ -13,6 +13,7 @@
     <button data-page="server"><i data-icon="server"></i>服务器</button>
     <button data-page="chat"><i data-icon="chat"></i>会话<span id="pendingCount" hidden></span></button>
     <button data-page="brain"><i data-icon="spark"></i>人设与模型</button>
+    <button data-page="report"><i data-icon="chart"></i>用量</button>
     <button data-page="build"><i data-icon="box"></i>蓝图</button>
     <button data-page="rules"><i data-icon="shield"></i>行动设置</button>
   </nav>
@@ -40,7 +41,7 @@
         <article class="card"><div class="heading"><h2><i data-icon="chat"></i>会话联动</h2><button class="link" data-nav="chat">管理会话 <i data-icon="arrow"></i></button></div><div id="relay"></div></article>
       </div>
       <div class="stack">
-        <article class="card"><div class="heading"><h2><i data-icon="spark"></i>模型用量</h2><button class="link" data-nav="brain">配置 <i data-icon="arrow"></i></button></div><div id="usage"></div></article>
+        <article class="card"><div class="heading"><h2><i data-icon="spark"></i>模型用量</h2><button class="link" data-nav="report">查看明细 <i data-icon="arrow"></i></button></div><div id="usage"></div></article>
         <article class="card grow"><div class="heading"><h2><i data-icon="clock"></i>旅途记录</h2><small>最近 50 条</small></div><ol id="events"></ol></article>
       </div>
     </div>
@@ -51,7 +52,8 @@
       <article class="card"><h2><i data-icon="server"></i>连接与账号</h2><form id="serverForm" class="fields"></form></article>
       <aside class="stack"><article class="card"><h2><i data-icon="pin"></i>常用服务器</h2><div id="profiles"></div><form class="row" id="bookmark"><input id="profile" maxlength="20" placeholder="如 家里的生存服" aria-label="收藏名" required><button>收藏当前</button></form></article>
         <article class="card"><h2><i data-icon="box"></i>引擎环境</h2><div id="runtime"></div></article>
-        <article class="card"><h2><i data-icon="compass"></i>如何选择</h2><p><b>公网服</b>　选本地引擎。域名和端口单独填写，正版服请选择微软登录。</p><p><b>电脑或内网服</b>　选内网连接器，在电脑上运行配套程序，面板和连接器需填写相同目标。跨网络使用 WSS 或 SSH 隧道。</p><p><b>插件服与 Mod 服</b>　支持允许原版客户端进入的服务端。聊天被插件改写时可使用配套服务端桥。</p></article>
+        <article class="card"><h2><i data-icon="compass"></i>如何选择</h2><p><b>公网服</b>　选本地引擎。域名和端口单独填写，正版服请选择微软登录。</p><p><b>电脑或内网服</b>　选内网连接器，在电脑上运行配套程序，面板和连接器需填写相同目标。跨网络使用 WSS 或 SSH 隧道。</p><p><b>插件服与 Mod 服</b>　只要允许原版客户端加入，先直接连接。游戏动作不依赖聊天桥。</p></article>
+        <article class="card"><h2>需要装聊天桥吗？</h2><p>通常不用。先试公屏和 <code>/tell</code> 私信。若服务端改写聊天导致身份丢失，或需要 <code>/mpchat</code> 和 <code>/mpwhisper</code>，请服主按服端类型选装 Paper / Spigot 或 Fabric 1.21.1 桥，再打开「启用可选聊天桥」。</p><p>配对仍需旅伴能发送私信。聊天桥无法替代服务端要求的客户端 Mod。</p></article>
       </aside>
     </div>
   </section>
@@ -65,7 +67,7 @@
   <section id="brain" hidden>
     <h1>人设与模型</h1><p>QQ 自然聊天沿用当前会话的人设和模型。游戏对话、独立规划和建筑设计可分别配置。</p>
     <div class="split settings"><div class="stack"><article class="card"><h2><i data-icon="spark"></i>角色与称呼</h2><form id="brainForm" class="fields"></form></article>
-        <article class="card"><h2>本次运行</h2><div id="modelUsage"></div></article></div>
+        <article class="card"><div class="row between"><h2>本次运行 · 插件直调</h2><button class="link" data-nav="report">历史用量 <i data-icon="arrow"></i></button></div><div id="modelUsage"></div></article></div>
       <aside class="stack"><article class="card"><div class="row between"><h2>聊天工具</h2><small id="registered"></small></div>
         <p id="toolStatus"></p><div id="tools"></div>
         <p>绑定后，照常在 QQ 问「你还有面包吗？有就给我两块」。模型可以先查背包，再把面包带给你。</p>
@@ -75,6 +77,41 @@
           <p>公屏点名后可以接着聊。角色主动搭话后，直接接话只聊天。要安排动作，再喊一次人设名或游戏名。</p>
           <p>在绑定会话发 <code>/mp 陪伴 安静</code> 暂停主动发言与免点名接话，<code>/mp 陪伴 默认</code> 恢复。紧急避险一直由本地处理。</p>
         </article><article class="card"><h2>怎样节省 Token</h2><p>跟随、护卫、吃饭和避险都在游戏引擎里执行。明确的 <code>/mp</code> 动作和内置蓝图可在本地执行。</p><p>角色对话可用轻量模型，建造和纠错可选更强的模型。绑定后发 <code>/mp 台词 开启</code>，一次生成六句人设台词，跟随和遇险时本地使用。发送 <code>/mp 台词 关闭</code> 即可清除。</p><p>预算统计只覆盖插件直接调用。AstrBot 自身的普通聊天和原生工具调用由宿主管理。</p></article></aside></div>
+  </section>
+  <section id="report" hidden>
+    <div class="heading"><div><h1>Token 用量</h1><p id="period">按北京时间汇总所有服务器</p></div>
+      <div class="row" id="reportFilters">
+        <select id="reportDays" aria-label="统计时间"><option value="1">今天</option><option value="7" selected>近 7 天</option><option value="30">近 30 天</option><option value="90">近 90 天</option></select>
+        <select id="reportSource" aria-label="调用来源"><option value="all">全部来源</option><option value="direct">插件直调</option><option value="native">QQ 工具回合</option></select>
+        <button id="exportCsv" disabled><i data-icon="save"></i>导出 CSV</button>
+      </div>
+    </div>
+    <div id="reportStatus" class="alert" role="status" hidden></div>
+    <div class="stack" id="reportBody" hidden>
+      <article class="card" id="tokenSummary"></article>
+      <div class="split" id="charts">
+        <article class="card"><div class="heading"><h2><i data-icon="chart"></i>每日用量</h2><small>点选柱形查看当天明细</small></div>
+          <div id="chartScroll"><div id="dailyTrack">
+            <div id="dailyBars" role="group" aria-label="每日已报告 Token"></div>
+            <div class="row between" id="chartLabels"></div>
+          </div></div>
+          <div id="dayDetail" class="row" aria-live="polite"></div>
+        </article>
+        <article class="card"><div class="heading"><h2><i data-icon="spark"></i>用在哪儿</h2><small>已报告 Token</small></div><div id="roleTotals"></div></article>
+      </div>
+      <article class="card" id="breakdown">
+        <div class="heading"><h2><i data-icon="server"></i>用量明细</h2><div class="row actions" id="breakModes">
+          <button data-by="model" aria-pressed="true">按模型</button><button data-by="role" aria-pressed="false">按用途</button><button data-by="day" aria-pressed="false">按日期</button>
+        </div></div>
+        <div id="tokenTable"></div>
+      </article>
+    </div>
+    <article class="card" id="reportHelp"><div class="row between"><h2>这些数字怎么算？</h2><button class="link" data-nav="brain">调整模型与限额 <i data-icon="arrow"></i></button></div>
+      <p><b>插件直调</b> 包括游戏对话、主动搭话判断、任务规划等。跟随、近战和避险在本地执行。每小时调用上限只管插件直调。</p>
+      <p><b>QQ 工具回合</b> 只计实际调用旅伴工具的整轮模型请求，含上下文和同轮其他工具。普通闲聊不计入。与 AstrBot 自带统计有重叠，请勿重复相加。</p>
+      <p><b>缓存命中</b> 已含在输入中。总量只累计可核对的报告，缺项显示「—」。部分服务只给总数，或只返回部分字段，分项合计可能与总量不同。实际费用以供应商账单为准。</p>
+      <p>从升级后开始，按北京时间保留最近 90 个自然日。仅保存日期、模型与供应商标识、用途和计数。导出内容跟随时间与来源筛选。</p>
+    </article>
   </section>
   <section id="build" hidden><h1>建筑蓝图</h1><p>坐标为图纸西北角的底层起点。生存模式先检查材料，遇到障碍会停下，保留已有方块。</p>
     <div class="split settings"><article class="card"><div class="row actions" id="templates"></div><div class="stage"><canvas id="preview" width="760" height="500" aria-label="建筑等距预览"></canvas></div><div class="row between"><span id="size"></span><button id="rotateView"><i data-icon="rotate"></i>旋转视角</button></div><div class="slice"><label for="layers" id="sliceTitle">显示全部楼层</label><input type="range" id="layers" min="1" max="4" value="4" step="1" aria-labelledby="sliceTitle"></div></article>

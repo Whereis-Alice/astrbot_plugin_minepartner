@@ -9,10 +9,32 @@ const schema = require('../_conf_schema.json')
 const templates = require('../engine/blueprints.json')
 const out = process.env.MINEPARTNER_SCREENSHOTS
 const settings = Object.fromEntries(Object.entries(schema).map(([key, v]) => [key, v.default]))
+const date = n => new Date(Date.UTC(2026, 9, 18 - n)).toISOString().slice(0, 10)
+const reportRows = []
+for (let i = 6; i >= 0; i--) {
+  const unit = [6, 3, 8, 2, 5, 7, 4][i]
+  for (const [role, provider, model, count, per, cached] of [
+    ['game', '对话模型', 'Orchid-Chat', unit, 740, 310],
+    ['native', 'QQ 主模型', 'Forest-Plus', 9 - unit, 1220, 470],
+    ['plan', '任务模型', 'Forest-Plus', i % 3, 850, 150],
+    ['scene', '轻量模型', 'Orchid-Mini', i % 2 + 1, 350, 180],
+    ['build', '建筑模型', 'Rock-Design', i === 2 ? 2 : 0, 1820, 310]
+  ]) {
+    if (!count) continue
+    reportRows.push({
+      day: date(i), role, model, provider, records: count, reported: count, total: count * per,
+      input: count * (per - 85), output: count * 85, cached: count * cached,
+      input_reports: count, output_reports: count, cache_reports: count, turns: role === 'native' ? 1 : 0,
+      total_only: 0, failed: 0, cancelled: 0, partial: 0, summaries: 0
+    })
+  }
+}
+const today = {day: date(0), revision: 'demo', records: 10, reported: 10, total: 8450, partial: 0}
 const mock = {
+  reportRows, today,
   state: {
     state: { online: false }, reason: '尚未连接', revision: 'abc', node: true, dependencies: true,
-    rooms: [], pending: [], events: [], usage: { hour: 0, limit: 36, calls: {}, reported: 0, tokens: 0 },
+    rooms: [], pending: [], events: [], usage: { hour: 0, limit: 36, calls: {}, reported: 0, tokens: 0, today: {day: today.day, revision: 'empty', records: 0, reported: 0, total: 0} },
     tools: ['query', 'action', 'combat', 'gather', 'craft', 'items', 'interact', 'build', 'say', 'propose'].map((name, i) => ({ name: 'minepartner_' + name, title: ['观察与配方', '同行与组合行动', '战斗与护卫', '采掘与农作', '合成', '装备与分享', '容器、熔炉与交互', '建造', '发言', '指令建议'][i], state: 'active', calls: 0 })),
     local: 0, thinking: 0, forwarded: 0, skipped: 0, login: {}
   },
@@ -32,10 +54,21 @@ async function run () {
     await page.route(/^https?:/, route => { errors.push('unexpected network call'); return route.abort() })
     await page.addInitScript(data => {
       window.actions = []
+      window.reports = []
       window.mock = data
       window.AstrBotPluginView = {
         ready: async () => {},
-        apiGet: async key => data[key],
+        apiGet: async (key, params) => {
+          if (key !== 'usage') return data[key]
+          const days = Number(params.days)
+          window.reports.push(days)
+          const day = data.today.day
+          const start = new Date(Date.parse(day) - (days - 1) * 86400000).toISOString().slice(0, 10)
+          if (data.failed) throw new Error('unavailable')
+          if (data.slow === days) await new Promise(resolve => { window.releaseReport = resolve })
+          const rows = data.state.usage.today?.revision === 'empty' ? [] : data.reportRows.filter(r => r.day >= start)
+          return { days, day, start, rows, error: data.disk || '' }
+        },
         apiPost: async (key, payload) => {
           window.actions.push(payload)
           if (payload.op === 'site') return { site: { origin: [6, 64, 8], dimension: 'overworld', total: 71, remaining: 71, missing: {}, grounded: 15 } }
@@ -57,15 +90,68 @@ async function run () {
       await page.locator('#' + name).waitFor({ state: 'visible' })
       await page.evaluate(() => window.scrollTo(0, 0))
     }
-    const sizes = [1280, 840, 620, 390, 320]
+    const sizes = [1280, 1071, 981, 921, 840, 761, 620, 481, 390, 320]
+    assert.equal(await page.evaluate(() => window.reports.length), 0)
+    await page.locator('#home [data-nav="report"]').click()
+    await page.locator('#tokenSummary .blank').waitFor()
+    assert.equal(await page.isDisabled('#exportCsv'), true)
+    await page.evaluate(async () => { window.mock.state.usage.today = window.mock.today; await refresh(true) })
+    await page.locator('#dailyBars .dayBar').first().waitFor()
+    assert.equal(await page.locator('#dailyBars .dayBar').count(), 7)
+    await page.evaluate(() => refresh(true))
+    assert.equal(await page.evaluate(() => window.reports.length), 2)
     for (const width of sizes) {
       await page.setViewportSize({ width, height: 930 })
-      for (const key of ['home', 'server', 'chat', 'brain', 'build', 'rules']) {
+      assert.ok(await page.locator('nav').evaluate(nav => nav.scrollWidth <= nav.clientWidth + 1), 'navigation ' + width)
+      for (const key of ['home', 'server', 'chat', 'brain', 'report', 'build', 'rules']) {
         await nav(key)
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, key + ' ' + width)
-        if (['home', 'build', 'brain', 'server'].includes(key)) await shot(key + width)
+        if ([1280, 840, 620, 390, 320].includes(width) && ['home', 'build', 'brain', 'server', 'report'].includes(key)) await shot(key + width)
       }
     }
+    await nav('report')
+    await page.locator('[data-by="role"]').click()
+    assert.match(await page.textContent('#tokenTable'), /主动发言判断/)
+    await page.locator('[data-by="day"]').click()
+    assert.equal(await page.locator('#tokenTable tbody tr').count(), 7)
+    await page.locator('[data-by="model"]').click()
+    await page.locator('.dayBar').first().click()
+    assert.match(await page.textContent('#dayDetail'), /10\/12/)
+    for (const days of [30, 90, 1]) {
+      await page.selectOption('#reportDays', String(days))
+      assert.equal(await page.locator('#dailyBars .dayBar').count(), days)
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+    }
+    await page.selectOption('#reportSource', 'native')
+    assert.equal(await page.locator('#tokenTable tbody tr').count(), 1)
+    assert.match(await page.textContent('#tokenSummary'), /3,660/)
+    assert.match(await page.textContent('#tokenSummary'), /1,410/)
+    await page.selectOption('#reportSource', 'direct')
+    assert.doesNotMatch(await page.textContent('#tokenTable'), /QQ 主模型/)
+    await page.evaluate(() => {
+      window.mock.reportRows.push({ day: window.mock.today.day, role: 'game', provider: '<img src=x>', model: '=2+3', records: 2, reported: 0, total: 0, partial: 1 })
+      window.mock.disk = 'write'
+      return loadReport(true)
+    })
+    assert.match(await page.textContent('#reportStatus'), /写入失败.*未报告.*部分请求/)
+    assert.equal(await page.locator('#tokenTable img').count(), 0)
+    const fileEvent = page.waitForEvent('download')
+    await page.click('#exportCsv')
+    const download = await fileEvent
+    const raw = fs.readFileSync(await download.path(), 'utf8')
+    assert.equal(raw.charCodeAt(0), 0xfeff)
+    assert.match(raw, /"'=2\+3"/)
+    assert.doesNotMatch(raw, /QQ 主模型|2026-10-17/)
+    await download.delete()
+    await page.evaluate(() => { window.mock.reportRows.pop(); window.mock.disk = ''; window.mock.failed = true; return loadReport(true) })
+    assert.match(await page.textContent('#reportStatus'), /重新读取/)
+    await page.evaluate(() => { window.mock.failed = false; window.mock.slow = 30 })
+    await page.click('#reportStatus button')
+    await page.selectOption('#reportDays', '30')
+    await page.selectOption('#reportDays', '7')
+    await page.evaluate(() => window.releaseReport())
+    await page.selectOption('#reportSource', 'all')
+    assert.equal(await page.locator('#dailyBars .dayBar').count(), 7)
     assert.equal(await page.locator('[name]').count() > Object.keys(schema).length, true)
     for (const key of Object.keys(schema)) assert.equal(await page.locator('form [name="' + key + '"]').count(), 1)
     assert.equal(await page.locator('#panic').isDisabled(), true)
@@ -102,7 +188,7 @@ async function run () {
           players: ['Alex'], ping: 61, escort: { mode: 'guard', player: 'Alex' } },
         desired: true, rooms: [{ key: 'room', title: '演示 · 群聊', enabled: true, links: [{ uid: 'tester', name: '<img src=x>', player: 'Alex' }],
           platform: 'aiocqhttp', relay: 'prefix', control: 'bound', marks: {} }],
-        usage: { scene_hour: 2, scene_limit: 6, social: { spoken: 1, silent: 1, instant: 3, followup: 5, merged: 2 }, calls: { chat: 2, plan: 6, scene: 2 }, hour: 10, limit: 36, tokens: 4352, reported: 10 },
+        usage: { today: window.mock.today, scene_hour: 2, scene_limit: 6, social: { spoken: 1, silent: 1, instant: 3, followup: 5, merged: 2 }, calls: { chat: 2, plan: 6, scene: 2 }, hour: 10, limit: 36, tokens: 4352, reported: 10 },
         events: [{ kind: 'success', time: Date.now() / 1000, text: '模拟 · 已进入世界' }]
       })
       return refresh(true)
@@ -113,7 +199,7 @@ async function run () {
     assert.match(await page.textContent('#social'), /免点名接话5 句/)
     for (const width of sizes) {
       await page.setViewportSize({ width, height: 930 })
-      for (const key of ['home', 'server', 'chat', 'brain', 'rules', 'build']) {
+      for (const key of ['home', 'server', 'chat', 'brain', 'report', 'rules', 'build']) {
         await nav(key)
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, key + ' dark ' + width)
         if (width === 1280) await shot(key + 'dark')
@@ -148,7 +234,7 @@ async function run () {
     await page.locator('#panic').click()
     assert.equal(await page.evaluate(() => actions.at(-1).op), 'stop')
     assert.deepEqual(errors, [])
-    console.log('6 sections, 5 widths, dark mode, all settings, safe rendering, plans, confirmation and stop passed.')
+    console.log('7 sections, 10 widths, dark mode, usage filters, CSV, errors, settings, safe rendering, plans, confirmation and stop passed.')
   } finally { await browser.close() }
 }
 run().catch(e => { console.error(e); process.exitCode = 1 })

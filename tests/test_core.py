@@ -1116,9 +1116,44 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(GROUP.uid, req["prompt"])
             self.assertNotIn(UUID, req["prompt"])
         self.assertEqual(self.s.brain.usage()["tokens"], 4 * 73)
+        self.assertEqual(
+            {r["role"]: (r["provider"], r["total"]) for r in self.s.ledger.report(1)["rows"]},
+            {
+                "chat": ("actor", 73),
+                "plan": ("planner", 73),
+                "replan": ("repair", 73),
+                "build": ("builder", 73),
+            },
+        )
         brain = Brain(self.ctx, replace(self.cfg, max_calls_hour=0), self.s.rooms, self.s.journal)
         with self.assertRaises(Refused):
             await brain.think(GROUP, STATE, "hello", "chat")
+
+    async def test_direct_usage_and_errors(self):
+        brain = self.s.brain
+        self.ctx.get_provider_by_id = lambda _: SimpleNamespace(get_model=lambda: "configured")
+        success = SimpleNamespace(
+            usage=SimpleNamespace(input_other=30, input_cached=10, output=20),
+            raw_completion=SimpleNamespace(model="actual"),
+            completion_text="SKIP",
+        )
+        self.ctx.llm_generate = AsyncMock(
+            side_effect=[success, RuntimeError("offline"), asyncio.CancelledError]
+        )
+        self.assertEqual(await brain.scene(GROUP, STATE, "入夜", lambda: True), "")
+        with self.assertRaises(Refused):
+            await brain.think(GROUP, STATE, "一起玩", "chat")
+        with self.assertRaises(asyncio.CancelledError):
+            await brain.think(GROUP, STATE, "去河边", "plan")
+        with self.assertRaises(Refused):
+            await brain.scene(GROUP, STATE, "走散", lambda: False)
+        rows = {r["role"]: r for r in self.s.ledger.report(7)["rows"]}
+        self.assertEqual(
+            (rows["scene"]["model"], rows["scene"]["total"], rows["scene"]["cached"]), ("actual", 60, 10)
+        )
+        self.assertEqual((rows["chat"]["model"], rows["chat"]["failed"]), ("configured", 1))
+        self.assertEqual((rows["plan"]["cancelled"], rows["plan"]["reported"]), (1, 0))
+        self.assertEqual((brain.usage()["tokens"], self.s.ledger.overview()["records"]), (60, 3))
 
     async def test_late_model_cannot_reverse_stop(self):
         started = asyncio.Event()

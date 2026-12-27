@@ -30,6 +30,7 @@ from .minepartner.native import (
 from .minepartner.rooms import Peer
 from .minepartner.service import COMMAND, SECRET, Service, addressed
 from .minepartner.settings import Refused, Settings, clean
+from .minepartner.usage import DAYS
 
 PLUGIN = "astrbot_plugin_minepartner"
 MIRROR = PLUGIN + ".mirror"
@@ -89,6 +90,7 @@ class MinePartner(Star):
         QQRoomFilter.service = self.service
         for endpoint, method, handler in (
             ("state", "GET", self.get_state),
+            ("usage", "GET", self.get_usage),
             ("settings", "GET", self.get_settings),
             ("control", "POST", self.control),
         ):
@@ -277,6 +279,19 @@ class MinePartner(Star):
         """
         return await self._tool(event, PROPOSE, command)
 
+    @filter.on_agent_done()
+    async def measure_turn(self, event: AstrMessageEvent, run_context, response) -> None:
+        """Count only QQ turns that entered a MinePartner tool, including their planning requests."""
+        turn = event.get_extra(TOOL)
+        if (
+            self.service.alive
+            and isinstance(turn, Turn)
+            and turn.event_id == id(event)
+            and turn.calls
+            and not turn.usage_recorded
+        ):
+            turn.usage_recorded = self.service.ledger.observe(event, run_context, response)
+
     @filter.after_message_sent()
     async def after_reply(self, event: AstrMessageEvent) -> None:
         key = event.get_extra(MIRROR)
@@ -310,6 +325,12 @@ class MinePartner(Star):
 
     async def get_state(self):
         return self._response(self.panel.state())
+
+    async def get_usage(self):
+        days = request.query.get("days", "7")
+        if days not in {str(n) for n in DAYS}:
+            return self._response(error="可选今天、近 7 天、近 30 天或近 90 天。")
+        return self._response(self.service.ledger.report(int(days)))
 
     async def get_settings(self):
         return self._response(self.panel.settings())

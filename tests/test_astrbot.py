@@ -198,18 +198,63 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("不能覆盖", await self.plugin.minepartner_action(event, "guard"))
         self.assertEqual(self.plugin.service.engine.rpc.await_count, 1)
 
+    async def test_usage_only_after_real_tool_call(self):
+        from astrbot.core.provider.entities import LLMResponse, TokenUsage
+
+        ev = self.event("帮我看看背包")
+        ev.is_at_or_wake_command = True
+        self.approve(ev)
+        req = self.request(ev)
+        await self.plugin.extend_request(ev, req)
+        response = LLMResponse(role="assistant", completion_text="那就出发", usage=TokenUsage(100, 25, 8))
+        ctx = SimpleNamespace(context=SimpleNamespace(event=ev))
+        ledger = self.plugin.service.ledger
+        await self.plugin.measure_turn(ev, ctx, response)
+        self.assertEqual(ledger.report(7)["rows"], [])
+        await self.invoke(req.func_tool.get_tool(self.m.QUERY), ev, query="status")
+        fake = self.event("另一回合")
+        fake.set_extra(self.m.TOOL, ev.get_extra(self.m.TOOL))
+        await self.plugin.measure_turn(fake, ctx, response)
+        self.assertEqual(ledger.report(7)["rows"], [])
+        await self.plugin.measure_turn(ev, ctx, response)
+        await self.plugin.measure_turn(ev, ctx, response)
+        (row,) = ledger.report(7)["rows"]
+        self.assertEqual((row["total"], row["input"], row["cached"], row["output"]), (133, 125, 25, 8))
+        self.assertEqual((row["partial"], row["turns"], row["records"]), (1, 1, 1))
+        self.assertEqual(self.plugin.panel.state()["usage"]["today"]["total"], 133)
+
     async def food_loop(self, event):
-        from astrbot.core.agent.hooks import BaseAgentRunHooks
+        from astrbot.core.agent.events import TurnFinished
         from astrbot.core.agent.run_context import ContextWrapper
         from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+        from astrbot.core.agent.runtime import AgentTurn
+        from astrbot.core.astr_agent_runtime.execution import execute_native_loop
+        from astrbot.core.astr_agent_runtime.hooks import MainAgentHooks
         from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
-        from astrbot.core.provider.entities import LLMResponse
+        from astrbot.core.pipeline.context_utils import call_event_hook
+        from astrbot.core.provider.entities import LLMResponse, TokenUsage
+        from astrbot.core.star.star import StarMetadata, star_map
+        from astrbot.core.star.star_handler import EventType, star_handlers_registry
 
+        # Bind the actual decorators as the loader does. Exercise the host's handler
+        # registry and hook dispatch rather than calling either plugin hook by hand.
+        self.enterContext(patch.dict(star_map, {self.m.__name__: StarMetadata(name=self.m.PLUGIN)}))
+        for kind in (EventType.OnLLMRequestEvent, EventType.OnAgentDoneEvent):
+            (handler,) = [
+                h
+                for h in star_handlers_registry.get_handlers_by_module_name(self.m.__name__)
+                if h.event_type == kind
+            ]
+            self.enterContext(
+                patch.object(handler, "handler", functools.partial(handler.handler, self.plugin))
+            )
         event.is_at_or_wake_command = True
         await self.plugin.on_message(event)
         req = self.request(event)
-        await self.plugin.extend_request(event, req)
+        await call_event_hook(event, EventType.OnLLMRequestEvent, req)
         decisions = []
+        handle = AgentTurn(SimpleNamespace(runtime_name="astrbot", id="test"), SimpleNamespace(event=event))
+        context = SimpleNamespace(event=event, context=self.ctx, _output_turn=handle)
 
         async def model(**kwargs):
             messages = str(kwargs["contexts"])
@@ -223,6 +268,7 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
                     tools_call_name=[self.m.QUERY],
                     tools_call_args=[{"query": "inventory"}],
                     tools_call_ids=["look"],
+                    usage=TokenUsage(100, 25, 7),
                 )
             if len(decisions) == 2:
                 self.assertIn("bread ×2", messages)
@@ -231,9 +277,12 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
                     tools_call_name=[self.m.ACTION],
                     tools_call_args=[{"action": "come -> give bread 2"}],
                     tools_call_ids=["share"],
+                    usage=TokenUsage(12, 125, 15),
                 )
             self.assertIn("已安排", messages)
-            return LLMResponse(role="assistant", completion_text="我带两块面包过来。")
+            return LLMResponse(
+                role="assistant", completion_text="我带两块面包过来。", usage=TokenUsage(10, 140, 12)
+            )
 
         provider = SimpleNamespace(
             text_chat=model,
@@ -244,12 +293,19 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         await runner.reset(
             provider=provider,
             request=req,
-            run_context=ContextWrapper(context=SimpleNamespace(event=event, context=self.ctx)),
+            run_context=ContextWrapper(context=context),
             tool_executor=FunctionToolExecutor(),
-            agent_hooks=BaseAgentRunHooks(),
+            agent_hooks=MainAgentHooks(),
         )
-        async for _ in runner.step_until_done(5):
-            pass
+        async with asyncio.timeout(4):
+            result = await execute_native_loop(runner, handle, 5)
+            handle.emit(TurnFinished(result=result))
+            await asyncio.gather(*self.plugin.service.ledger.observers)
+        (row,) = self.plugin.service.ledger.report(1)["rows"]
+        self.assertEqual((row["role"], row["model"], row["provider"]), ("native", "fixture", "fixture"))
+        self.assertEqual((row["records"], row["reported"], row["turns"], row["partial"]), (3, 3, 1, 0))
+        self.assertEqual((row["input"], row["cached"], row["output"], row["total"]), (412, 290, 34, 446))
+        self.assertEqual(row["total"], result.usage.tokens.total_tokens)
         self.assertEqual(runner.get_final_llm_resp().completion_text, "我带两块面包过来。")
         self.assertEqual(len(decisions), 3)
         svc = self.plugin.service
@@ -560,7 +616,18 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         from astrbot.api.web import PluginRequest, bind_request_context
         from starlette.requests import Request
 
-        self.assertEqual(len(self.ctx.registered_web_apis), 3)
+        self.assertEqual(len(self.ctx.registered_web_apis), 4)
+        for params, expected in [(b"", 7), (b"days=90", 90), (b"days=0", 0), (b"days=-1", 0)]:
+            req = Request(
+                {"type": "http", "method": "GET", "path": "/usage", "headers": [], "query_string": params}
+            )
+            with bind_request_context(PluginRequest(req)):
+                usage = json.loads((await self.plugin.get_usage()).body)
+            if expected:
+                self.assertEqual(usage["data"]["days"], expected)
+                self.assertEqual(usage["data"]["rows"], [])
+            else:
+                self.assertEqual(usage["status"], "error")
         resp = await self.plugin.get_state()
         data = json.loads(resp.body)["data"]
         self.assertFalse(data["state"]["online"])

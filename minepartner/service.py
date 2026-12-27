@@ -17,6 +17,7 @@ from .engine import Engine
 from .intent import ALIASES, MARK, QUERIES, command, local, local_plan, position, validate
 from .rooms import Journal, Peer, Room, Rooms
 from .settings import NAME, Refused, Settings, clean, player_id
+from .usage import Usage
 
 HELP = """方块旅伴 · /mp 帮助
 申请接入 /mp apply，管理员审批后 /mp bind 游戏名，再 /mp confirm 六位码。解绑 /mp unbind
@@ -198,7 +199,8 @@ class Service:
         self.send = send
         self.rooms = Rooms(home / "rooms.json", cfg.world)
         self.journal = Journal()
-        self.brain = Brain(ctx, cfg, self.rooms, self.journal)
+        self.ledger = Usage(home / "usage.sqlite3")
+        self.brain = Brain(ctx, cfg, self.rooms, self.journal, self.ledger)
         self.engine = engine_class(cfg, home, self.on_engine)
         self.engine.on_reset = self.reset
         self.engine.on_chat = self.game_chat
@@ -231,6 +233,7 @@ class Service:
 
     async def initialize(self) -> None:
         await self.rooms.load()
+        await self.ledger.load()
         await self.engine.initialize()
         self.housekeeping = asyncio.create_task(self.maintain())
 
@@ -238,6 +241,7 @@ class Service:
         while self.alive:
             await asyncio.sleep(60)
             self.rooms.expire()
+            self.ledger.maintain(retry=True)
             self.journal.prune(self.cfg.memory_minutes)
             now = time.monotonic()
             self.proposals = {k: v for k, v in self.proposals.items() if v[2] > now}
@@ -295,7 +299,10 @@ class Service:
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        await self.engine.shutdown()
+        try:
+            await self.engine.shutdown()
+        finally:
+            await self.ledger.close()
 
     async def publish(self, room: Room, text: str, *, force: bool = False) -> None:
         if not self.alive or self.rooms.active(room.key) is not room or (not force and room.relay == "off"):

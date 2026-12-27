@@ -88,7 +88,7 @@ class Dashboard:
             ],
             "events": list(s.notes),
             "companion_mode": s.companion.mode(s.active_peer) if s.active_peer else s.cfg.companion_mode,
-            "usage": {**s.brain.usage(), "social": dict(s.companion.stats)},
+            "usage": {**s.brain.usage(), "social": dict(s.companion.stats), "today": s.ledger.overview()},
             "tools": [
                 {
                     "name": name,

@@ -1,90 +1,140 @@
 <p align="center">
-  <img src="logo.png" width="108" alt="方块旅伴的像素探险机器人">
+  <img src="logo.png" width="106" alt="方块旅伴的像素探险机器人">
 </p>
 <h1 align="center">方块旅伴 · MinePartner</h1>
-<p align="center">让 QQ 里熟悉的 AstrBot 角色，作为一名玩家陪你探索 Minecraft Java 版。</p>
+<p align="center">让 QQ 里熟悉的 AstrBot 角色走进 Minecraft Java 版，和你一起玩。</p>
 <p align="center">
-  <a href="https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest">下载安装包</a>　·　<a href="docs/deployment.md">服务器接入</a>　·　<a href="docs/commands.md">指令速查</a>　·　<a href="docs/architecture.md">选型与验证</a>
+  <a href="https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/download/v1.2.0/astrbot_plugin_minepartner-v1.2.0.zip">下载 AstrBot 插件</a>　·　<a href="#第一次一起玩">第一次一起玩</a>　·　<a href="#模型能用哪些工具">10 个 LLM 工具</a>　·　<a href="docs/deployment.md">安装与排错</a>
 </p>
 
-在 QQ 里照常叫醒你的角色，说「我快饿死了，你看看包里还有没有面包，有的话分我两块」。模型可以先查背包，再让旅伴走到你的游戏角色面前扔面包。游戏里看到谁捡走了，就按实际情况反馈。没看清时会问你有没有捡到。
+> **你在 QQ 群里 @ 它**　「我快饿死了，你看看包里还有没有面包，有的话过来分我两块。」<br>
+> **旅伴**　「正好剩两块，等我过来，别跑远了。」<br>
+> **游戏里**　它走到你身边，把面包扔给你。要是旁边的人捡走了，它能根据拾取记录告诉你。
 
-**沿用会话人设，名字由你决定。** 可以边走边聊，也可以让它安静地跟着。入夜、重逢、打完一场或盖好房子时，旅伴有机会主动说一句。遇到怪物和危险地形，游戏引擎直接反应。
+这段对话里，聊天模型先查背包，再根据结果决定要不要走过来、给你面包。没有面包时，它可以跟你商量下一步。你只管用平时的说话方式，**查什么、用哪个工具、怎么组织行动，交给模型判断**。台词和决定会随人设、模型和游戏现场变化。
 
-![方块旅伴管理页，离线示例](https://raw.githubusercontent.com/Whereis-Alice/astrbot_plugin_minepartner/main/docs/camp.png)
+- **它还是你认识的那个角色。** QQ 沿用当前会话的人设和模型。游戏里可以喊人设名、游戏账号名，或你自己取的昵称。
+- **它也能先开口。** 一起入夜、走散后重逢、打完一场或盖好房子，它可能接着刚才的话题聊一句，也可以选择安静。
+- **遇到危险时先行动。** 寻路、跟随、护卫、进食和避险由游戏引擎在本地处理。模型负责理解你的话、做决定和交流。
 
-## 我需要下载什么？
+![方块旅伴的营地管理页，离线示例](https://raw.githubusercontent.com/Whereis-Alice/astrbot_plugin_minepartner/main/docs/camp.png)
 
-在 [Releases](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest) 里按需下载。**只用公网服时通常只要第一项。**
+## 第一次一起玩
 
-| 文件 | 放在哪里 | 用途 |
+**群里已经有人装好了？** 让管理员把旅伴带进服，你可以直接看[第 3 步，配对游戏角色](#3-让它知道游戏里的谁是你)。
+
+### 1. 装好插件，选对连接方式
+
+先确认 AstrBot **4.30.5 至 4.x** 已经能在 QQ 上正常聊天，当前聊天模型支持 **工具调用**（有些平台叫 Function Calling）。支持 NapCat、SnowLuma 的 OneBot v11 接入和 QQ 官方机器人，包括 Webhook 模式。
+
+下载 [AstrBot 插件 ZIP](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/download/v1.2.0/astrbot_plugin_minepartner-v1.2.0.zip)，在 AstrBot 的「插件管理」里上传安装。打开「方块旅伴」管理页，进入「服务器」。第一次安装会保持离线。
+
+| 你的情况 | 选择哪种模式 | 还要做什么 |
 | --- | --- | --- |
-| [AstrBot 插件 ZIP](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest/download/astrbot_plugin_minepartner-v1.1.1.zip) | AstrBot 插件管理 → 上传安装 | 必装。自带管理页、游戏引擎源码和依赖锁文件 |
-| [电脑连接器 ZIP](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest/download/MinePartner-Connector-v1.1.1.zip) | 能访问内网游戏服的电脑 | 电脑主动连 AstrBot，家中无需开放 Minecraft 端口 |
-| [Paper / Spigot 桥](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest/download/MinePartner-Paper-v1.1.1.jar) | 对应服务端的 `plugins/` | 聊天被改写时提供显式消息和 UUID 通道 |
-| [Fabric 1.21.1 桥](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest/download/MinePartner-Fabric-1.21.1-v1.1.1.jar) | Fabric 独立服务端的 `mods/` | 提供 `/mpchat` 和 `/mpwhisper`，需 Fabric API |
-| [探险机器人皮肤](assets/scout-classic.png) | 旅伴的 Java 账号或兼容的皮肤插件 | 64 × 64，选择经典手臂 |
+| 自己的云服、朋友的服，或服主允许机器人加入的公开服，AstrBot 能直接连上 | **本地引擎** | 在运行 AstrBot 的环境装 [Node.js 22 或以上版本](https://nodejs.org/) 和 npm，点「安装引擎依赖」 |
+| 游戏服开在家里的电脑或局域网，云端 AstrBot 连不到 | **内网连接器** | 在能进服的电脑装 Node.js 和 npm，下载[电脑连接器](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/download/v1.2.0/MinePartner-Connector-v1.2.0.zip)，按[连接器教程](docs/connector.md)配对。云端可跳过 Node.js 安装 |
 
-需要 AstrBot 4.30.5 至 4.x，游戏引擎所在的机器需要 Node.js 22+ 和 npm。使用连接器时 AstrBot 主机可以不装 Node.js。默认离线、无会话、无管理指令权限。没有额外的 Python 包或独立数据库。
+**通常只装插件 ZIP 就够了。** 旅伴像普通 Java 玩家一样加入服务器。Paper / Spigot 桥和 Fabric 1.21.1 桥都可选，先保持「启用可选聊天桥」关闭。只有聊天插件让旅伴认不出发言者，或需要专用聊天命令时，才请服主[按服端类型选装一个](docs/deployment.md#可选聊天桥)。
 
-## 第一次上线
+### 2. 让旅伴进入同一台服务器
 
-1. 上传插件 ZIP，或在 AstrBot 中用本仓库地址安装。打开「方块旅伴」的管理页，进入「服务器」。
-2. 公网或可直达的服务器选**本地引擎**，点击「安装引擎依赖」，预留 1 GB 临时空间。游戏在家里且云端无法直达时，改用[内网连接器](docs/connector.md)。
-3. 服务器地址与端口分开填。正版服选择微软登录，给旅伴使用独立的 Java 账号。只有明确允许离线账号的服务器才选 `offline`。保存后回「营地」点「加入游戏」。
-4. 在「人设与模型」选择已有的 AstrBot 供应商，或者全部留空继承会话设置。让玩家也进入同一世界并站在旅伴附近。
-5. 在目标 QQ 群或私聊发 `/mp apply`。普通用户等待面板审批，AstrBot 管理员可直接接入。发送 `/mp bind Alex`，把 Alex 换成自己的在线游戏名。查看游戏内私信，在**原 QQ 会话**发 `/mp confirm 六位数字`。
-6. 发送 `/mp whoami` 确认身份。**在 QQ 里按平时的方式唤醒角色，直接说「陪我下矿，先穿好护甲再保护我」。** 使用支持工具调用的聊天模型。若人设限制了工具，在 AstrBot 人设设置中勾选对应的 `minepartner_` 工具。管理页「人设与模型」可查看注册状态和调用计数。
-7. 在游戏内用当前人设名或游戏名喊它，也可以发 `!mp 跟着我`。需要立即停止时，在 QQ 发 `/mp 急停`、在游戏发 `!mp 急停` 或按管理页的急停。
+1. 在「服务器」填写地址和端口。比如平时用 `mc.example.org:25565` 进服，地址填 `mc.example.org`，端口填 `25565`。版本先留空。首次安装引擎依赖时建议预留 1 GB 临时空间。
+2. 正版服选「微软正版账号」，给旅伴使用**另一个拥有 Java 版的账号**，首次按提示完成微软登录。仅在服主允许时选「离线账号」并填写独立游戏名。白名单服记得让服主添加旅伴。
+3. 点「保存设置」，回「营地」点「加入游戏」。自己也进入这台服，确认玩家列表里有旅伴。先站到它附近，后面就能试跟随了。
 
-> 默认 QQ 只把 `#mc 文本` 或 `/mp say 文本` 等显式消息发往游戏。确认双方都同意转发后，可在「会话」改为全量文字同步。公屏只进一个启用的群，QQ 私聊只与绑定角色的游戏私信互通。QQ 官方机器人受事件可见性和主动消息权限限制，默认用 `/mp log` 补看。
+### 3. 让它知道游戏里的谁是你
 
-## 怎样一起聊天？
+在准备一起玩的 **同一个 QQ 群或私聊** 完成以下操作。假设你的 Minecraft 游戏名是 `Alex`。
 
-下面是一段示例。实际台词由当前人设、最近的共同经历和模型决定。
-
-> 玩家在 QQ 说「过来一下，我想在这儿安家。」<br>
-> 入夜后，旅伴在游戏里主动问「今晚住树上，还是就在河边搭个窝？」<br>
-> 玩家在公屏说「树屋吧，河边有点吵。」<br>
-> 旅伴接话「那我要靠窗那一边。」
-
-点名后的 60 秒内，同一绑定玩家默认能再接三句。别人插话就结束接话。旅伴主动开口后，免点名的回复只聊天，想安排施工请再喊它的名字。`/mp 陪伴 安静` 可暂停主动说话，`/mp 陪伴 默认` 恢复。详见[对话规则和工具授权](docs/commands.md#人设智能与消耗)。
-
-![人设、五类模型和工具状态](https://raw.githubusercontent.com/Whereis-Alice/astrbot_plugin_minepartner/main/docs/brain.png)
-
-## 可以一起做什么？
-
-自然聊天由 AstrBot 决定是否调用工具。想直接执行、节省模型调用时，可以用下列指令。
-
-| 你说的话 | 旅伴的行动 |
+| 你在 QQ 发送 | 接下来会发生什么 |
 | --- | --- |
-| `/mp 先整备，再保护我` | 填补空装备槽，跟随并护卫，走散时等候 90 秒 |
-| `/mp 台词 开启` | 按当前人设一次生成六句短台词，之后遇险、重逢等场景在本地使用 |
-| `/mp 侦察`、`/mp inventory` | 检查附近实体和资源、查看随身物品 |
-| `/mp threats`、`/mp clear 3 zombie`、`/mp disengage` | 观察威胁、清理最多三只附近僵尸、脱战 |
-| `/mp needs wooden_pickaxe 1` | 查木镐用料、中间步骤、工作台位置和连工作台一起准备的成本 |
-| `/mp make wooden_pickaxe 1 bench` | 缺工作台时允许用背包材料制作并放置，之后合成木镐 |
-| `/mp 做八块木板材料够吗？`、`/mp 现在还差什么？` | 记住你刚才问的目标，重新盘点材料，查询不动背包 |
-| `/mp 先砍三根木头，然后合成八块木板，再跟着我` | 根据树冠选择普通原木，可用多种原木分别做木板，最多八步，失败即停 |
-| `/mp mark 家`、`/mp 回家` | 记下旅伴脚下的坐标，再在同一维度寻路返回 |
-| `/mp supplies cabin`、`/mp prepare cabin` | 计算缺料，用背包里的原料连锁合成 |
-| `/mp design 用木板建个带窗的岗亭` | 建筑模型生成分层蓝图，通过施工检查后开始放置 |
-| `/mp suggest 让天晴起来` | 已获授权的管理员预览模型建议的白名单指令，确认后发送 |
+| `/mp apply` | 申请接入。让管理员在「会话」点「批准接入」。AstrBot 管理员本人申请可直接接入 |
+| `/mp bind Alex` | 把 Alex 换成**你自己的游戏名**。旅伴会在游戏里单独发给你一个六位码 |
+| `/mp confirm 六位码` | 将「六位码」替换为游戏私信里的数字，120 秒内发回原 QQ 会话。只确认自己发起的绑定 |
 
-![可旋转的蓝图预览和材料清单](https://raw.githubusercontent.com/Whereis-Alice/astrbot_plugin_minepartner/main/docs/build.png)
+配对以后，你在 QQ 说「来我这」，它就知道该在游戏里找谁。群聊和私聊分别配对，换到另一个服务器也要重新确认身份。新加入已接入群的玩家从绑定这一步开始。
 
-内置林间小屋、观景亭、营地、木桥、瞭望塔和城墙。可逐层查看、检查地基与材料、指定起点、取消和续建。模型自定义建筑上限为 12 × 12 × 6，实际大小还受方块预算、地形、可达性、材料和服务器权限约束。
+### 4. 开口试一试
 
-## 兼容范围
+像平时一样在 QQ 唤醒角色，例如在群里 @ 它。**下面的句子直接说就行，不用加指令前缀。**
 
-- 支持 NapCat、SnowLuma 的 OneBot v11 接入，以及 AstrBot 的 QQ 官方机器人和 Webhook 适配器。只同步平台下发的文字。群和私聊分别授权、分别验证身份。
-- 可以加入自己电脑、其他主机和经服主允许的第三方 Java 服。一次连接一个服务器。收藏切换时，审批、绑定和地标按目标隔离。
-- 插件服、服务端 Mod 服需允许原版协议客户端。强制安装客户端模组、特殊握手、专用启动器、网页验证和自定义登录插件可能阻止连接。服务端桥仅负责聊天。未支持基岩版、任意整合包或反作弊绕过。
-- 独立模型预算默认每小时 36 次，其中主动搭话判断最多 4 次，两者都可以设为 0。跟随、护卫、基础动作、避险和内置蓝图不需要模型。AstrBot 自己的普通聊天计费另算。
-- 在隔离环境用真实 Mineflayer 和 Java 协议模拟端测试。兼容性结果与未覆盖的实服场景见[验证说明](docs/architecture.md#测试范围)。
+1. 「看看你的背包，告诉我有几根原木，先别动。」打开「人设与模型 → 聊天工具」，看「观察与配方」的调用次数有没有增加。
+2. 「过来，跟着我走。」看看旅伴能不能找到你。接着说「洞里有怪，穿好护甲，保护我」。它会用已有装备，护卫时照看附近的你。
+3. 「做一把木镐还缺什么？」等它查完，再说「材料够就做吧，没工作台的话可以在这里放一个」。它可以先做木板和木棍，再合成木镐。
 
-## 文档与许可
+**想立刻停下来**，在 QQ 发 `/mp 急停`，在游戏里发 `!mp 急停`，或点面板的「急停」。这会中止当前任务和自动反应，已经放下的方块、扔出的物品会保留。
 
-[部署与排错](docs/deployment.md) · [连接器快速上手](docs/connector.md) · [命令与权限](docs/commands.md) · [工程、调研与复现](docs/architecture.md) · [更新日志](CHANGELOG.md)
+## 模型能用哪些工具
 
-由 Whereis-Alice 发布，按 [AGPL-3.0-or-later](LICENSE) 授权。可在 QQ 中通过 `/mp source` 获取源码地址。独立社区项目，与 Mojang、Microsoft、腾讯没有隶属关系。请遵守服务器规则并事先取得聊天参与者同意。
+插件向 AstrBot 注册了 **10 个 LLM 工具**。你可以直接说右边的例句。下面的工具名是给配置人设和排查问题的人看的。
+
+| 工具名 | 能做什么 | 你可以这样说 |
+| --- | --- | --- |
+| `minepartner_query` | 查背包、装备、周围敌怪、配方、缺料、工地和最近游戏消息 | 「你身上这些木头够盖小屋吗？还差哪些？」 |
+| `minepartner_action` | 靠近、跟随、回到地标、挥手、睡觉、上下船，也能组合多步行动 | 「先砍三根木头，做八块木板，再跟上我。」 |
+| `minepartner_combat` | 护卫队友、对付附近普通敌怪、撤退和脱战 | 「先守在我旁边，别追远了。」 |
+| `minepartner_gather` | 采集方块、找树砍木头、收割补种 | 「帮我收一下成熟的小麦，记得种回去。」 |
+| `minepartner_craft` | 查背包里的原料，按配方制作中间材料和成品 | 「用身上的木头做一把木镐。」 |
+| `minepartner_items` | 穿戴装备、捡东西、进食、钓鱼和分物品 | 「还有面包的话，分我两块。」 |
+| `minepartner_interact` | 查看和存取箱子、烧炼、使用物品、操作门和拉杆 | 「把十六块圆石放进旁边的箱子。」 |
+| `minepartner_build` | 放置方块，按内置图纸或自定义设计施工，支持续建 | 「用林间小屋的图纸在这儿盖一间，缺材料就告诉我。」 |
+| `minepartner_say` | 按你的要求在游戏发言，群聊对应公屏，私聊对应游戏私信 | 「帮我在游戏里跟大家说，等我两分钟。」 |
+| `minepartner_propose` | 为管理员预览已授权的游戏指令，由本人另行确认 | 「帮我看看能不能把天气调晴，先给我确认。」 |
+
+**为什么有些工具不能用？** 在「人设与模型」看注册状态。如果人设限制了可用工具，还要在 AstrBot 的人设设置里勾选对应名称。默认关闭容器交互和管理员指令，服内权限也要满足。组合任务会检查每一步的权限，例如砍树、合成再跟随需要「采掘」「合成」「同行与组合行动」。[查看工具权限](docs/commands.md#qq-自然语言工具) · [管理员如何确认](docs/commands.md#管理员指令)
+
+一轮可以先查几次，再提交一组最多 8 步的行动。「已安排」表示旅伴收到了计划，完成情况还要看游戏现场和任务回执。遇到领地保护、材料不够或路走不通时，行动可能中止。
+
+## 在游戏里也能聊天吗？
+
+可以。假设你的人设叫「林间」，在公屏把名字放在句首。下面是一次可能的交流。
+
+> **你**　林间，跟我去河边看看。<br>
+> **林间**　好，等我绕过这棵树。<br>
+> **你**　你喜欢住水边还是山上？<br>
+> **林间**　水边吧，早上起来就能钓鱼。<br>
+> *两个人逛了一会儿，天色渐暗。*<br>
+> **林间**　咱俩光顾着挑风景了，今晚睡哪儿呀？
+
+公屏点名后，默认 60 秒内可以接着说 3 句，换人说话会打断接话。旅伴先开口时，你可以直接接着聊，想安排动作请再叫一次它的名字。管理页可以选「安静」「自然」「活跃」。[查看主动搭话的时机](docs/commands.md#主动聊天和预算)
+
+**哪些话会同步？** 默认游戏公屏发往一个已接入的 QQ 群。QQ 群里的日常闲聊留在群里，需要发到游戏时可以直接请旅伴转达。双方同意后，可在「会话」改成「全部文本同步」。QQ 私聊只和绑定角色的游戏私信互通。QQ 官方机器人受平台可见范围和主动推送权限限制，[无法主动推送时可以补看](docs/commands.md#先认出彼此)。
+
+## 常见问题
+
+<details>
+<summary><b>它答应了却没动，先看哪里？</b></summary>
+
+先看「营地」是否在线，「会话」里有没有你的绑定和控制权。然后看「人设与模型 → 聊天工具」对应的调用次数。次数没变时，检查当前 QQ 模型能否调用工具、人设是否开放了对应工具，以及刚才有没有按平时的方式唤醒角色。次数增加了就看「旅途记录」和游戏现场，先试一个简单动作。走近一点也有帮助。
+
+![人设与模型页，右上方是聊天工具的注册状态与调用次数](https://raw.githubusercontent.com/Whereis-Alice/astrbot_plugin_minepartner/main/docs/brain.png)
+
+</details>
+
+<details>
+<summary><b>怎么盖房子、装皮肤、进 Mod 服？</b></summary>
+
+在「蓝图」可以旋转、逐层查看林间小屋、观景亭、营地、木桥、瞭望塔和城墙，先核对用料和地基。生存模式会消耗材料。也能让模型设计小建筑，尺寸上限 12 × 12 × 6，还受方块预算、地形和放置条件限制。[建造与续建](docs/commands.md#第一个家)
+
+![管理页的蓝图预览](https://raw.githubusercontent.com/Whereis-Alice/astrbot_plugin_minepartner/main/docs/build.png)
+
+可以给旅伴的账号换上[探险机器人皮肤](assets/scout-classic.png)。插件服和服务端 Mod 服需要允许原版 Java 客户端加入。强制安装客户端 Mod、特殊登录握手或专用启动器的服可能进不去，聊天桥无法解决这类限制。暂不支持基岩版。[登录、皮肤与兼容性](docs/deployment.md#登录方式与皮肤)
+
+</details>
+
+<details>
+<summary><b>会一直消耗 Token 吗？在哪里看用量？</b></summary>
+
+跟随、近战和避险在游戏引擎里持续运行，不会每走一步就问模型。QQ 聊天沿用 AstrBot 当前会话的模型。游戏对话、主动搭话、任务规划、建筑设计和失败重规划可以分别选用已有模型，初次使用可以留空。
+
+在「营地 → 查看明细」按今天、近 7 天、30 天或 90 天查看，支持按模型、用途和日期统计及导出 CSV。「插件直调」默认每小时最多 36 次，其中主动判断最多 4 次。「QQ 工具回合」包含实际用过游戏工具的整轮聊天，与宿主统计有重叠。缺报会标出来。详见[统计口径](docs/commands.md#token-用量)。
+
+![用量页，图中模型和用量均为演示数据](https://raw.githubusercontent.com/Whereis-Alice/astrbot_plugin_minepartner/main/docs/usage.png)
+
+</details>
+
+## 进阶文档
+
+[服务器接入和排错](docs/deployment.md) · [内网连接器](docs/connector.md) · [完整指令、权限和对话规则](docs/commands.md) · [调研与测试范围](docs/architecture.md) · [更新日志](CHANGELOG.md) · [全部下载](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest)
+
+请先获得服主许可和聊天参与者同意。独立社区项目，由 Whereis-Alice 以 [AGPL-3.0-or-later](LICENSE) 发布，与 Mojang、Microsoft、腾讯没有隶属关系。

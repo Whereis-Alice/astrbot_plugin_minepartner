@@ -3,6 +3,8 @@
 const $ = id => document.getElementById(id)
 const api = window.AstrBotPluginView || window.AstrBotPluginPage
 const icons = {
+  chart: 'M3 4v17h18M8 16v-5m5 5V4m5 12V8',
+  save: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
   compass: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM16.5 7.5l-3 6-6 3 3-6Z',
   server: 'M4 3h16a1 1 0 0 1 1 1v5H3V4a1 1 0 0 1 1-1ZM3 15h18v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM6 6h.1M6 18h.1M12 9v6',
   spark: 'M10 4c.5 6 2 7.5 8 8-6 .5-7.5 2-8 8-.5-6-2-7.5-8-8 6-.5 7.5-2 8-8ZM19 2v5m-2.5-2.5h5M19 17v4m-2-2h4',
@@ -88,6 +90,7 @@ function nav (name) {
     else b.removeAttribute('aria-current')
   }
   if (name === 'build') draw()
+  if (name === 'report') loadReport()
   window.scrollTo(0, 0)
 }
 function select (values, value) {
@@ -293,8 +296,12 @@ function render () {
   $('relay').replaceChildren(joined.length ? line('已启用 ' + joined.length + ' 个会话', '转发 ' + state.forwarded + ' 条 · 跳过 ' + state.skipped + ' 条') : blank('尚未接入 QQ。发送 /mp apply 开始配对。'))
   const u = state.usage
   const meter = el('div', u.hour, 'meter')
-  meter.append(el('small', '/ ' + u.limit + ' 次 · 过去一小时'))
-  $('usage').replaceChildren(meter, progress(u.hour, u.limit, '模型调用次数'), div('usageGrid', div('', el('small', '本地处理'), el('b', state.local + ' 次')), div('', el('small', '已报告 Token'), el('b', u.tokens.toLocaleString()))))
+  meter.append(el('small', '/ ' + u.limit + ' 次 · 近一小时插件直调'))
+  const today = u.today
+  const tokens = !today ? u.tokens.toLocaleString() : today.reported ? today.total.toLocaleString() : today.records ? '未报告' : '—'
+  $('usage').replaceChildren(meter, progress(u.hour, u.limit, '插件直接调用次数'), div('usageGrid', div('', el('small', '本次本地处理'), el('b', state.local + ' 次')), div('', el('small', today ? '今日已报告 Token' : '本次已报告 Token'), el('b', tokens))))
+  if (today?.error || today?.records > today?.reported || today?.partial) $('usage').append(el('small', today.error ? '用量存储异常，详见明细' : '今日有未完整报告的用量', 'warning'))
+  if (current === 'report') loadReport()
   $('modelUsage').replaceChildren(...Object.entries(roles).map(([k, v]) => line(v, (u.calls[k] || 0) + ' 次')), line('报告用量的请求', u.reported + ' 次'), line('已报告 Token', u.tokens.toLocaleString()))
   const social = u.social || {}
   const sceneUsage = (u.scene_hour || 0) + ' / ' + (u.scene_limit ?? cfg.scene_calls_hour) + ' 次'
@@ -429,6 +436,7 @@ async function init () {
   for (const node of document.querySelectorAll('[data-icon]')) node.append(icon(node.dataset.icon))
   if (!api) { $('waiting').textContent = '请从 AstrBot 的插件页面打开方块旅伴。'; return }
   await api.ready()
+  initReport()
   for (const node of document.querySelectorAll('[data-page],[data-nav]')) node.onclick = () => { if (config) nav(node.dataset.page || node.dataset.nav) }
   $('panic').onclick = () => control('stop')
   $('prepare').onclick = async () => {

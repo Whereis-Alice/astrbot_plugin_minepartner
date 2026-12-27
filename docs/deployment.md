@@ -16,7 +16,7 @@
 
 ## 安装插件与本地引擎
 
-1. 在 [GitHub Release](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest) 下载 `astrbot_plugin_minepartner-v1.1.1.zip`，在 AstrBot 插件管理中上传。也可用 GitHub 仓库地址安装。确认状态为启用且能打开「方块旅伴」视图。原生视图复用 AstrBot 面板登录，不额外开管理网站。
+1. 在 [GitHub Release](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest) 下载 `astrbot_plugin_minepartner-v1.2.0.zip`，在 AstrBot 插件管理中上传。也可用 GitHub 仓库地址安装。确认状态为启用且能打开「方块旅伴」视图。原生视图复用 AstrBot 面板登录，不额外开管理网站。
 2. 本地模式下，在**运行 AstrBot 的同一环境**安装 Node.js 22+ 和 npm。容器需将二者装进镜像，不能只装在宿主机。服务账号应能运行 `node --version` 和 `npm --version`，并能写入此插件的 `engine/`。选择连接器模式时跳过本地依赖安装。
 3. 管理页「服务器」中点「安装引擎依赖」。插件按锁文件安装，禁用依赖生命周期脚本，精简仅供基岩版使用的数据。无需全局安装 npm 包。离线安装可以先在相同操作系统、CPU 架构和 Node 主版本的受信环境执行下列命令，再将专用 `node_modules` 放入插件的 `engine/`。
 
@@ -59,11 +59,13 @@ QQ 官方机器人默认不主动推送。可用 `/mp log` 查看最近 10 条�
 
 ## 可选聊天桥
 
-先试普通游戏聊天和原版 `/tell`。服务器插件改变聊天格式、使用私有频道或把所有消息变成系统信息时，可由服主在下列两种桥中选一种。管理页同时开启「接收服务端聊天通道」，保存后重新加入。通道为 `minepartner:chat`，只接收与在线玩家列表匹配的 UUID 和名称。
+**两个桥都可选，私服和第三方服都能先试直连。** 默认关闭「启用可选聊天桥」。先试普通游戏聊天和原版 `/tell`，若能收发且能正确认出玩家，就不用下载 JAR。进服、跟随、战斗、合成和建造均不依赖桥。
+
+有的聊天插件会把玩家发言改成系统消息，旅伴看得到字却无法核实发言人。这时可以请服主按服务端类型选装下列一个桥，使用专用聊天命令。装好后在管理页「服务器」打开「启用可选聊天桥」，保存并重新加入。通道为 `minepartner:chat`，只接收与在线玩家列表匹配的 UUID 和名称。
 
 ### Paper 或 Spigot
 
-将 `MinePartner-Paper-v1.1.1.jar` 放进服务端的 `plugins/`，由服主在合适的维护时段加载。编译目标为 Spigot API 1.20.4、Java 17，实际运行时请遵从服务端的 Java 版本要求。生成的 `plugins/MinePartnerBridge/config.yml` 示例为
+将 `MinePartner-Paper-v1.2.0.jar` 放进服务端的 `plugins/`，由服主在合适的维护时段加载。编译目标为 Spigot API 1.20.4、Java 17，实际运行时请遵从服务端的 Java 版本要求。生成的 `plugins/MinePartnerBridge/config.yml` 示例为
 
 ```yaml
 bot-name: MinePartner
@@ -75,7 +77,7 @@ forward-visible-chat: false
 
 ### Fabric 1.21.1 独立服务端
 
-安装匹配的 Fabric Loader 0.18.6+、Fabric API 和 Java 21。将 `MinePartner-Fabric-1.21.1-v1.1.1.jar` 放进专用服务器的 `mods/`。首次加载生成 `config/minepartner-bridge.properties`，按实际游戏名和可选 UUID 修改，由服主重启后生效。
+安装匹配的 Fabric Loader 0.18.6+、Fabric API 和 Java 21。将 `MinePartner-Fabric-1.21.1-v1.2.0.jar` 放进专用服务器的 `mods/`。首次加载生成 `config/minepartner-bridge.properties`，按实际游戏名和可选 UUID 修改，由服主重启后生效。
 
 ```properties
 bot-name=MinePartner
@@ -98,6 +100,7 @@ Fabric 桥只提供显式命令，不接管公共聊天、队伍频道或其他 
 
 - `data/config/astrbot_plugin_minepartner_config.json` 保存宿主插件配置，实际路径以 AstrBot 数据目录为准。
 - `data/plugin_data/astrbot_plugin_minepartner/` 存放 `rooms.json`、`servers.json`、微软授权缓存和连接器配对文件。按敏感数据管理，备份需限制访问。聊天片段只在插件内存暂存，平台、服务器、AstrBot 和模型供应商可能有各自的日志策略。
+- 同目录的 `usage.sqlite3` 在第一次产生模型用量记录时创建。使用 Python 自带的 SQLite，无需数据库服务。最近 90 天的[模型用量](commands.md#token-用量)随数据目录保留。若出现读取异常，保留原文件并检查数据目录、文件权限和备份。写入失败会暂存到内存并重试，先恢复写入再重载。
 - 更新前离开游戏并备份上述配置和数据。更换插件 ZIP 后若面板提示依赖缺失，重新点安装。更新连接器时使用同一版本。卸载前先离开，关闭连接器，按需移除插件专属数据。不要删除其他插件的目录。
 
 ## 常见问题

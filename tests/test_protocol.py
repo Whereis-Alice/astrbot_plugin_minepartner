@@ -565,19 +565,19 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(evidence["当前发言人"], {"QQ称呼": "小树", "同一人的游戏名": "Alex"})
         self.assertEqual(service.brain.usage()["tokens"], 246)
 
-    async def laboratory(self, **overrides):
+    async def laboratory(self, version="1.20.4", **overrides):
         async def receive(kind, data):
             self.events.append((kind, data))
 
         server = self.server = await asyncio.create_subprocess_exec(
-            "node", "test/fixture.js", "1.20.4", cwd=ROOT, stdin=-1, stdout=-1
+            "node", "test/fixture.js", version, cwd=ROOT, stdin=-1, stdout=-1
         )
         self.addAsyncCleanup(self._finish, server)
         reader = asyncio.create_task(self._reader(server))
         self.addCleanup(reader.cancel)
         await wait_for(lambda: self.packets, 20)
         cfg = Settings(
-            host="127.0.0.1", port=self.packets[0]["port"], version="1.20.4", reconnect=False, **overrides
+            host="127.0.0.1", port=self.packets[0]["port"], version=version, reconnect=False, **overrides
         )
         e = Engine(cfg, self.home, receive)
         self.addAsyncCleanup(e.shutdown)
@@ -588,6 +588,25 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
 
     def result_for(self, ident):
         return next((d for k, d in self.events if k == "result" and d["id"] == ident), None)
+
+    async def test_vanilla_without_bridge(self):
+        e = await self.laboratory(version="1.21.1")
+        self.assertFalse(e.cfg.paper_channel or e.cfg.legacy_chat)
+        await self._inject("bridge_group", "未启用通道")
+        await self._inject("paper", "未启用私信通道")
+        await self._inject("player", "原版公屏")
+        await self._inject("dm", "原版私信")
+        await wait_for(lambda: any(k == "chat" and d["text"] == "原版私信" for k, d in self.events))
+        uuid = "00000001222233334444555555555555"
+        self.assertEqual(
+            [(v["text"], v["private"], v["source"], v["uuid"]) for k, v in self.events if k == "chat"],
+            [("原版公屏", False, "player", uuid), ("原版私信", True, "whisper", uuid)],
+        )
+        await e.rpc("say", text="群里见")
+        await e.rpc("say", text="私下说", to="Alex", uuid=uuid)
+        await wait_for(lambda: any("私下说" in p.get("command", "") for p in self.packets))
+        self.assertEqual([p["public"] for p in self.packets if "public" in p], ["群里见"])
+        self.assertFalse(any("minepartner:chat" in p.get("registration", "") for p in self.packets))
 
     async def test_make_workbench_from_scratch_requires_enough_for_both(self):
         e = await self.laboratory()
