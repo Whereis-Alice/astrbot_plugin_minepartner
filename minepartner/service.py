@@ -789,7 +789,7 @@ class Service:
         if not game and head in ("台词", "lines"):
             return await self.set_voice(peer, tail.lower())
         if not game and head in ("suggest", "approve", "建议指令", "执行指令"):
-            if not self.cfg.allow_commands or not peer.admin or not self.cfg.commands:
+            if not self.cfg.allow_commands or not peer.admin:
                 raise Refused("仅在管理员明确开启游戏指令和模板后可使用。")
             self.ensure_control(peer)
             if not self.engine.online:

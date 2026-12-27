@@ -75,7 +75,8 @@ class Settings:
     allow_build: bool = True
     allow_storage: bool = False
     allow_commands: bool = False
-    command_types: str = "time,weather"
+    command_mode: str = "whitelist"
+    command_types: str = ""
     auto_defend: bool = True
     auto_eat: bool = True
     retreat_hp: int = 7
@@ -119,18 +120,10 @@ class Settings:
                 raise Refused(f"{key} 须为不小于 {minimum} 的整数。")
         if cfg.port > 65535 or cfg.relay_port > 65535:
             raise Refused("网络端口不能超过 65535。")
-        if set(cfg.commands) - {
-            "time",
-            "weather",
-            "tp",
-            "give",
-            "gamemode",
-            "skin",
-            "locate",
-            "fill",
-            "setblock",
-        }:
-            raise Refused("未知指令类型，请检查允许列表。")
+        if cfg.command_mode not in ("whitelist", "blacklist"):
+            raise Refused("指令过滤模式请选择 whitelist 或 blacklist。")
+        if any(not re.fullmatch(r"[a-zA-Z0-9_:-]{1,48}", c) for c in cfg.commands):
+            raise Refused("指令名单仅允许字母、数字、下划线、冒号和短横线，用逗号分隔。")
         return cfg
 
     @property
@@ -176,6 +169,8 @@ class Settings:
         )
         return {
             **{key: getattr(self, key) for key in keys},
+            "allow_commands": self.allow_commands,
+            "command_mode": self.command_mode,
             "commands": self.commands if self.allow_commands else [],
         }
 

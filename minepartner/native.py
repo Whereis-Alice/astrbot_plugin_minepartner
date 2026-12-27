@@ -129,7 +129,7 @@ def available(s: Service, peer: Peer | None, text: str) -> set[str]:
         names.add(BUILD)
     if s.rooms.active(peer.room).relay != "off":
         names.add(SAY)
-    if peer.admin and s.cfg.allow_commands and s.cfg.commands:
+    if peer.admin and s.cfg.allow_commands:
         names.add(PROPOSE)
     return names
 
@@ -151,7 +151,12 @@ def instructions(s: Service, peer: Peer, text: str, names: set[str]) -> str:
         count = " " + str(topic["count"]) if "count" in topic else ""
         result += f"若追问刚才的材料，重新查 {topic['op']} {topic['item']}{count}。"
     if PROPOSE in names:
-        result += "可建议的指令类型：" + ",".join(s.cfg.commands) + "。"
+        if not s.cfg.commands:
+            result += "可建议任意游戏指令（名单留空已全开）。"
+        elif s.cfg.command_mode == "blacklist":
+            result += "可建议游戏指令（黑名单禁止：" + ",".join(s.cfg.commands) + "）。"
+        else:
+            result += "可建议的指令白名单：" + ",".join(s.cfg.commands) + "。"
     if (
         QUERY in names
         and s.cfg.native_snapshot

@@ -316,37 +316,20 @@ def design(value: Any, limit: int) -> dict:
 def command(text: Any, cfg: Settings, admin: bool) -> str:
     if not cfg.allow_commands or not admin:
         raise Refused("游戏指令需管理员启用且由 QQ 管理员明确发起。")
-    if not isinstance(text, str) or len(text) > 115 or not re.fullmatch(r"/?[a-zA-Z0-9_ @-]+", text):
+    if not isinstance(text, str) or not text.strip() or len(text) > 220 or any(c in text for c in ("\r", "\n")):
         raise Refused("指令格式无效。")
-    t = " ".join(text.removeprefix("/").split())
-    forms = {
-        "time": r"time set (day|night|noon|midnight)",
-        "weather": r"weather (clear|rain|thunder)",
-        "tp": r"tp @s [A-Za-z0-9_]{1,16}",
-        "give": r"give @s [a-z][a-z0-9_]{0,55} (?:[1-9]|[1-5][0-9]|6[0-4])",
-        "gamemode": r"gamemode (creative|survival|adventure) @s",
-        "skin": r"skin set [A-Za-z0-9_]{1,16}",
-        "locate": r"locate (structure|biome) [a-z][a-z0-9_]{0,55}",
-    }
+    t = " ".join(text.lstrip("/").split())
     parts = t.split()
-    if parts and parts[0] in ("fill", "setblock") and parts[0] in cfg.commands and cfg.allow_build:
-        if (
-            len(parts) != (9 if parts[0] == "fill" else 6)
-            or parts[-1] != "keep"
-            or not re.fullmatch(
-                r"(?:[a-z_]+_planks|[a-z_]+_log|stone|cobblestone|stone_bricks|glass|bricks|[a-z_]+_concrete)",
-                parts[-2],
-            )
-        ):
-            raise Refused("施工指令须指定整数坐标、普通建材，并以 keep 结尾。")
-        corners = [position(parts[i : i + 3], cfg, {}) for i in range(1, len(parts) - 2, 3)]
-        if math.prod(abs(a - b) + 1 for a, b in zip(corners[0], corners[-1], strict=True)) > cfg.max_blocks:
-            raise Refused("指令施工范围超出方块预算。")
-        return t
-    if not any(re.fullmatch(forms[k], t) for k in cfg.commands if k in forms):
-        raise Refused("不在已开启的安全指令模板内。")
+    if not parts:
+        raise Refused("指令不能为空。")
+    verb = parts[0].lower()
+    entries = {c.lower() for c in cfg.commands}
+    if entries:
+        if cfg.command_mode == "whitelist" and verb not in entries:
+            raise Refused(f"指令 {verb} 不在白名单内。")
+        if cfg.command_mode == "blacklist" and verb in entries:
+            raise Refused(f"指令 {verb} 已被黑名单禁止。")
     return t
-
 
 def validate(
     actions: Any, cfg: Settings, state: dict, me: str = "", admin: bool = False, marks: dict | None = None

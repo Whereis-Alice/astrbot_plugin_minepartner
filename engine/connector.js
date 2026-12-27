@@ -22,7 +22,7 @@ function validate (config) {
 }
 function checkTarget (cfg, target) {
   for (const key of ['host', 'port', 'username', 'auth']) ensure(cfg[key] === target[key], '面板与连接器的目标不一致，请核对地址、端口、账号和登录方式')
-  if (target.allow_commands !== true) cfg.commands = []
+  if (target.allow_commands !== true) { cfg.allow_commands = false; cfg.commands = [] }
   if (target.allow_storage !== true) cfg.allow_storage = false
 }
 function serve (config, home) {

@@ -236,11 +236,25 @@
     "default": false,
     "hint": "仅允许 AstrBot 管理员主动发送或确认指定模板。请遵守服规。"
   },
-  "command_types": {
-    "description": "指令白名单",
+  "command_mode": {
+    "description": "指令过滤模式",
     "type": "string",
-    "default": "time,weather",
-    "hint": "英文逗号分隔。可选 time,weather,tp,give,gamemode,skin,locate,fill,setblock。施工指令只允许普通建材和 keep 模式。仍受服务器权限限制。"
+    "default": "whitelist",
+    "options": [
+      "whitelist",
+      "blacklist"
+    ],
+    "labels": [
+      "白名单（仅允许名单内指令）",
+      "黑名单（禁止名单内指令）"
+    ],
+    "hint": "配合下方指令名单使用；无论选哪种模式，名单留空时均全部放行。"
+  },
+  "command_types": {
+    "description": "指令名单（留空则全开）",
+    "type": "string",
+    "default": "",
+    "hint": "逗号分隔指令名（不含斜杠），如 time,weather 或 stop,ban；留空表示不限制，允许所有指令。"
   },
   "auto_defend": {
     "description": "自动近身防御",

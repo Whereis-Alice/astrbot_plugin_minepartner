@@ -68,26 +68,18 @@ function visible (bot, target) {
   return !!target?.isValid && clearRay(bot, target.position.offset(0, Math.min((target.height || 1.8) * 0.65, 1.45), 0))
 }
 function runCommand (bot, cfg, text, admin) {
-  const verb = String(text).split(' ')[0]
-  ensure(admin === true && cfg.commands.includes(verb) && Object.hasOwn(COMMANDS, verb) && COMMANDS[verb].test(text) && !/[\r\n]/.test(text), '指令未授权')
-  if (verb === 'fill' || verb === 'setblock') {
-    const parts = text.split(' ')
-    const item = parts.at(-2)
-    ensure(cfg.allow_build && /^(?:[a-z_]+_planks|[a-z_]+_log|stone|cobblestone|stone_bricks|glass|bricks|[a-z_]+_concrete)$/.test(item) && Object.hasOwn(bot.registry.blocksByName, item), '仅允许普通建材')
-    const a = parts.slice(1, 4).map(Number)
-    const b = verb === 'fill' ? parts.slice(4, 7).map(Number) : a
-    ensure(a.reduce((n, v, i) => n * (Math.abs(v - b[i]) + 1), 1) <= cfg.max_blocks, '超过方块预算')
-    for (let i = 0; i < 8; i++) checkPoint(bot, cfg, a.map((v, axis) => (i >> axis) & 1 ? b[axis] : v))
-    for (const player of [bot.entity, ...Object.values(bot.players).map(p => p.entity)]) {
-      if (!player?.position) continue
-      const pos = player.position.floored()
-      ensure(![pos.y, pos.y + 1].some(y => [pos.x, y, pos.z].every((v, i) => v >= Math.min(a[i], b[i]) && v <= Math.max(a[i], b[i]))), '施工范围有玩家')
-    }
+  const cleanText = String(text || '').replace(/^\/+/, '').trim()
+  const verb = cleanText.split(/\s+/)[0]?.toLowerCase() || ''
+  ensure(admin === true && cfg.allow_commands !== false && verb && !/[\r\n]/.test(cleanText), '指令未授权')
+  const list = Array.isArray(cfg.commands) ? cfg.commands.map(c => String(c).trim().toLowerCase()).filter(Boolean) : []
+  const mode = cfg.command_mode === 'blacklist' ? 'blacklist' : 'whitelist'
+  if (list.length > 0) {
+    if (mode === 'whitelist') ensure(list.includes(verb), '指令不在白名单内')
+    if (mode === 'blacklist') ensure(!list.includes(verb), '指令已被黑名单禁止')
   }
-  if (verb === 'tp') ensure(findPlayer(bot, text.split(' ')[2]), '传送目标不在线')
-  if (verb === 'give') ensure(Object.hasOwn(bot.registry.itemsByName, text.split(' ')[2]) && !FORBIDDEN.test(text.split(' ')[2]), '物品不可用')
-  bot.chat('/' + text)
+  bot.chat('/' + cleanText)
 }
+
 function checkPoint (bot, cfg, pos) {
   ensure(Array.isArray(pos) && pos.length === 3 && pos.every(Number.isSafeInteger), '坐标格式无效')
   const { x, y, z } = bot.entity.position
