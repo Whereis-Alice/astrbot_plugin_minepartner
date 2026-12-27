@@ -26,6 +26,7 @@ from minepartner.native import (
     PROPOSE,
     QUERY,
     SAY,
+    SESSION,
     available,
     instructions,
     parse_plan,
@@ -1091,7 +1092,7 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_tool_and_ownership(self):
         self.assertFalse(available(self.s, OTHER, "帮忙采集"))
         names = available(self.s, GROUP, "你好吗")
-        self.assertEqual(names, {ACTION, QUERY, BUILD, SAY, GATHER, CRAFT, ITEMS, COMBAT})
+        self.assertEqual(names, {SESSION, ACTION, QUERY, BUILD, SAY, GATHER, CRAFT, ITEMS, COMBAT})
         self.assertNotIn(PROPOSE, names)
         self.assertIn(PROPOSE, available(self.s, ADMIN, "调到白天"))
         self.assertIn("Alex", instructions(self.s, GROUP, "你在矿洞吗", names))

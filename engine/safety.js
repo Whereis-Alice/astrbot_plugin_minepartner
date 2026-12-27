@@ -6,7 +6,7 @@ const AIR = new Set(['air', 'cave_air', 'void_air'])
 const DANGER = new Set(['lava', 'fire', 'soul_fire', 'magma_block', 'cactus', 'sweet_berry_bush', 'powder_snow', 'campfire', 'soul_campfire', 'wither_rose'])
 const HOSTILE = new Set(('zombie zombie_villager husk drowned skeleton bogged stray spider cave_spider witch ' +
   'creeper slime magma_cube blaze ghast pillager vindicator evoker vex ravager guardian elder_guardian phantom ' +
-  'silverfish endermite hoglin zoglin piglin_brute wither_skeleton shulker breeze warden').split(' '))
+  'silverfish endermite hoglin zoglin piglin_brute wither_skeleton shulker breeze warden ender_dragon wither enderman piglin zombified_piglin').split(' '))
 const FORBIDDEN = /(?:^|_)(?:tnt|fire|lava|water|command_block|bedrock|structure_block|jigsaw|barrier|portal|spawner|trial_spawner|end_crystal|spawn_egg|respawn_anchor|lightning_rod|sculk_shrieker|wither_skeleton_skull)(?:_|$)/
 const SENSITIVE = /(?:^|_)(?:chest|barrel|hopper|shulker_box|dispenser|dropper|crafter|beacon|furnace|brewing_stand|decorated_pot|vault|smoker|sign|bookshelf|spawner|bed|lectern|respawn_anchor|tnt|anvil|jukebox|lodestone|banner|budding_amethyst|end_portal_frame|bee_nest|beehive)(?:_|$)/
 const COMMANDS = {

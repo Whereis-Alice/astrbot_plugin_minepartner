@@ -21,6 +21,7 @@ from .minepartner.native import (
     PROPOSE,
     QUERY,
     SAY,
+    SESSION,
     TOOLS,
     Turn,
     available,
@@ -279,6 +280,15 @@ class MinePartner(Star):
             command(string): 一条已启用模板的指令，如 time set day 或 weather clear。
         """
         return await self._tool(event, PROPOSE, command)
+
+    @filter.llm_tool(name=SESSION)
+    async def minepartner_session(self, event: AstrMessageEvent, action: str = "status") -> str:
+        """控制自己加入或离开 Minecraft 服务器，或查看当前在线状态。
+
+        Args:
+            action(string): connect（进游戏）、disconnect（退游戏）或 status（查看在线状态）。
+        """
+        return await self._tool(event, SESSION, action)
 
     @filter.on_agent_done()
     async def measure_turn(self, event: AstrMessageEvent, run_context, response) -> None:

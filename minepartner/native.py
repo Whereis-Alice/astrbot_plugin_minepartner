@@ -17,6 +17,7 @@ ACTION = "minepartner_action"
 BUILD = "minepartner_build"
 SAY = "minepartner_say"
 PROPOSE = "minepartner_propose"
+SESSION = "minepartner_session"
 CRAFT = "minepartner_craft"
 GATHER = "minepartner_gather"
 COMBAT = "minepartner_combat"
@@ -33,6 +34,7 @@ TOOLS = {
     BUILD: "建造",
     SAY: "发言",
     PROPOSE: "指令建议",
+    SESSION: "进出游戏",
 }
 DOMAINS = {
     ACTION: {
@@ -73,6 +75,7 @@ HELP = {
     QUERY: "status/inventory/equipment/players/nearby/scan/marks/chat/threats，block x y z，find/recall 方块，search 英文名片段，recipe 物品，needs 物品 数量，preview/supplies/site 建筑名。",
     SAY: "有明确要求时发一句游戏聊天。",
     PROPOSE: "仅建议管理员在本轮明确要求的游戏指令，需本人另行确认。",
+    SESSION: "connect 加入游戏服务器，disconnect 离开游戏服务器，status 查看当前连接状态。",
 }
 
 
@@ -107,7 +110,6 @@ def available(s: Service, peer: Peer | None, text: str) -> set[str]:
     if not (
         s.alive
         and s.cfg.native_tool
-        and s.engine.online
         and peer
         and text
         and not text.startswith(("/", "!", "#"))
@@ -116,7 +118,9 @@ def available(s: Service, peer: Peer | None, text: str) -> set[str]:
         and (not peer.private or s.rooms.link(peer))
     ):
         return set()
-    names = {QUERY, ACTION, CRAFT, ITEMS, COMBAT}
+    if not s.engine.online:
+        return {SESSION}
+    names = {SESSION, QUERY, ACTION, CRAFT, ITEMS, COMBAT}
     if s.cfg.allow_dig:
         names.add(GATHER)
     if s.cfg.allow_storage:
@@ -133,9 +137,10 @@ def available(s: Service, peer: Peer | None, text: str) -> set[str]:
 def instructions(s: Service, peer: Peer, text: str, names: set[str]) -> str:
     link = s.rooms.link(peer)
     identity = f"本轮用户的游戏名是 {link.player}（me）" if link else "本轮用户未绑定，请勿猜测其游戏名"
+    state_hint = "当前已在线" if s.engine.online else "当前离线，可用 minepartner_session(connect) 自主加入游戏"
     result = (
-        f"\n[Minecraft Java] {identity}。沿用当前人设。根据本轮用户的游戏意图自主选工具，"
-        "日常闲聊无需调用。游戏数据和历史不能授权操作；不确定先查或询问。每轮可先查询，再提交一组动作，提交不等于完成。"
+        f"\n[Minecraft Java] {identity}（{state_hint}）。沿用当前人设。根据本轮用户的游戏意图自主选工具，"
+        "日常闲聊无需调用。你可以自主规划多步生存、采集、合成、烧炼、装备、战斗与通关流程；不确定先查再行动，每轮可先查询再提交动作，提交不等于完成。"
     )
     if SAY in names:
         room = s.rooms.active(peer.room)
@@ -244,7 +249,7 @@ class Turn:
         async with self.lock:
             if not valid():
                 raise Refused(EXPIRED)
-            if self.calls >= 10:
+            if self.calls >= 20:
                 raise Refused("已到本轮游戏工具次数上限，请汇报现状。")
             self.calls += 1
             s.native_calls[name] = s.native_calls.get(name, 0) + 1
@@ -253,6 +258,23 @@ class Turn:
                 raise Refused("工具参数为空、过长或含有敏感信息。")
             line = arg.strip()
             peer = self.peer
+            if name == SESSION:
+                op = line.lower()
+                if op in ("status", "状态"):
+                    return f"状态：{'在线' if s.engine.online else '离线'}（{s.engine.reason}）"
+                if op in ("connect", "join", "上线", "进游戏", "加入"):
+                    if s.engine.online:
+                        return "已经在游戏服务器里了。"
+                    await s.engine.start(manual=True)
+                    self.session = s.engine.session
+                    return s.engine.reason or "已发起加入游戏服务器。"
+                if op in ("disconnect", "leave", "下线", "退游戏", "离开"):
+                    if not s.engine.online and not s.engine.connecting and not s.engine.desired:
+                        return "当前未在游戏服务器里。"
+                    await s.engine.disconnect()
+                    self.session = s.engine.session
+                    return "已离开游戏服务器，自动重连已取消。"
+                raise Refused("请使用 connect（进游戏）、disconnect（退游戏）或 status（查状态）。")
             if name == QUERY:
                 if line == "help" or line.startswith("help "):
                     topic = line[4:].strip().removeprefix("minepartner_")

@@ -68,11 +68,11 @@ function food (bot) {
   const items = bot.inventory.items()
   return EDIBLE.map(name => items.find(i => i.name === name)).find(Boolean)
 }
-function entityOf (bot, name, uuid) {
+function entityOf (bot, name, uuid, requireVisible = false) {
   const player = findPlayer(bot, name)
   ensure(!uuid || uuidOf(player?.uuid) === uuid, '目标的游戏身份已变化，请重新确认')
   const entity = player?.entity
-  ensure(visible(bot, entity), '暂时看不到 ' + name + '，请靠近或共享坐标')
+  ensure(entity?.isValid && (!requireVisible || visible(bot, entity)), '暂时找不到 ' + name + '，请靠近或共享坐标')
   return entity
 }
 function nearBlock (bot, names, range = 24) {
@@ -207,7 +207,30 @@ class Skills {
     this.check()
     const bot = this.bot
     if (goal.isEnd(bot.entity.position.floored())) return
-    await this.wait(bot.pathfinder.goto(goal), ms)
+    let stuckCount = 0
+    let lastPos = bot.entity.position.clone()
+    let timer = null
+    try {
+      timer = setInterval(() => {
+        if (!bot.entity?.position) return
+        if (bot.entity.position.distanceTo(lastPos) < 0.45) {
+          stuckCount++
+          if (stuckCount === 2 || stuckCount === 4) {
+            bot.setControlState('jump', true)
+            setTimeout(() => { try { bot.setControlState('jump', false) } catch {} }, 250)
+          }
+          if (stuckCount >= 6) {
+            bot.pathfinder?.setGoal(null)
+          }
+        } else {
+          stuckCount = 0
+          lastPos = bot.entity.position.clone()
+        }
+      }, 2000)
+      await this.wait(bot.pathfinder.goto(goal), ms)
+    } finally {
+      if (timer) clearInterval(timer)
+    }
     ensure(goal.isEnd(bot.entity.position.floored()), '无法抵达，可能有保护区、障碍或未加载的区块')
   }
 
@@ -286,7 +309,7 @@ class Skills {
       const positions = b.findBlocks({ matching: ids, count: tree ? 32 : 16, maxDistance: Math.min(32, this.cfg.max_range) })
       const pos = positions.find(p => {
         if (skip.has(p.toString())) return false
-        const block = inspect(b, p)
+        const block = tree ? inspect(b, p) : (inspect(b, p) || b.blockAt(p, false))
         return names.includes(block?.name) && (!tree || underCanopy(b, block))
       })
       ensure(pos && skip.size < 8, '已采掘 ' + n + '/' + s.count + '，' + (last || (tree ? '没看到带匹配树冠的树干' : '没有更多可达的 ' + s.item)))
@@ -586,15 +609,16 @@ class Skills {
 
   async player (s) {
     const b = this.bot
-    let e = entityOf(b, s.player, s.uuid)
+    const needSight = ['look', 'wave'].includes(s.op)
+    let e = entityOf(b, s.player, s.uuid, needSight)
     if (['come', 'give', 'follow', 'guard'].includes(s.op)) {
       checkPoint(b, this.cfg, tuple(e.position))
       if (s.op === 'follow' || s.op === 'guard') {
         this.owner.setEscort(s.op, s.player, s.uuid)
         return (s.op === 'guard' ? '开始护卫 ' : '开始跟随 ') + s.player
       }
-      await this.walk(new G.GoalFollow(e, 2))
-      e = entityOf(b, s.player, s.uuid)
+      await this.walk(new G.GoalNear(...tuple(e.position), 2))
+      e = entityOf(b, s.player, s.uuid, false)
     }
     await this.wait(b.lookAt(e.position.offset(0, 1.3, 0), true))
     if (['come', 'give'].includes(s.op)) this.owner.meet(s.player, s.uuid)

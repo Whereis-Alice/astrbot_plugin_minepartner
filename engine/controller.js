@@ -2,7 +2,7 @@
 
 const { goals: G, Movements } = require('mineflayer-pathfinder')
 const { Vec3 } = require('vec3')
-const { DANGER, HOSTILE, ensure, findPlayer, readable, uuidOf, visible } = require('./safety')
+const { DANGER, HOSTILE, SENSITIVE, ensure, findPlayer, readable, uuidOf, visible } = require('./safety')
 const { resetSight, glance } = require('./perception')
 const { Skills, food, inventory, tuple } = require('./skills')
 
@@ -102,19 +102,33 @@ class Controller {
     const bot = this.bot
     resetSight(bot)
     const moves = new Movements(bot)
-    moves.canDig = false
-    moves.allow1by1towers = false
-    moves.allowParkour = false
+    moves.canDig = !!this.cfg.allow_dig
+    moves.allow1by1towers = !!this.cfg.allow_build
+    moves.allowParkour = true
+    moves.canSwim = true
+    moves.maxDropDown = 4
+    moves.canOpenDoors = true
     moves.scafoldingBlocks = []
-    moves.maxDropDown = 2
-    moves.canOpenDoors = false
+    if (moves.allow1by1towers) {
+      for (const name of ['dirt', 'cobblestone', 'cobbled_deepslate', 'netherrack']) {
+        const block = bot.registry.blocksByName[name]
+        if (block) moves.scafoldingBlocks.push(block.id)
+      }
+    }
+    if (moves.blocksCantBreak) {
+      for (const [name, block] of Object.entries(bot.registry.blocksByName || {})) {
+        if (block && (name === 'bedrock' || name === 'obsidian' || name === 'crying_obsidian' || SENSITIVE.test(name))) {
+          moves.blocksCantBreak.add(block.id)
+        }
+      }
+    }
     for (const name of DANGER) {
       const block = bot.registry.blocksByName[name]
       if (block) moves.blocksToAvoid.add(block.id)
     }
     bot.pathfinder.setMovements(moves)
-    bot.pathfinder.thinkTimeout = 2800
-    bot.pathfinder.tickTimeout = 14
+    bot.pathfinder.thinkTimeout = 4000
+    bot.pathfinder.tickTimeout = 25
     bot.pathfinder.searchRadius = this.cfg.max_range
     this.ready = true
     this.state()
@@ -194,7 +208,7 @@ class Controller {
 
   setEscort (mode, name, expected) {
     const p = findPlayer(this.bot, name)
-    ensure(p?.uuid && (!expected || uuidOf(p.uuid) === expected) && visible(this.bot, p.entity), '看不到跟随目标或身份已变化')
+    ensure(p?.uuid && (!expected || uuidOf(p.uuid) === expected) && p.entity?.isValid, '找不到跟随目标或身份已变化')
     this.scene = this.battle = this.attacker = this.pursuit = null
     this.escapedAt = 0
     this.lastScene = 0
@@ -274,7 +288,7 @@ class Controller {
   canStrike (e) {
     const b = this.bot
     if (!this.liveMob(e) || ['creeper', 'warden'].includes(e.name) || b.health <= this.cfg.retreat_hp ||
-        b.entity.position.distanceTo(e.position) >= 3.05 || !visible(b, e)) return false
+        b.entity.position.distanceTo(e.position) >= 3.35 || !visible(b, e)) return false
     const from = b.entity.position.offset(0, 1.55, 0)
     const aim = e.position.offset(0, Math.min(e.height * 0.65 || 0.8, 1.45), 0).minus(from)
     const len = aim.norm()
@@ -467,7 +481,12 @@ class Controller {
         this.lastPosition = b.entity.position.clone()
         this.stillSince = now
       }
-      if (target !== this.followEntity || (now - this.stillSince > 3500 && now - this.lastPath > 3100)) {
+      const stuck = now - this.stillSince > 2800 && now - this.lastPath > 2600
+      if (target !== this.followEntity || !b.pathfinder.goal || stuck) {
+        if (stuck) {
+          b.setControlState('jump', true)
+          setTimeout(() => { try { b.setControlState('jump', false) } catch {} }, 250)
+        }
         b.pathfinder.setGoal(new G.GoalFollow(target, range), true)
         this.followEntity = target
         this.lastPath = now
@@ -518,7 +537,8 @@ class Controller {
     if (this.defending || this.eating || ['attack', 'clear', 'retreat'].includes(this.job?.actions[this.job.index].op)) return
     const p = this.escort && findPlayer(b, this.escort.player)
     const partner = p && uuidOf(p.uuid) === this.escort.uuid ? p.entity : null
-    const target = partner?.isValid && pos.distanceTo(partner.position) <= this.cfg.max_range && visible(b, partner) ? partner : null
+    const inRange = partner?.isValid && pos.distanceTo(partner.position) <= this.cfg.max_range
+    const target = inRange && (this.escort?.mode !== 'nearby' || visible(b, partner)) ? partner : null
     if (this.escort?.mode === 'nearby' && (!target || now >= this.escort.until || pos.distanceTo(target.position) > 12)) {
       this.escort = this.scene = this.battle = this.attacker = null
       this.escapedAt = 0

@@ -556,42 +556,46 @@ test('scene cues use transitions and proximity, not a periodic speaker', () => {
     ['dusk', 'rain', 'diamond', 'hungry', 'calm', 'dawn', 'journey'])
 })
 
-test('walls and invalid entities prevent initial escort and player interactions', async () => {
+test('invalid entities prevent escort and walls still block look/wave', async () => {
   const { bot, c, hist } = setup()
   const blocked = () => ({ position: point(3) })
-  for (const op of ['follow', 'guard', 'come', 'look', 'wave', 'give']) {
+  for (const op of ['look', 'wave']) {
     bot.world.raycast = blocked
-    assert.throws(() => c.setEscort('guard', 'Alex', uuid), /看不到/)
     c.start({ id: op, actions: [{ op, player: 'Alex', uuid }] })
     await settle()
     const result = hist.filter(([k]) => k === 'result').at(-1)[1]
     assert.equal(result.id, op)
     assert.equal(result.ok, false)
-    assert.match(result.detail, /看不到/)
-    assert.equal(c.escort, null)
+    assert.match(result.detail, /找不到/)
   }
+  bot.world.raycast = blocked
+  c.setEscort('follow', 'Alex', uuid)
+  assert.equal(c.escort.mode, 'follow')
+  c.cancel('reset')
   bot.world.raycast = () => null
   bot.players.Alex.entity.isValid = false
-  assert.throws(() => c.setEscort('follow', 'Alex', uuid), /看不到/)
+  assert.throws(() => c.setEscort('follow', 'Alex', uuid), /找不到/)
   assert.equal(hist.some(([k, v]) => k === 'wave' || (k === 'goal' && v)), false)
 })
 
-test('following searches the last visible corner briefly and suspends on unseen identity changes', () => {
+test('following persists around corners and suspends on identity changes or out-of-range', () => {
   const { bot, c, tick, hist } = setup()
   c.setEscort('follow', 'Alex', uuid); tick()
   bot.world.raycast = () => ({ position: point(3) })
   bot.players.Alex.entity.position = point(16)
   tick()
-  assert.ok(c.escort.searching)
-  assert.equal(hist.filter(([op]) => op === 'goal').at(-1)[1].x, 8)
-  c.escort.seenAt -= 7000; tick()
-  assert.ok(c.escort.lost && !c.escort.searching)
+  assert.ok(c.followEntity && !c.escort.lost)
+  bot.players.Alex.entity.isValid = false
+  c.escort.seenAt -= 7000
+  tick()
+  assert.ok(c.escort.lost && !c.followEntity)
+  bot.players.Alex.entity.isValid = true
   bot.world.raycast = () => null
   tick()
   const at = hist.findIndex(([op, data]) => op === 'reaction' && data.kind === 'found')
   assert.equal(hist[at - 1][1].escort.lost, false)
   bot.players.Alex.uuid = 'c'.repeat(32); tick()
-  assert.ok(c.escort.lost && !c.escort.searching)
+  assert.ok(c.escort.lost && !c.escort.searching && !c.followEntity)
 })
 
 test('landmark memories distinguish visible, hidden, changed, unloaded, expired and other dimensions', () => {
