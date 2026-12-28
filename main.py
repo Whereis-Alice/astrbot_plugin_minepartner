@@ -9,6 +9,7 @@ from astrbot.api.star import Context, Star, StarTools
 from astrbot.api.web import json_response, request
 
 from .minepartner.dashboard import Dashboard
+from .minepartner.diagnostics import traced
 from .minepartner.native import (
     ACTION,
     BUILD,
@@ -84,7 +85,9 @@ class MinePartner(Star):
         self.config = config
         self.home = StarTools.get_data_dir(PLUGIN)
         # A mistyped login in AstrBot's generic editor must not lock the admin out of the plugin UI.
-        self.service = Service(context, Settings.from_dict(config, defer_login=True), self.home, self._send)
+        self.service = Service(
+            context, Settings.from_dict(config, defer_login=True), self.home, self._send, logger=self.logger
+        )
         self.panel = Dashboard(self.service, config)
 
     async def initialize(self) -> None:
@@ -107,6 +110,7 @@ class MinePartner(Star):
         filter.EventMessageType.GROUP_MESSAGE | filter.EventMessageType.PRIVATE_MESSAGE, priority=80
     )
     @filter.custom_filter(QQRoomFilter, priority=80)
+    @traced
     async def on_message(self, event: AstrMessageEvent) -> None:
         """Handle only QQ rooms that have opted in, plus the explicit /mp command."""
         peer = Peer.of(event)
@@ -124,9 +128,10 @@ class MinePartner(Star):
                 prefixed=bool(event.get_extra("_consumed_wake_prefix")),
             )
         except Refused as exc:
+            self.service.note("warning", "QQ 请求未完成 · " + str(exc))
             consumed, reply, mirror = True, str(exc), False
         except Exception as exc:  # noqa: BLE001 - never pass adapter errors or secrets to users.
-            self.logger.warning("MinePartner 消息处理失败 (%s)", type(exc).__name__)
+            self.service.note("error", "QQ 消息处理失败 · " + type(exc).__name__)
             consumed = bool(COMMAND.fullmatch(text))
             reply, mirror = "方块旅伴处理失败，请检查管理页。", False
         if mirror:
@@ -179,13 +184,20 @@ class MinePartner(Star):
         if hint not in (req.system_prompt or ""):
             req.system_prompt = (req.system_prompt or "") + hint
 
+    @traced
     async def _tool(self, event: AstrMessageEvent, name: str, arg: str, *, preview: bool = False) -> str:
         turn = event.get_extra(TOOL)
         if not isinstance(turn, Turn):
+            self.service.note("tool", f"{name} · 未获得本轮授权或已过期", level="warning")
             return EXPIRED
         try:
-            return await turn.call(self.service, event, name, arg, preview=preview)
+            source = "QQ 私聊" if turn.peer.private else "QQ 群聊"
+            self.service.note("tool", f"{source} · 模型调用 {name}")
+            result = await turn.call(self.service, event, name, arg, preview=preview)
+            self.service.note("tool", f"{name} · 结果已返回模型")
+            return result
         except Refused as exc:
+            self.service.note("tool", f"{name} · {exc}", level="warning")
             return str(exc)
         except Exception as exc:  # noqa: BLE001 - avoid leaking provider and adapter internals.
             self.service.note("warning", f"游戏工具 {name} 调用失败 · {type(exc).__name__}")
@@ -349,6 +361,7 @@ class MinePartner(Star):
     async def get_settings(self):
         return self._response(self.panel.settings())
 
+    @traced
     async def control(self):
         try:
             if (
@@ -356,11 +369,21 @@ class MinePartner(Star):
                 or len(await request.body()) > 32768
             ):
                 raise Refused("请发送不超过 32 KB 的 JSON 请求。")
-            return self._response(await self.panel.control(await request.json()))
+            body = await request.json()
+            if isinstance(body, dict) and body.get("op") in (
+                "action",
+                "resume",
+                "connect",
+                "disconnect",
+                "stop",
+            ):
+                self.service.note("control", "管理页 · " + body["op"])
+            return self._response(await self.panel.control(body))
         except Refused as exc:
+            self.service.note("warning", "管理页操作未完成 · " + str(exc))
             return self._response(error=str(exc))
         except Exception as exc:  # noqa: BLE001 - never pass adapter errors or secrets to users.
-            self.logger.warning("MinePartner 控制请求失败 (%s)", type(exc).__name__)
+            self.service.note("error", "管理页操作失败 · " + type(exc).__name__)
             return self._response(error="操作未完成，请检查插件状态。")
 
     async def terminate(self) -> None:

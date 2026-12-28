@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from .companion import FINISH, QUIET, addressed
+from .diagnostics import player_name, traced
 from .rooms import Journal, Peer
 from .settings import Refused
 
@@ -129,6 +130,7 @@ class Visitors:
         if not s.spawn(self.flush(peer, turn, cfg, s.engine.session, s.generation, self.floor)):
             self.cancel(uuid, private)
 
+    @traced
     async def flush(self, peer, turn, cfg, session, generation, floor):
         s, key = self.s, peer.room
         await asyncio.sleep(0.35)
@@ -169,6 +171,8 @@ class Visitors:
                 history = self.history.recent(key, cfg.history_lines, cfg.memory_minutes)
                 state = {k: s.engine.state[k] for k in ("time", "rain", "dimension") if k in s.engine.state}
                 state["dialogue"] = [f"{r.author}：{r.text}" for r in history]
+                channel = "MC 私信" if peer.private else "MC 公屏"
+                s.note("chat", f"{channel} · {player_name(peer.name)} · 访客模式，仅聊天，不执行动作")
                 with s.track_reply(peer, None, valid):
                     line, _ = await s.brain.think(peer, state, text, "visitor", guard=valid, spoken=spoken)
                 mention, turn.mention = turn.mention, False
@@ -177,6 +181,7 @@ class Visitors:
                     self.history.remember(key, "MC", peer.name, text)
                     self.history.remember(key, "旅伴", s.display_name, line)
                     s.companion.stats["visitors"] += 1
+                    s.note("chat", "访客回复已交给游戏引擎 · " + channel)
             except Refused as exc:
                 if valid() and s.journal.once(("visitor-error", str(exc)), 30):
                     s.note("warning", "游戏访客对话未发送 · " + str(exc))

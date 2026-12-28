@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from .diagnostics import engine_detail
 from .settings import Refused, Settings, clean
 
 ROOT = Path(__file__).resolve().parents[1] / "engine"
@@ -24,6 +25,7 @@ class Engine:
         self.cfg = cfg
         self.home = home
         self.receive = receive
+        self.on_event: Callable | None = None
         self.on_reset: Callable[[dict], None] | None = None
         self.on_chat: Callable[[dict], None] | None = None
         self.proc: asyncio.subprocess.Process | None = None
@@ -74,6 +76,17 @@ class Engine:
     def online(self) -> bool:
         return bool(self.active and self.state.get("online"))
 
+    def runtime_path(self) -> str:
+        """Use the operator's plugin-local Node without changing AstrBot's own PATH."""
+        private = self.home / "runtime" / "node" / "bin"
+        path = os.environ.get("PATH", os.defpath)
+        if (private / "node").is_file() and os.access(private / "node", os.X_OK):
+            return os.pathsep.join((str(private.resolve()), path))
+        return path
+
+    def runtime_executable(self, name: str) -> str | None:
+        return shutil.which(name, path=self.runtime_path())
+
     def status(self) -> dict:
         if self.login and self.login["until"] <= time.time():
             self.login = {}
@@ -86,7 +99,7 @@ class Engine:
             "connector": self.socket is not None,
             "login": self.login,
             "retry": max(0, int(self.next_try - time.monotonic())) if self.desired else 0,
-            "node": bool(shutil.which("node")),
+            "node": bool(self.runtime_executable("node")),
             "dependencies": all(
                 (ROOT / "node_modules" / name / "package.json").is_file()
                 for name in (
@@ -117,6 +130,8 @@ class Engine:
                     await self.receive(event, data)
                 except Exception as exc:  # noqa: BLE001 - keep the lifecycle reader alive.
                     self.reason = "处理游戏事件失败 · " + type(exc).__name__
+                    if self.on_event:
+                        self.on_event("error", self.reason)
 
     def enqueue(self, event: str, data: dict) -> None:
         # Keep a reserve for job results even under sustained player chat.
@@ -152,11 +167,6 @@ class Engine:
         self.state = {"online": False}
         self.login = {}
         self.reason = clean(reason, 160) or "已断开"
-        import logging
-
-        logging.getLogger("astrbot").warning(
-            f"[minepartner] 引擎断开: {self.reason} (failures={self.failures})"
-        )
         for fut in self.waiting.values():
             if not fut.done():
                 fut.set_exception(Refused("游戏连接已断开"))
@@ -180,8 +190,12 @@ class Engine:
             if manual:
                 self.failures = 0
             self.desired = True
+            if self.on_event:
+                self.on_event("connection", "正在连接游戏" if manual else f"开始第 {self.failures} 次重连")
             if self.cfg.transport == "connector" and self.socket is None:
                 self.reason = "等待内网连接器，设备上线后将自动加入"
+                if self.on_event:
+                    self.on_event("connection", self.reason)
                 return self.status()
             if self.proc:
                 await self._close()
@@ -220,8 +234,9 @@ class Engine:
                         }
                     }
                     env["MINEPARTNER_DATA"] = str(self.home)
+                    env["PATH"] = self.runtime_path()
                     self.proc = await asyncio.create_subprocess_exec(
-                        shutil.which("node") or "node",
+                        self.runtime_executable("node") or "node",
                         str(ROOT / "index.js"),
                         cwd=ROOT,
                         env=env,
@@ -267,7 +282,8 @@ class Engine:
             fut = self.waiting.get(msg["id"])
             if fut and not fut.done():
                 if msg.get("error"):
-                    fut.set_exception(Refused(clean(msg["error"], 180)))
+                    reason = engine_detail(msg["error"], "引擎拒绝请求，请检查当前游戏状态和引擎版本。")
+                    fut.set_exception(Refused(reason))
                 else:
                     fut.set_result(msg.get("result"))
             return
@@ -296,7 +312,7 @@ class Engine:
             else:
                 self.reason = "等待重生或切换维度"
         elif event == "end":
-            self._lost(data.get("reason", "连接结束"))
+            self._lost(engine_detail(data.get("reason"), "游戏连接已关闭"))
         elif event == "login":
             self.login = {
                 "code": clean(data.get("code"), 20),

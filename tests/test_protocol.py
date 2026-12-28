@@ -654,6 +654,30 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(svc.job)
         send.assert_not_called()
 
+        # The same player can pair in QQ DM only. No bridge, group, or model required.
+        peer = Peer('["demo","dm","one"]', "demo:FriendMessage:one", "qq_official", "one", "伙伴", True)
+        svc.rooms.request(peer)
+        svc.rooms.approve(peer.room)
+        player = await svc.engine.rpc("query", op="locatePlayer", player="Alex")
+        code = svc.rooms.issue(peer, player["name"], player["uuid"])
+        _, reply, _ = await svc.qq(peer, "/mp confirm " + code, "pair")
+        self.assertIn("QQ 私聊", reply)
+        await self._inject("player", "爱丽丝跟着我")
+        await wait_for(lambda: (svc.engine.state.get("escort") or {}).get("mode") == "follow")
+        await wait_for(lambda: any("跟着你" in p.get("public", "") for p in self.packets))
+        self.assertEqual(svc.engine.state["escort"]["player"], "Alex")
+        await self._inject("dm", "保护我")
+        await wait_for(lambda: any("帮你看着" in p.get("command", "") for p in self.packets))
+        self.assertEqual(svc.engine.state["escort"]["mode"], "guard")
+        svc.cfg = svc.brain.cfg = replace(cfg, private_public_mode="whisper")
+        await svc.close_public_channels()
+        await self._inject("player", "爱丽丝，跟我走")
+        await wait_for(lambda: any("跟着你" in p.get("command", "") for p in self.packets))
+        self.assertEqual(
+            [x["public"] for x in self.packets if "public" in x], [*replies[:2], "好，我跟着你。"]
+        )
+        self.assertEqual(model.await_count, 3)
+
     async def test_vanilla_without_bridge(self):
         e = await self.laboratory(version="1.21.1")
         self.assertFalse(e.cfg.paper_channel or e.cfg.legacy_chat)
@@ -734,6 +758,66 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
             self.packets,
         )
         self.assertEqual((await e.rpc("query", op="inventory")).get("wooden_pickaxe"), 1)
+
+    async def _door_route(self, version, mode, follow=False):
+        e = await self.laboratory(version, follow_distance=1)
+        for z in range(3, 8):
+            if z != 5:
+                for y in range(64, 67):
+                    await self._inject("resource", f"bedrock 10 {y} {z}")
+        await self._inject("door", "oak_door " + mode)
+        await asyncio.sleep(0.3)
+        action = {"op": "follow", "player": "Alex"} if follow else {"op": "go", "pos": [14, 64, 5]}
+        await e.rpc("action", id="door", actions=[action])
+        try:
+            await wait_for(lambda: any(p.get("moved", 0) > 12 for p in self.packets), 13)
+        except TimeoutError:
+            self.fail((self.events[-8:], self.packets[-12:], await e.rpc("state")))
+        clicks = [p for p in self.packets if "clickDoor" in p]
+        self.assertEqual(len(clicks), 0 if mode == "open" else 1, clicks)
+        self.assertFalse(any("attemptedDig" in p for p in self.packets))
+        crossing = [p for p in self.packets if "step" in p and 10 < p["step"][0] < 11]
+        self.assertTrue(crossing, self.packets)
+        for p in crossing:
+            if mode == "deny":
+                self.assertFalse(3 <= p["step"][2] < 8, p)
+            else:
+                self.assertTrue(p["doorOpen"] and 5 <= p["step"][2] < 6, p)
+
+    async def test_follow_opens_wooden_door_once_1201(self):
+        await self._door_route("1.20.1", "closed", True)
+
+    async def test_walk_opens_wooden_door_once_12111(self):
+        await self._door_route("1.21.11", "closed")
+
+    async def test_open_door_is_not_toggled(self):
+        await self._door_route("1.20.1", "open")
+
+    async def test_protected_door_replans_without_digging(self):
+        await self._door_route("1.21.11", "deny")
+
+    async def _avoid_hazard(self, version, name):
+        e = await self.laboratory(version, follow_distance=1)
+        await self._inject("route", "")
+        for x in (10, 11):
+            await self._inject("resource", f"{name} {x} 63 5")
+        await asyncio.sleep(0.3)
+        await e.rpc("action", id="hazard", actions=[{"op": "follow", "player": "Alex"}])
+        await wait_for(lambda: any(p.get("moved", 0) > 12.2 for p in self.packets), 12)
+        steps = [p["step"] for p in self.packets if "step" in p and 10 <= p["step"][0] < 12]
+        self.assertTrue(steps)
+        self.assertTrue(all(not 5 <= z < 6 for _, _, z in steps), steps)
+        self.assertFalse(any("attemptedDig" in p for p in self.packets))
+        hazard = "岩浆块" if name == "magma_block" else "熔岩"
+        self.assertTrue(
+            any(kind == "notice" and hazard in data["text"] for kind, data in self.events), self.events[-5:]
+        )
+
+    async def test_follow_avoids_magma_blocks_1201(self):
+        await self._avoid_hazard("1.20.1", "magma_block")
+
+    async def test_follow_avoids_lava_12111(self):
+        await self._avoid_hazard("1.21.11", "lava")
 
     async def test_melee_behind_cover_and_death(self):
         e = await self.laboratory(auto_defend=False)

@@ -21,6 +21,18 @@ const items = ['oak_log', 'oak_planks', 'glass', 'cobblestone', 'stone_bricks', 
 const Item = require('prismarine-item')(version)
 const stacks = items.map(name => new Item(data.itemsByName[name].id, data.itemsByName[name].stackSize))
 const placed = new Map()
+let door, recordRoute = false
+function setDoor (open) {
+  const Block = require('prismarine-block')(version)
+  const { name, x, z } = door
+  for (const half of ['lower', 'upper']) {
+    const location = new Vec3(x, half === 'lower' ? 64 : 65, z)
+    const block = Block.fromProperties(data.blocksByName[name].id, { facing: 'east', open, half, hinge: 'left', powered: false }, 0)
+    placed.set(location.toString(), name)
+    peer.write('block_change', { location, type: block.stateId })
+  }
+  door.open = open
+}
 const directions = [[0,-1,0],[0,1,0],[0,0,-1],[0,0,1],[-1,0,0],[1,0,0]]
 function giveItems (raw = false) {
   const slots = Array(46).fill(null)
@@ -104,6 +116,11 @@ server.on('playerJoin', client => {
   client.on('held_item_slot', packet => { hotbar = packet.slotId })
   client.on('block_place', packet => {
     const loc = packet.location
+    if (door && loc.x === door.x && loc.z === door.z && [64, 65].includes(loc.y)) {
+      out({ clickDoor: door.name, open: door.open })
+      if (!door.denied && door.name !== 'iron_door') setTimeout(() => { if (peer) setDoor(!door.open) }, 220)
+      return
+    }
     if (placed.get(new Vec3(loc.x, loc.y, loc.z).toString()) === 'crafting_table' && version === '1.20.4') {
       out({ openedTable: true })
       client.write('open_window', { windowId: 1, inventoryType: 12, windowTitle: chatComponent('Workbench') })
@@ -125,6 +142,7 @@ server.on('playerJoin', client => {
   client.on('block_dig', packet => {
     const { x, y, z } = packet.location
     const key = new Vec3(x,y,z).toString()
+    if (recordRoute && packet.status === 0) out({ attemptedDig: key })
     if (packet.status === 2 && placed.has(key)) {
       const block = placed.get(key)
       if (denied) {
@@ -148,6 +166,9 @@ server.on('playerJoin', client => {
   client.on('custom_payload', p => { if (p.channel === 'minecraft:register') out({ registration: p.data.toString() }) })
   client.on('position', p => { if (p.x > 9.5) out({ moved: p.x }) })
   client.on('position_look', p => { if (p.x > 9.5) out({ moved: p.x }) })
+  for (const name of ['position', 'position_look']) client.on(name, p => {
+    if (recordRoute) out({ step: [p.x, p.y, p.z], doorOpen: door?.open })
+  })
   client.on('end', () => { if (peer === client) peer = null; out({ left: true }) })
   client.on('error', e => out({ error: e.message }))
   out({ joined: client.username })
@@ -156,6 +177,13 @@ const input = require('node:readline').createInterface({ input: process.stdin })
 input.on('line', line => {
   const { op, text } = JSON.parse(line)
   if (!peer) return
+  if (op === 'route') { recordRoute = true; return }
+  if (op === 'door') {
+    const [name, mode] = text.split(' ')
+    door = { name, x: 10, z: 5, denied: mode === 'deny' }
+    recordRoute = true
+    return setDoor(mode === 'open')
+  }
   if (op === 'denyDig') { denied = true; return }
   if (op === 'forest') {
     woodland = workshopOnly = true

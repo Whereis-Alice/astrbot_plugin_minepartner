@@ -42,7 +42,16 @@
       </div>
       <div class="stack">
         <article class="card"><div class="heading"><h2><i data-icon="spark"></i>模型用量</h2><button class="link" data-nav="report">查看明细 <i data-icon="arrow"></i></button></div><div id="usage"></div></article>
-        <article class="card grow"><div class="heading"><h2><i data-icon="clock"></i>旅途记录</h2><small>最近 50 条</small></div><ol id="events"></ol></article>
+        <article class="card grow" id="logCard">
+          <div class="heading"><h2><i data-icon="clock"></i>旅途记录</h2><small id="logCount">最近 200 条</small></div>
+          <div class="row logFilters">
+            <select id="logFilter" aria-label="筛选旅途记录"><option value="all">全部日志</option><option value="issue">仅异常</option><option value="action">动作与工具</option><option value="model">模型</option><option value="chat">对话</option><option value="system">连接与设置</option></select>
+            <input id="logSearch" type="search" autocomplete="off" placeholder="玩家、动作或编号" aria-label="搜索旅途记录">
+            <button type="button" class="link" id="logPause" aria-pressed="false">暂停刷新</button>
+          </div>
+          <ol id="events" aria-label="旅途记录，最新在前"></ol>
+          <div class="row between logFooter"><small>点编号查看同一次请求</small><button class="link" id="logReset" type="button">清除筛选</button></div>
+        </article>
       </div>
     </div>
   </section>
@@ -60,7 +69,11 @@
   <section id="chat" hidden>
     <h1>会话与角色</h1><p>其他玩家在游戏里可以直接点名或私信聊天。要同步 QQ、认出同一个人或安排任务，再按下面三步配对。每个世界同时启用一个公开群。</p>
     <article class="card"><h2><i data-icon="chat"></i>连接 QQ 与游戏</h2>
-      <div class="steps"><div><b>01　申请接入</b><p>在目标群或私聊发送 <code>/mp apply</code>，然后在这里审批。</p></div><div><b>02　验证身份</b><p>双方在线后发送 <code>/mp bind 游戏名</code>，用游戏私信中的验证码在原会话确认。</p></div><div><b>03　一起出发</b><p>照常和角色说「过来陪我一会儿」。在游戏里可以喊人设名或游戏名。</p></div></div>
+      <div class="steps"><div><b>01　申请接入</b><p>想连群就在群里发 <code>/mp apply</code>，只连自己就发 QQ 私聊。然后在这里审批。</p></div><div><b>02　验证身份</b><p>在同一个 QQ 会话发 <code>/mp bind 游戏名</code>，再发 <code>/mp confirm 六位码</code>。验证码在游戏私信里。</p></div><div><b>03　一起出发</b><p>发 <code>/mp whoami</code> 查看绑定位置和回复方式。公屏试试喊「旅伴名，跟着我」。</p></div></div>
+    </article>
+    <article class="card"><h2><i data-icon="chat"></i>游戏里怎么回复</h2>
+      <p>在群里完成配对，公屏点名就走群。只在 QQ 私聊配对的玩家可以用下面的方式。两边都配对时，有控制权的群优先。游戏私信只回本人。</p>
+      <form id="chatForm" class="fields"></form>
     </article>
     <div id="requests"></div><div id="rooms" class="stack"></div>
   </section>
@@ -70,8 +83,11 @@
         <article class="card"><div class="row between"><h2>本次运行 · 插件直调</h2><button class="link" data-nav="report">历史用量 <i data-icon="arrow"></i></button></div><div id="modelUsage"></div></article></div>
       <aside class="stack"><article class="card"><div class="row between"><h2>聊天工具</h2><small id="registered"></small></div>
         <p id="toolStatus"></p><div id="tools"></div>
-        <p>公屏叫角色的名字，或在游戏里发私信，其他玩家也能直接聊天。访客不能控制角色。</p><p>绑定后，照常在 QQ 问「你还有面包吗？有就给我两块」。模型可以先查背包，再把面包带给你。</p>
+        <p>公屏叫角色的名字，或在游戏里发私信，其他玩家也能直接聊天。访客不能控制角色。<button class="link" data-nav="chat">设置游戏回复方式</button></p><p>绑定后，照常在 QQ 问「你还有面包吗？有就给我两块」。模型可以先查背包，再把面包带给你。</p>
         <p>这里显示 AstrBot 的全局注册状态和调用次数。若人设指定了工具列表，请勾选需要的工具，并使用支持工具调用的模型。</p>
+      </article><article class="card"><h2>模型请求记录</h2>
+        <p>每个用途分别显示最近一次主模型和备用模型的结果。这里仅记录插件直调，不含 QQ 日常聊天。</p>
+        <div id="modelResults"></div>
       </article><article class="card"><div class="row between"><h2>世界树联动</h2><small id="loreStatus"></small></div>
         <div id="loreStats"></div>
         <p>本次运行的游戏请求会按玩家和频道分别匹配世界树。游戏不继承 QQ 群、用户或管理员专属条目。QQ 对话沿用 AstrBot 原有流程。</p>

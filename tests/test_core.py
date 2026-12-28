@@ -10,12 +10,13 @@ import unittest
 from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, patch
 
 from minepartner.brain import Brain
 from minepartner.dashboard import Dashboard
+from minepartner.diagnostics import Diagnostics, describe, engine_detail, tracing
 from minepartner.engine import Engine
-from minepartner.intent import command, decode, design, local, local_plan, validate
+from minepartner.intent import command, decode, design, local, local_plan, model_actions, validate
 from minepartner.native import (
     ACTION,
     BUILD,
@@ -145,6 +146,99 @@ def bind(rooms, peer=GROUP):
 
 
 class ConfigTests(unittest.TestCase):
+    def test_model_action_dialects_pass_the_same_checks(self):
+        raw = [
+            {"type": "collect", "item": "logs"},
+            {"action": " FoLLow ", "target": "me"},
+            {"name": "make", "parameters": {"item": "wooden_pickaxe", "count": 2}},
+            {"op": "BUILD", "args": {"name": "camp"}},
+            {"op": "clear", "type": "clear", "params": {"target": "zombie", "count": 1}},
+            {"action": "go", "arguments": {"target": [3, 64, 4]}},
+        ]
+        plan = model_actions({"actions": raw})
+        self.assertEqual(raw[0]["type"], "collect")
+        self.assertEqual(
+            validate(plan, Settings(), STATE, "Alex"),
+            [
+                {"op": "collect", "item": "logs", "count": 1},
+                {"op": "follow", "player": "Alex"},
+                {"op": "make", "item": "wooden_pickaxe", "count": 2},
+                {"op": "build", "name": "camp"},
+                {"op": "clear", "mob": "zombie", "count": 1},
+                {"op": "go", "pos": [3, 64, 4]},
+            ],
+        )
+        self.assertEqual(parse_plan(GATHER, json.dumps(raw[0])), plan[:1])
+        self.assertEqual(parse_plan(ACTION, json.dumps({"actions": raw})), plan)
+        with self.assertRaises(Refused):
+            parse_plan(GATHER, '{"action":"command","text":"op Alex"}')
+        with self.assertRaises(Refused):
+            parse_plan(CRAFT, json.dumps(raw[0]))
+        for cfg in (Settings(allow_dig=False), Settings(allow_build=False)):
+            with self.assertRaises(Refused):
+                validate(plan, cfg, STATE, "Alex")
+
+    def test_ambiguous_model_plans_are_rejected_without_echo(self):
+        for bad in (
+            {"op": "follow", "type": "stop"},
+            {"type": "follow", "player": "Alex", "target": "Steve"},
+            {"name": "build"},
+            {"op": "wait", "params": {"seconds": 2}, "seconds": 3},
+            {"op": "jump", "parameters": {"op": "command"}},
+            {"op": "jump", "args": {}, "parameters": {}},
+            {"op": "jump", "args": {"args": {}}},
+            {"op": "jump", "args": {"admin": True}},
+            {"op": "follow", "target": None},
+            {"action": "follow", "uuid": UUID},
+            {"op": "follow", "name": "guard"},
+            {"op": "clear", "target": ""},
+            {"op": "/op ConfidentialUser"},
+            {"action": {}},
+            [],
+            {},
+            None,
+        ):
+            with self.subTest(bad=bad), self.assertRaisesRegex(Refused, "第 2 步") as caught:
+                model_actions({"actions": [{"op": "jump"}, bad]})
+            self.assertNotIn("ConfidentialUser", str(caught.exception))
+        with self.assertRaisesRegex(Refused, "重复字段"):
+            decode('{"actions":[{"op":"jump","op":"stop"}]}')
+        with self.assertRaisesRegex(Refused, "截断"):
+            decode('{"actions":[{"op":"jump"}')
+        with self.assertRaisesRegex(Refused, "第 2 步"):
+            validate([{"op": "jump"}, {"op": "collect"}], Settings(), STATE)
+        for wrapper in ({"actions": {}}, {"type": "follow"}, {"action": {"op": "follow"}}):
+            with self.assertRaises(Refused):
+                model_actions(wrapper)
+
+    def test_two_log_sinks_are_identical_and_exclude_sensitive_contents(self):
+        logger = Mock()
+        diag = Diagnostics(logger)
+        invalid = "https://private.invalid/secret abk_" + "a" * 23
+        with tracing("T123456"):
+            diag.record("warning", f"{invalid} {UUID} /mp approve 1af3cf {GROUP.umo} 验证码 123456")
+        event = diag.events[0]
+        self.assertEqual(event["trace"], "T123456")
+        fmt, prefix, text = logger.warning.call_args.args
+        self.assertIn("[MinePartner][警告][T123456]", fmt % (prefix, text))
+        self.assertEqual(text, event["text"])
+        for word in ("https", "private.invalid", "abk_", UUID, "1af3cf", GROUP.umo, "123456"):
+            self.assertNotIn(word, text)
+        self.assertEqual(describe([{"op": "command", "text": "op PrivateUser"}]), "发送指令")
+        self.assertEqual(describe([{"op": "go", "pos": [2, 64, 2]}]), "前往坐标")
+        self.assertEqual(engine_detail("未知 " + invalid, "无法公开"), "无法公开")
+        self.assertEqual(
+            engine_detail("施工停在 4/8，起点 (1, 64, 1)，缺少相邻的支撑方块 (2, 2, 2)", ""),
+            "施工停在 4/8，缺少相邻的支撑方块",
+        )
+        self.assertEqual(
+            engine_detail("已确认 1/3，未确认采掘结果，已停手。请检查领地权限或目标位置 1 64 1", ""),
+            "已确认 1/3，未确认采掘结果，已停手。请检查领地权限或目标位置",
+        )
+        for i in range(230):
+            diag.record("task", str(i))
+        self.assertEqual((len(diag.events), diag.events[0]["text"]), (200, "229"))
+
     def test_schema_covers_all_defaults(self):
         schema = json.loads((Path(__file__).resolve().parents[1] / "_conf_schema.json").read_text("utf8"))
         self.assertEqual({k: v["default"] for k, v in schema.items()}, asdict(Settings()))
@@ -1442,6 +1536,105 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(any(args.get("autonomous") for _, args in self.s.engine.sent))
                 self.assertEqual(self.s.cfg.autonomy_mode, "assist")
 
+    async def test_public_call_recognizes_private_binding_without_a_model_or_group(self):
+        self.s.rooms.forget(GROUP.room)
+        peer = replace(PRIVATE, platform="qq_official")
+        link = bind(self.s.rooms, peer)
+        self.s.cfg = self.s.brain.cfg = replace(self.cfg, alias="旅伴", max_calls_hour=0, visitor_chat=False)
+        self.assertIsNone(local("你在跟着我吗？"))
+        self.assertIsNone(local("砍一根木头？"))
+        self.chat("旅伴跟着我？", name="NewName", uuid=UUID.upper())
+        await self.drain()
+        self.assertEqual(self.s.job.peer.platform, "minecraft")
+        self.assertEqual(link.player, "NewName")
+        action = self.s.job.actions[0]
+        self.assertEqual((action["op"], action["player"], action["uuid"]), ("follow", "NewName", link.uuid))
+        self.assertEqual(self.spoken()[-1]["recipient"], "NewName")
+        self.assertEqual(self.spoken()[-1]["uuid"], link.uuid)
+        self.assertNotIn(PRIVATE.room, self.s.companion.windows)
+        self.chat("保护我", name="Another", uuid="f" * 32)
+        await self.drain()
+        self.assertEqual(self.s.job.actions[0]["op"], "follow")
+        self.chat("!mp guard", name="NewName")
+        await self.drain()
+        self.assertEqual(self.s.job.actions[0]["op"], "guard")
+        self.chat("Scout，停下", name="NewName")
+        await self.drain()
+        self.assertIsNone(self.s.job)
+        self.ctx.llm_generate.assert_not_called()
+        self.assertTrue(all(msg["recipient"] == "NewName" and "to" not in msg for msg in self.spoken()))
+        self.send.assert_not_awaited()
+
+    async def test_private_grant_on_public_chat_keeps_dialogue_and_receipts_private(self):
+        self.s.rooms.unlink(GROUP.room, GROUP.uid)
+        bind(self.s.rooms, PRIVATE)
+        self.s.cfg = self.s.brain.cfg = replace(self.cfg, private_public_mode="whisper")
+        self.s.journal.remember(PRIVATE.room, "QQ", PRIVATE.name, "私下商量的地点")
+        self.ctx.respond('{"say":"去私下商量的地点","actions":[{"op":"follow"}]}')
+        self.chat("普通公屏聊天")
+        self.chat("树精，出发的时候能陪我一起走吗")
+        self.chat("大家吃了没")
+        await self.drain()
+        self.assertEqual(self.s.job.peer, PRIVATE)
+        self.assertEqual(self.s.job.actions[0]["op"], "follow")
+        self.assertFalse(self.s.job.peer.admin)
+        self.ctx.llm_generate.assert_awaited_once()
+        prompt = self.ctx.llm_generate.await_args.kwargs["prompt"]
+        self.assertIn("私下商量的地点", prompt)
+        self.assertNotIn("普通公屏聊天", prompt)
+        self.assertNotIn("大家吃了没", prompt)
+        self.assertEqual([msg["to"] for msg in self.spoken()], ["Alex"])
+        self.assertNotIn("私下商量", str(self.s.journal.lines[GROUP.room]))
+        self.assertNotIn("普通公屏聊天", str(self.s.journal.lines[PRIVATE.room]))
+        self.assertNotIn("大家吃了没", str(self.s.journal.lines[PRIVATE.room]))
+        for call in self.send.await_args_list:
+            if call.args[0] == GROUP.umo:
+                self.assertNotIn("私下商量", call.args[1])
+            if call.args[0] == PRIVATE.umo:
+                self.assertNotIn("普通公屏聊天", call.args[1])
+                self.assertNotIn("大家吃了没", call.args[1])
+
+    async def test_public_call_prefers_group_once_even_when_private_grant_was_active(self):
+        self.s.rooms.forget(GROUP.room)
+        bind(self.s.rooms, PRIVATE)
+        bind(self.s.rooms, GROUP)
+        self.s.active_peer = PRIVATE
+        self.chat("Scout，跟着我")
+        await self.drain()
+        self.assertEqual(self.s.job.peer, GROUP)
+        self.assertEqual([op for op, _ in self.s.engine.sent].count("action"), 1)
+        self.assertNotIn(PRIVATE.room, self.s.journal.lines)
+        self.assertNotIn("to", self.spoken()[0])
+        self.assertTrue(all(call.args[0] == GROUP.umo for call in self.send.await_args_list))
+
+    async def test_public_private_grant_requires_live_link_and_permission_and_never_qq_admin(self):
+        self.s.rooms.forget(GROUP.room)
+        bind(self.s.rooms, replace(PRIVATE, admin=True))
+        self.ctx.respond('{"say":"你好","actions":[{"op":"follow"}]}')
+        self.chat("Scout，跟着我", uuid="")
+        self.chat("Scout，跟着我", uuid="a" * 32)
+        await self.drain()
+        self.assertEqual(self.spoken()[-1]["recipient"], "Alex")
+        self.assertNotIn(PRIVATE.room, self.s.journal.lines)
+        self.s.cfg = self.s.brain.cfg = replace(self.cfg, visitor_chat=False)
+        for i, settings in enumerate(
+            (("off", "bound", True), ("prefix", "admin", True), ("all", "bound", False))
+        ):
+            self.s.rooms.edit(PRIVATE.room, *settings)
+            self.chat(("Scout，跟着我", "Scout，保护我", "!mp follow")[i])
+            await self.drain()
+        self.assertNotIn(PRIVATE.room, self.s.journal.lines)
+        self.s.rooms.edit(PRIVATE.room, "prefix", "bound", True)
+        self.chat("!mp cmd time set day")
+        await self.drain()
+        self.assertEqual(self.spoken()[-1]["recipient"], "Alex")
+        self.chat("树精，跟我走")
+        await self.s.unlink(PRIVATE.room, PRIVATE.uid)
+        self.chat("Scout，跟我走")
+        await self.drain()
+        self.assertFalse(any(op == "action" for op, _ in self.s.engine.sent))
+        self.assertIsNone(self.s.owner)
+
     async def test_origin_and_direct_messages(self):
         bind(self.s.rooms, PRIVATE)
         self.s.game_chat({"player": "Alex", "uuid": UUID, "text": "森林里有狼"})
@@ -1621,6 +1814,98 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         await self.drain()
         self.send.assert_not_awaited()
         self.assertIn("大家好", await self.s.handle(GROUP, "log"))
+
+    async def test_model_plans_from_game_reach_engine_with_one_trace(self):
+        self.ctx.respond('{"actions":[{"action":"FOLLOW","arguments":{"target":"me"}}]}')
+        self.chat("Scout，咱们沿着河一直走好不好")
+        await self.drain()
+        job = self.s.job
+        self.assertEqual(job.actions[0]["player"], "Alex")
+        self.assertTrue(job.actions[0].get("uuid"))
+        await self.s.on_engine("notice", {"id": job.id, "text": "门已打开，继续通行"})
+        await self.s.on_engine("result", {"id": job.id, "ok": True, "index": 0})
+        related = [n for n in self.s.notes if n["trace"] == job.trace]
+        self.assertTrue(job.trace)
+        messages = "\n".join(n["text"] for n in related)
+        for part in ("MC 公屏", "已兼容动作字段", "引擎已接单", "跟随 Alex", "已完成", "门已打开"):
+            self.assertIn(part, messages)
+        self.assertNotIn("沿着河", messages)
+        self.assertNotIn(UUID, messages)
+        self.assertNotIn(GROUP.uid, messages)
+
+    async def test_bad_second_step_never_starts_first_and_explains_the_failure(self):
+        self.ctx.respond('{"actions":[{"op":"jump"},{"type":"collect"}]}')
+        self.chat("Scout，咱们一起摘点东西吧")
+        await self.drain()
+        self.assertFalse(any(k == "action" for k, _ in self.s.engine.sent))
+        self.assertTrue(any("第 2 步" in n["text"] and n["level"] == "warning" for n in self.s.notes))
+        self.assertIn("第 2 步", self.spoken()[-1]["text"])
+
+    async def test_timeout_modes_and_backup_billing(self):
+        brain = self.s.brain
+        brain.cfg = replace(self.cfg, model_timeout=0, scene_timeout=900, fallback_provider="backup")
+        ok = self.ctx.llm_generate.return_value
+        self.ctx.llm_generate.side_effect = [TimeoutError("private endpoint"), ok]
+        with patch("minepartner.brain.asyncio.timeout", wraps=asyncio.timeout) as timeout:
+            _, steps = await brain.think(GROUP, STATE, "散步", "game")
+            self.assertEqual([c.args[0] for c in timeout.call_args_list], [None, None])
+        self.assertEqual(steps, [{"op": "follow"}])
+        attempts = [c.kwargs for c in self.ctx.llm_generate.await_args_list]
+        self.assertEqual([a["chat_provider_id"] for a in attempts], ["actor", "backup"])
+        for key in ("system_prompt", "prompt"):
+            self.assertEqual(attempts[0][key], attempts[1][key])
+        self.assertEqual(brain.usage()["hour"], 2)
+        self.assertEqual(brain.latest["game"]["result"], "供应商请求超时")
+        self.assertEqual(brain.latest["game/backup"]["result"], "已回复")
+        self.assertNotIn("private endpoint", str(self.s.notes))
+        self.ctx.respond("SKIP")
+        with patch("minepartner.brain.asyncio.timeout", wraps=asyncio.timeout) as timeout:
+            self.assertFalse(await brain.scene(GROUP, STATE, "雨", lambda: True))
+            self.assertEqual(timeout.call_args.args, (900,))
+        self.assertEqual(brain.usage()["scene_hour"], 1)
+        self.assertEqual(sum(r["records"] for r in self.s.ledger.report(1)["rows"]), 3)
+
+    async def test_local_timeout_cancellation_duplicate_provider_and_invalidated_turn(self):
+        brain = self.s.brain
+        brain.cfg = replace(self.cfg, model_timeout=1, fallback_provider="actor")
+
+        async def slow(**kwargs):
+            await asyncio.sleep(3)
+
+        self.ctx.llm_generate.side_effect = slow
+        with self.assertRaisesRegex(Refused, "插件等待超时"):
+            await brain.think(GROUP, STATE, "一起散步", "game")
+        self.assertEqual(self.ctx.llm_generate.await_count, 1)
+        brain.cfg = replace(self.cfg, fallback_provider="backup")
+        self.ctx.llm_generate.side_effect = asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError):
+            await brain.think(GROUP, STATE, "一起散步", "game")
+        self.assertEqual(self.ctx.llm_generate.await_count, 2)
+        self.assertFalse(brain.busy)
+        current = True
+
+        async def revoke(**kwargs):
+            nonlocal current
+            current = False
+            raise TimeoutError
+
+        self.ctx.llm_generate.side_effect = revoke
+        with self.assertRaisesRegex(Refused, "本轮对话已结束"):
+            await brain.think(GROUP, STATE, "一起散步", "game", guard=lambda: current)
+        self.assertEqual(self.ctx.llm_generate.await_count, 3)
+        self.assertNotIn("game/backup", brain.latest)
+
+    async def test_wire_errors_are_classified_before_reaching_user_or_logs(self):
+        engine = Engine(self.cfg, self.home, AsyncMock())
+        engine.waiting[3] = asyncio.get_running_loop().create_future()
+        engine.handle({"id": 3, "error": "untrusted confidential value"})
+        with self.assertRaisesRegex(Refused, "引擎拒绝请求") as caught:
+            await engine.waiting[3]
+        self.assertNotIn("confidential", str(caught.exception))
+        self.s.engine.state["escort"] = {"mode": "guard", "player": "Alex"}
+        await self.s.on_engine("notice", {"text": "门未打开，可能受到保护，正在绕行"})
+        self.assertIn("护卫 Alex · 门未打开", self.s.notes[0]["text"])
+        self.assertEqual(self.s.notes[0]["level"], "warning")
 
     async def test_llm_split_and_context(self):
         for role, provider in [

@@ -57,6 +57,10 @@ class Settings:
     worldtree_visitors: bool = True
     chat_provider: str = ""
     visitor_chat: bool = True
+    private_public_mode: str = "public"
+    model_timeout: int = 0
+    scene_timeout: int = 10
+    fallback_provider: str = ""
     autonomy_provider: str = ""
     scene_provider: str = ""
     companion_mode: str = "natural"
@@ -120,6 +124,8 @@ class Settings:
             raise Refused("呼唤名可留空，或填写 1–32 个文字、数字、下划线、短横线或间隔号。")
         if cfg.worldtree_mode not in ("follow", "context", "off"):
             raise Refused("世界树联动请选择 follow、context 或 off。")
+        if cfg.private_public_mode not in ("public", "whisper", "visitor"):
+            raise Refused("请为私聊绑定玩家选择公屏回复、游戏私信回复或公屏仅聊天。")
         if cfg.autonomy_mode not in ("off", "assist", "survival"):
             raise Refused("自主决策模式请选择 off、assist 或 survival。")
         if cfg.companion_mode not in ("quiet", "natural", "lively"):
@@ -192,6 +198,8 @@ class Settings:
 
 
 MINIMUMS = {
+    "model_timeout": 0,
+    "scene_timeout": 0,
     "relay_port": 1024,
     "port": 1,
     "max_calls_hour": -1,

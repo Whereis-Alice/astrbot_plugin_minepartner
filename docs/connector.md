@@ -42,7 +42,7 @@ location = /minepartner {
 
 ## 手动运行与更新
 
-从 v1.3.0 升到 v1.3.1 可继续使用原连接器。从更早版本升级时，请同时更新电脑连接器和 AstrBot 插件，以支持新版跟随、狩猎、施工和访客发言检查。请保留原有的私有配置、账号缓存和隧道设置。连接器显示已连接表示电脑已就绪，游戏是否在线请看「营地」。
+**升级到 v1.3.2 时，使用连接器的玩家需要同时更新电脑端，才能用上新的开门和避险逻辑。** 原连接器即使能配对，也仍会用它自己目录里的旧寻路代码。保留原有的私有配置、账号缓存和隧道设置，无需重新绑定玩家。连接器显示已连接表示电脑已就绪，旅伴是否已进服请看「营地」。
 
 ```sh
 npm run setup
@@ -50,7 +50,13 @@ npm run pair
 node connector.js
 ```
 
-已有 `connector.json` 时跳过配对。向导不会覆盖已有文件。可指定配置路径，如 `node connector.js /home/operator/minepartner/connector.json`。升级时先在面板离开游戏，再用 Ctrl+C 结束程序，将新版解压到单独目录，在新版运行 `npm run setup`，使用原配置路径启动。不要将个人配置或登录目录打包发给别人。
+已有 `connector.json` 时跳过配对。向导不会覆盖已有文件。可指定配置路径，如 `node connector.js /home/operator/minepartner/connector.json`。
+
+1. 先在「营地」离开游戏，用 Ctrl+C 结束旧连接器，保留旧目录作为备份。
+2. 下载[同版本连接器](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/download/v1.3.2/MinePartner-Connector-v1.3.2.zip)，解压到新目录。确认有 `navigation.js`，在新目录执行 `npm run setup`。
+3. 复制自己的 `connector.json` 和 `.minepartner/` 到新目录，或指定原配置文件路径。启动新目录里的 `node connector.js`。如果使用快捷方式或开机启动脚本，记得更新它的工作目录。回「营地」加入游戏。
+
+不要将个人配置或登录目录打包发给别人。
 
 - `connector.json` 是本机私有配置，`.minepartner/auth/` 存放微软授权缓存。丢失密钥时在离线状态轮换，再修改本地文件。不要把 AstrBot API 密钥、微软密码或 SSH 私钥填进配对向导。
 - 本机的 `allow_commands` 和 `allow_storage` 均默认关闭。需要指令或容器交互时，须同时在本机文件设为 `true` 并在面板授权，然后重启连接器。普通采集和建造受面板权限控制，只与信任的 AstrBot 管理员配对。

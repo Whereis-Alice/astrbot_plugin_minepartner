@@ -21,8 +21,14 @@ const icons = {
 }
 const groups = {
   server: 'transport auth host port username version view_distance relay_port paper_channel legacy_chat auto_connect reconnect',
-  brain: 'alias persona worldtree_mode worldtree_visitors visitor_chat companion_mode autonomy_mode autonomy_interval followup_seconds followup_turns scene_interval scene_calls_hour max_calls_hour chat_provider scene_provider plan_provider autonomy_provider build_provider replan_provider max_reply_tokens history_lines memory_minutes allow_replan native_tool native_snapshot official_push',
+  chat: 'private_public_mode',
+  brain: 'alias persona worldtree_mode worldtree_visitors visitor_chat companion_mode autonomy_mode autonomy_interval followup_seconds followup_turns scene_interval scene_calls_hour max_calls_hour chat_provider scene_provider plan_provider autonomy_provider build_provider replan_provider model_timeout scene_timeout fallback_provider max_reply_tokens history_lines memory_minutes allow_replan native_tool native_snapshot official_push',
   rules: 'follow_distance follow_memory retreat_hp max_range max_blocks auto_eat auto_defend allow_dig allow_build allow_storage allow_commands confirm_commands command_mode command_types report_tasks'
+}
+const replies = {
+  public: '例如在公屏喊「旅伴名，跟着我」，她会跟上并在公屏回答。采用独立的游戏记录，不读取 QQ 私聊称呼、聊天或地标。',
+  whisper: '同样能在公屏叫她做事。她会用你的专属私聊记录思考，答复和任务结果只发游戏私信。只有点名的请求会进入 QQ 私聊记录。',
+  visitor: '公屏点名只按访客聊天，关掉访客聊天后公屏不回复。想安排任务，请用 /msg 游戏名 跟着我。'
 }
 const options = { off: '关闭', follow: '跟随世界树设定和模型', context: '只用设定，保留模型分工', assist: '智能同行', survival: '自由生存', whitelist: '白名单', blacklist: '黑名单', quiet: '安静', natural: '自然', lively: '活跃', local: '本地引擎 · AstrBot 主机', connector: '内网连接器 · 电脑', offline: '离线账号', microsoft: '微软正版账号', tiny: '极小', short: '较小', normal: '普通' }
 const labels = { hunt: '狩猎', nearby: '在身边', clear: '清理敌怪', retreat: '撤退', disengage: '脱战', revisit: '重访地点', contents: '查看箱子', store: '存入', take: '取出', smelt: '烧炼', jump: '跳跃', wait: '等待', face: '注视', pickup: '拾取', ride: '乘坐', dismount: '下车', wake: '起床', use: '使用物品', activate: '使用开关', interact: '交互', command: '发送指令', gear: '整备', equip: '装备', follow: '跟随', guard: '护卫', attack: '战斗', collect: '采集', place: '放置', go: '移动', build: '建造', design: '定制施工', give: '交付', craft: '合成', make: '连锁合成', prepare: '备料', eat: '进食', sleep: '睡眠', dig: '挖掘', come: '靠近', wave: '挥手', dance: '跳舞', fish: '钓鱼', look: '看向', tend: '农作' }
@@ -105,7 +111,7 @@ function renderForm (id) {
   form.replaceChildren()
   const notice = el('small', '')
   for (const k of keys) {
-    const heading = { companion_mode: '同行时怎样聊天', chat_provider: '模型分工', max_reply_tokens: '回复与记忆', native_tool: 'QQ 自然聊天' }[k]
+    const heading = { companion_mode: '同行时怎样聊天', chat_provider: '模型分工', model_timeout: '等待时间与备用模型', max_reply_tokens: '回复与记忆', native_tool: 'QQ 自然聊天' }[k]
     if (heading) form.append(el('h3', heading, 'wide formHeading'))
     if (k === 'scene_calls_hour') {
       const limits = value => {
@@ -122,10 +128,10 @@ function renderForm (id) {
     const value = config.settings[k]
     let input
     if (spec.options) {
-      input = select(Object.fromEntries(spec.options.map(v => [v, options[v] || v])), value)
+      input = select(Object.fromEntries(spec.options.map((v, i) => [v, options[v] || spec.labels?.[i] || v])), value)
     } else if (spec._special) {
       const list = k === 'persona' ? config.personas : config.providers
-      const fallback = k === 'scene_provider' ? '跟随角色对话' : ['build_provider', 'replan_provider', 'autonomy_provider'].includes(k) ? '跟随任务规划' : '跟随当前会话'
+      const fallback = k === 'fallback_provider' ? '关闭备用模型' : k === 'scene_provider' ? '跟随角色对话' : ['build_provider', 'replan_provider', 'autonomy_provider'].includes(k) ? '跟随任务规划' : '跟随当前会话'
       const values = Object.fromEntries([['', fallback], ...list.map(v => [v, v])])
       if (value && !Object.hasOwn(values, value)) values[value] = value + '（未加载）'
       input = select(values, value)
@@ -152,13 +158,18 @@ function renderForm (id) {
     }
     input.name = k
     if (k === 'auth') input.required = true
-    const label = el('label', null, spec.type === 'bool' ? 'toggle' : ['command_types', 'companion_mode'].includes(k) ? 'wide' : '')
+    const label = el('label', null, spec.type === 'bool' ? 'toggle' : ['command_types', 'companion_mode', 'private_public_mode', 'fallback_provider'].includes(k) ? 'wide' : '')
     const title = el('span', spec.description)
     if (spec.hint && spec.type === 'bool') title.append(el('small', spec.hint))
     if (spec.type === 'bool') label.append(input, title)
     else {
       label.append(title, input)
-      if (spec.hint && (!spec._special || k === 'persona')) label.append(el('small', spec.hint))
+      if (k === 'private_public_mode') {
+        const tip = el('small', replies[value])
+        tip.setAttribute('aria-live', 'polite')
+        input.onchange = () => { tip.textContent = replies[input.value] }
+        label.append(tip)
+      } else if (spec.hint && (!spec._special || ['persona', 'fallback_provider', 'chat_provider'].includes(k))) label.append(el('small', spec.hint))
     }
     form.append(label)
   }
@@ -233,7 +244,7 @@ function renderRuntime () {
   if (hint) $('setup').replaceChildren(hint, btn('查看设置', () => nav('server')))
 }
 function renderRooms () {
-  const key = JSON.stringify([state.pending, state.rooms])
+  const key = JSON.stringify([state.pending, state.rooms, config.settings.private_public_mode])
   if (key === roomCache) return
   roomCache = key
   $('pendingCount').textContent = state.pending.length
@@ -262,6 +273,15 @@ function renderRooms () {
       }
       await control('edit', { key, relay: relay.value, control: permission.value, enabled: enabled.checked })
     }, 'solid')))
+    const info = el('p')
+    const explain = () => {
+      const grants = permission.value === 'admin' ? '仅 QQ 管理员能指挥，游戏消息没有管理员权限。' : permission.value === 'all' && !room.private ? '群成员可从 QQ 指挥，游戏里的动作仍需绑定。' : '绑定角色后可指挥。'
+      const relayText = relay.value === 'all' ? '普通文字也会同步。' : '从 QQ 发往游戏可用 #mc 或 /mp say。'
+      info.textContent = !enabled.checked ? '会话已暂停，不提供控制权或转发。' : relay.value === 'off' ? '已关闭同步。这条绑定不提供游戏内控制权，QQ 仍按控制权限处理。' : [room.private ? 'QQ 私聊只发往游戏私信。' : 'QQ 群与游戏公屏互通。', relayText, grants].join('')
+    }
+    enabled.onchange = relay.onchange = permission.onchange = explain
+    explain()
+    card.append(info)
     if (room.platform.startsWith('qq_official')) card.append(el('p', '官方机器人受平台主动消息权限限制。需要时发送 /mp log 补看。'))
     for (const l of room.links) card.append(line(div('', el('strong', l.name + ' ↔ ' + l.player), el('small', l.uid)), btn('解绑', async () => {
       if (await ask('解除绑定？', l.name + ' 和 ' + l.player + ' 将不再共享游戏身份。')) await control('unlink', { key, uid: l.uid })
@@ -291,6 +311,57 @@ function progress (value, max, title) {
 }
 function quotaText (limit) {
   return limit === -1 ? '次 · 不限' : limit === 0 ? '次 · 已关闭' : '/ ' + limit + ' 次'
+}
+const eventLabels = { task: '行动', control: '行动', success: '结果', connection: '连接', config: '设置', game: '游戏', chat: '对话', model: '模型', tool: '工具', warning: '警告', error: '错误' }
+const eventGroups = { action: ['control', 'task', 'success', 'tool'], model: ['model'], chat: ['chat'], system: ['connection', 'config', 'game'] }
+let eventCache = '', pausedNotes = null, logWorld = ''
+function renderEvents () {
+  const revision = state.revision || ''
+  if (logWorld !== revision) {
+    logWorld = revision
+    pausedNotes = null
+    $('logPause').textContent = '暂停刷新'
+    $('logPause').setAttribute('aria-pressed', 'false')
+  }
+  const notes = pausedNotes || state.events || []
+  const query = $('logSearch').value.trim().toLowerCase()
+  const category = $('logFilter').value
+  const cache = JSON.stringify([notes, category, query, Boolean(pausedNotes)])
+  if (cache === eventCache) return
+  const reset = eventCache && ($('events').dataset.query !== category + '/' + query)
+  eventCache = cache
+  const list = $('events')
+  list.dataset.query = category + '/' + query
+  const entries = []
+  for (const note of notes) {
+    const level = note.level || note.kind
+    const issue = level === 'warning' || level === 'error'
+    if (category === 'issue' ? !issue : category !== 'all' && !eventGroups[category]?.includes(note.kind)) continue
+    const label = eventLabels[note.kind] || '游戏'
+    if (query && ![note.trace, label, note.text].join(' ').toLowerCase().includes(query)) continue
+    const entry = el('li')
+    const timestamp = new Date(note.time * 1000)
+    const time = el('time', timestamp.toLocaleTimeString('zh-CN', { hour12: false }))
+    time.title = timestamp.toLocaleString('zh-CN', { hour12: false })
+    const kind = issue && !['warning', 'error'].includes(note.kind) ? label + '异常' : label
+    const tone = issue ? level : note.kind === 'success' ? 'ok' : ''
+    const head = div('eventHead', time, el('strong', kind, tone))
+    if (note.trace) {
+      const trace = btn(note.trace, () => {
+        $('logSearch').value = note.trace
+        $('logFilter').value = 'all'
+        renderEvents()
+      }, 'link eventTrace')
+      trace.title = '查看同一次请求'
+      head.append(trace)
+    }
+    entry.append(head, el('span', note.text, tone))
+    entries.push(entry)
+  }
+  $('logCount').textContent = (pausedNotes ? '已暂停 · ' : '') + entries.length + ' / ' + notes.length + ' 条'
+  $('logReset').disabled = category === 'all' && !query
+  list.replaceChildren(...(entries.length ? entries : [blank(notes.length ? '没有匹配的记录，试试清除筛选。' : '还没有旅途记录。连接、行动和异常会显示在这里。', !notes.length)]))
+  if (reset) list.scrollTop = 0
 }
 function render () {
   const b = state.state
@@ -333,6 +404,12 @@ function render () {
   if (today?.error || today?.records > today?.reported || today?.partial) $('usage').append(el('small', today.error ? '用量存储异常，详见明细' : '今日有未完整报告的用量', 'warning'))
   if (current === 'report') loadReport()
   $('modelUsage').replaceChildren(...Object.entries(roles).map(([k, v]) => line(v, (u.calls[k] || 0) + ' 次')), line('报告用量的请求', u.reported + ' 次'), line('已报告 Token', u.tokens.toLocaleString()))
+  const latest = u.latest || []
+  $('modelResults').replaceChildren(...(latest.length ? latest.map(item => {
+    const time = new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false })
+    const title = (roles[item.role] || item.role) + (item.fallback ? ' · 备用' : ' · 主模型')
+    return line(div('', el('strong', title), el('small', [time, item.provider, item.model].filter(Boolean).join(' · '))), el('span', item.result + ' · ' + item.seconds + ' 秒'))
+  }) : [blank('本次运行还没有模型请求记录。')]))
   const tree = state.worldtree || {}
   const modes = { ready: '已接入', off: '联动已关闭', disabled: '世界树已停用', excluded: '当前配置未启用', missing: '未安装世界树', loading: '加载中', unavailable: '暂不可用', unsupported: '版本不兼容' }
   $('loreStatus').textContent = [modes[tree.state] || '等待状态', tree.version].filter(Boolean).join(' · ')
@@ -359,12 +436,7 @@ function render () {
   $('toolStatus').textContent = !cfg.native_tool ? '自然聊天工具已关闭' : !online ? '离线 · 授权会话可用进出游戏工具' : !joined.length ? '等待会话接入' : '已在线 · 按会话和人设授权'
   $('registered').textContent = activeTools + ' / ' + tools.length + ' 启用'
   $('tools').replaceChildren(...tools.map(x => line(div('', el('strong', x.title), el('small', x.name)), x.state === 'active' ? x.calls + ' 次' : x.state === 'disabled' ? '已停用' : '未注册')))
-  const events = state.events.map(note => {
-    const entry = el('li')
-    entry.append(el('time', new Date(note.time * 1000).toLocaleTimeString('zh-CN', { hour12: false })), el('span', note.text, note.kind === 'success' ? 'ok' : note.kind))
-    return entry
-  })
-  $('events').replaceChildren(...(events.length ? events : [blank('还没有旅途记录。连接、行动和异常会显示在这里。', true)]))
+  renderEvents()
   renderRuntime()
   renderRooms()
   if (current === 'build') draw()
@@ -537,6 +609,18 @@ async function init () {
       if (JSON.stringify(cp) !== JSON.stringify(state.checkpoint)) return toast('施工记录已变化，请重新确认。', true)
       await control('resume', {checkpoint: cp})
     }
+  }
+  $('logSearch').oninput = $('logFilter').onchange = renderEvents
+  $('logReset').onclick = () => {
+    $('logFilter').value = 'all'
+    $('logSearch').value = ''
+    renderEvents()
+  }
+  $('logPause').onclick = () => {
+    pausedNotes = pausedNotes ? null : (state.events || []).slice()
+    $('logPause').textContent = pausedNotes ? '恢复刷新' : '暂停刷新'
+    $('logPause').setAttribute('aria-pressed', String(Boolean(pausedNotes)))
+    renderEvents()
   }
   await refresh(true)
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh() })

@@ -1,6 +1,7 @@
 'use strict'
 
-const { goals: G, Movements } = require('mineflayer-pathfinder')
+const { goals: G } = require('mineflayer-pathfinder')
+const { SafeMovements, watchRoute } = require('./navigation')
 const { Vec3 } = require('vec3')
 const { DANGER, HOSTILE, HUNTABLE, SENSITIVE, ensure, findPlayer, readable, uuidOf, visible } = require('./safety')
 const { resetSight, glance } = require('./perception')
@@ -101,13 +102,12 @@ class Controller {
   spawn () {
     const bot = this.bot
     resetSight(bot)
-    const moves = new Movements(bot)
+    const moves = new SafeMovements(bot)
     moves.canDig = !!this.cfg.allow_dig
     moves.allow1by1towers = !!this.cfg.allow_build
     moves.allowParkour = true
     moves.canSwim = true
     moves.maxDropDown = 4
-    moves.canOpenDoors = true
     moves.scafoldingBlocks = []
     if (moves.allow1by1towers) {
       for (const name of ['dirt', 'cobblestone', 'cobbled_deepslate', 'netherrack', 'oak_planks', 'spruce_planks', 'birch_planks']) {
@@ -122,10 +122,6 @@ class Controller {
         }
       }
     }
-    for (const name of DANGER) {
-      const block = bot.registry.blocksByName[name]
-      if (block) moves.blocksToAvoid.add(block.id)
-    }
     // Keep ordinary travel independent from work at a building site. A shortcut
     // through a finished wall or a scaffold in the blueprint ruins the build.
     this.travelMoves = moves
@@ -133,6 +129,8 @@ class Controller {
       canDig: false, allow1by1towers: false, scafoldingBlocks: []
     })
     bot.pathfinder.setMovements(moves)
+    this.unwatchRoute?.()
+    this.unwatchRoute = watchRoute(bot, text => this.emit('notice', { text, id: this.job?.id }))
     bot.pathfinder.thinkTimeout = 4000
     bot.pathfinder.tickTimeout = 25
     bot.pathfinder.searchRadius = this.cfg.max_range
@@ -552,10 +550,8 @@ class Controller {
       }
       const stuck = now - this.stillSince > 2800 && now - this.lastPath > 2600
       if (target !== this.followEntity || !b.pathfinder.goal || stuck) {
-        if (stuck) {
-          b.setControlState('jump', true)
-          setTimeout(() => { try { b.setControlState('jump', false) } catch {} }, 250)
-        }
+        // Replan instead of jumping blindly at a closed door or a hazardous ledge.
+        if (stuck) this.stillSince = now
         b.pathfinder.setGoal(new G.GoalFollow(target, range), true)
         this.followEntity = target
         this.lastPath = now

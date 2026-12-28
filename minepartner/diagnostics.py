@@ -1,0 +1,324 @@
+"""One sanitized event stream for the AstrBot plugin logger and the in-memory panel."""
+
+from __future__ import annotations
+
+import contextvars
+import functools
+import logging
+import re
+import secrets
+import time
+from collections import deque
+from contextlib import contextmanager
+
+from .settings import ITEM, NAME, clean
+
+TRACE = contextvars.ContextVar("minepartner_trace", default="")
+PURPOSE = {
+    "game": "游戏对话",
+    "chat": "闲聊",
+    "visitor": "访客对话",
+    "scene": "主动发言",
+    "plan": "行动规划",
+    "autonomy": "自主决策",
+    "replan": "重新规划",
+    "lines": "即时台词",
+    "build": "建造规划",
+    "command": "管理员指令",
+}
+CATEGORY = {
+    "task": "行动",
+    "control": "行动",
+    "success": "结果",
+    "connection": "连接",
+    "config": "设置",
+    "game": "游戏",
+    "chat": "对话",
+    "model": "模型",
+    "tool": "工具",
+    "warning": "警告",
+    "error": "错误",
+}
+SECRET = re.compile(
+    r"(?:\babk_[a-zA-Z\d_-]{10,}|\bsk-[a-zA-Z\d_-]{10,}|\bgh[pousr]_[\w-]{10,}|-----BEGIN .*KEY|(?:密码|口令|验证码|password|access[_ -]?token)\s*[:：= ]\s*\S+)",
+    re.IGNORECASE,
+)
+LABELS = {
+    "follow": "跟随",
+    "nearby": "在身边",
+    "guard": "护卫",
+    "collect": "采集",
+    "gear": "穿戴护具",
+    "equip": "装备",
+    "tend": "收割补种",
+    "pickup": "拾取",
+    "dance": "跳舞",
+    "dismount": "离开载具",
+    "activate": "使用开关",
+    "wake": "起床",
+    "use": "使用物品",
+    "interact": "交互",
+    "store": "存入",
+    "take": "取出",
+    "smelt": "烧炼",
+    "command": "发送指令",
+    "craft": "合成",
+    "make": "连锁合成",
+    "prepare": "蓝图备料",
+    "go": "前往坐标",
+    "come": "靠近",
+    "build": "建造",
+    "design": "蓝图施工",
+    "attack": "对付敌怪",
+    "hunt": "狩猎",
+    "clear": "清理附近敌怪",
+    "retreat": "撤至安全处",
+    "revisit": "回到记忆地点",
+    "wait": "等待",
+    "jump": "跳跃",
+    "face": "注视",
+    "contents": "查看箱子",
+    "disengage": "脱战",
+    "give": "交付",
+    "eat": "进食",
+    "wave": "挥手",
+    "look": "看向",
+    "ride": "乘坐",
+    "fish": "钓鱼",
+    "sleep": "入睡",
+    "dig": "采掘",
+    "place": "放置",
+    "stay": "待命",
+    "stop": "急停",
+}
+
+
+def trace_id() -> str:
+    return TRACE.get() or "T" + secrets.token_hex(3)
+
+
+@contextmanager
+def tracing(request_id: str = ""):
+    token = TRACE.set(request_id or trace_id())
+    try:
+        yield
+    finally:
+        TRACE.reset(token)
+
+
+def traced(fn):
+    @functools.wraps(fn)
+    async def run(*args, **kwargs):
+        with tracing():
+            return await fn(*args, **kwargs)
+
+    return run
+
+
+def player_name(value) -> str:
+    return value if isinstance(value, str) and NAME.fullmatch(value) else "玩家"
+
+
+def describe(actions: list[dict]) -> str:
+    """Validated fields only. Never include coordinates, UUIDs, custom text or commands."""
+    labels = []
+    for step in actions[:8]:
+        op = step["op"]
+        parts = [LABELS.get(op, "动作")]
+        if step.get("player"):
+            parts.append(player_name(step["player"]))
+        target = step.get("item") or step.get("mob") or step.get("name")
+        if isinstance(target, str) and ITEM.fullmatch(target):
+            parts.append(target)
+        if type(step.get("count")) is int:
+            parts.append("×" + str(step["count"]))
+        labels.append(" ".join(parts))
+    if len(actions) > 8:
+        labels.append(f"共 {len(actions)} 步")
+    return " → ".join(labels)
+
+
+# The engine may include arbitrary server kick reasons, external library messages or chest
+# contents. Render recognized outcomes, not the original text returned on the wire.
+_REASONS = (
+    "没有可用的安全路线",
+    "寻路超时",
+    "未找到安全退路",
+    "门未打开，可能受到保护，正在绕行",
+    "无法抵达，可能有保护区、障碍或未加载的区块",
+    "附近有流体或风险方块",
+    "上方有落沙或受保护的方块",
+    "目标不可采掘或已受保护",
+    "不能挖脚下支撑",
+    "目标被占用或区块未加载",
+    "目标方块已变化",
+    "未确认采掘结果，已停手。请检查领地权限或目标位置",
+    "缺少合适的采掘工具",
+    "无法触及目标",
+    "靠近后看不到匹配树冠，已停手",
+    "当前版本没有该方块",
+    "未消耗材料。附近没有可安全放置工作台的空地",
+    "需要可见的工作台",
+    "服务端尚未确认工作台",
+    "原定工作台位置已被占用，工作台留在背包",
+    "未消耗材料。连工作台一起制作还缺",
+    "未消耗材料。仍需补齐",
+    "复查发现方块缺失，请在原地续建",
+    "工地尚未加载，请先走近",
+    "缺少相邻的支撑方块",
+    "放置前目标已变化",
+    "服务端没有确认放置",
+    "缺少材料",
+    "蓝图中有无效或受限材料",
+    "缺少煤炭或原料",
+    "炉子已被占用",
+    "附近没有床",
+    "附近没有可交互的目标",
+    "附近没有符合条件的普通敌怪",
+    "饱食度已满，或缺少安全食物",
+    "目标仍在附近，已到追击时间上限",
+    "目标已离开防守区域，不再追赶",
+    "遇到危险，已中断任务并避险",
+    "需要先避险，停止追击",
+    "正在防御，原任务已中断",
+    "队友走远，结束自主行动并跟上",
+    "任务超时",
+    "动作超时",
+    "动作已过期",
+    "目前看不到这个位置，可能有遮挡、太远或区块尚未加载",
+    "没有找到在线玩家",
+    "没有这个物品",
+    "没有见过该地点，或记忆已过期",
+    "游戏消息队列已满",
+    "对方离线或 UUID 不匹配",
+    "请用至少两个字符的物品名片段",
+    "面板与连接器的目标不一致，请核对地址、端口、账号和登录方式",
+    "本地引擎启动失败",
+    "本地引擎退出",
+    "引擎未启动",
+    "还没有进入游戏",
+    "游戏连接已关闭",
+    "已停止",
+    "目标超出范围",
+    "目标位置未加载",
+    "没看到带匹配树冠的树干",
+    "没有更多可达的",
+    "背包数量不足",
+    "缺材料",
+    "接收人走远或被遮挡",
+    "未确认抛出数量",
+    "材料不足或没有配方",
+    "请指定要采集的方块 ID",
+    "没有可用的普通合成配方",
+    "没有工作台",
+    "需要工作台",
+    "放置位置不可见或被占用",
+    "找不到跟随目标或身份已变化",
+    "暂时找不到",
+    "身份已变化",
+    "队友已走远，继续跟随",
+    "队友或方块挡住攻击路线",
+    "没有可攻击的",
+    "没有合适的",
+    "正在避险或进食",
+    "自主计划已过期",
+    "同行状态已改变",
+    "被新任务接替",
+    "角色死亡",
+    "已切换维度或重生",
+    "连接器已断开",
+    "已断开",
+    "未收到引擎心跳",
+    "引擎意外退出",
+    "等待服务器或微软登录超时",
+    "连接或登录失败",
+    "无法连接游戏引擎",
+    "游戏连接已断开",
+    "登录配置错误",
+    "连接器已离线",
+    "白名单",
+    "同名",
+    "版本不匹配",
+    "服务器拒绝连接",
+    "连接结束",
+    "ECONNREFUSED",
+    "ETIMEDOUT",
+    "ECONNRESET",
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "EPIPE",
+)
+
+
+def engine_detail(value, default: str) -> str:
+    line = clean(value, 420).split("；")[-1]
+    hazard = r"(?:岩浆块|熔岩|仙人掌|火焰|灵魂火|营火|灵魂营火|甜浆果丛|细雪|凋灵玫瑰)"
+    if re.fullmatch(rf"门已打开，继续通行|前方有{hazard}，正在绕行|寻路已排除附近的{hazard}", line):
+        return line
+    if delivery := re.fullmatch(
+        r"已向 [A-Za-z0-9_]{1,16} 抛出 [a-z][a-z0-9_]{0,55} ×\d+，(看到 [A-Za-z0-9_]{1,16} 拾取了对应物品 ×\d+|有其他拾取者，未确认交给目标|未确认对方拾取)",
+        line,
+    ):
+        return delivery[1]
+    if re.fullmatch(
+        r"已加入世界 · Java [0-9.]+|角色死亡，等待重生|等待超时，结束跟随|跟随目标暂时不可见，原地等候(?: \d+ 秒)?|请在连接器本机终端查看微软登录提示",
+        line,
+    ):
+        return line
+    if re.fullmatch(
+        r"看到 [A-Za-z0-9_]{1,16} 拾取了对应物品 ×\d+|交手 \d+ 只，出手 \d+ 次，确认死亡 \d+ 只", line
+    ):
+        return line
+    if re.fullmatch(
+        r"已(?:采掘|合成) [a-z][a-z0-9_]{0,55} ×\d+(?:，[a-z][a-z0-9_]{0,55} ×\d+)*(?:，背包对应原木净增加 -?\d+)?",
+        line,
+    ):
+        return line
+    if re.fullmatch(r"(?:缺少|未确认合成|仅确认合成) [a-z][a-z0-9_]{0,55}(?: ×\d+)?", line):
+        return line
+    if re.search(r"附近 \d+ 格看不到 ", line):
+        return "附近没有看到指定方块"
+    if "工地被 " in line and " 占用" in line:
+        return "工地被占用，不会强拆"
+    info = re.match(r"(?:已采掘|已确认|施工停在) \d+/\d+，", line)
+    reason = next((reason for reason in _REASONS if reason in line), "")
+    if reason == "没有更多可达的":
+        reason += "目标方块"
+    if reason == "暂时找不到":
+        reason += "目标玩家，请让对方靠近"
+    if reason.startswith("未消耗材料。") and reason.endswith(("还缺", "补齐")):
+        reason += "材料"
+    return (info[0] if info else "") + (reason or default)
+
+
+def sanitized(value: str) -> str:
+    line = clean(value, 300)
+    line = SECRET.sub("[已隐去]", line)
+    line = re.sub(
+        r"(?i)\b(?:bearer\s+\S+|github_pat_[\w-]+|https?://\S+|[\w.-]+:(?:friendmessage|groupmessage):\S+)",
+        "[已隐去]",
+        line,
+    )
+    line = re.sub(
+        r"(?i)(?<![a-f0-9])[a-f0-9]{8}-?(?:[a-f0-9]{4}-?){3}[a-f0-9]{12}(?![a-f0-9])|(?<!\d)\d{6,}(?!\d)",
+        "[已隐去]",
+        line,
+    )
+    line = re.sub(r"(?i)/mp (?:approve|confirm)\s+\S+", "[已隐去]", line)
+    return re.sub(r"指令 [a-z0-9_.:-]+ (不在白名单内|已被黑名单禁止)", r"指令 \1", line)
+
+
+class Diagnostics:
+    def __init__(self, logger=None):
+        self.logger = logger if logger is not None else logging.getLogger("astrbot")
+        self.events: deque[dict] = deque(maxlen=200)
+
+    def record(self, kind: str, text: str, *, level: str = "", trace: str = "") -> None:
+        level = level or (kind if kind in ("warning", "error") else "info")
+        trace = trace or TRACE.get()
+        message = sanitized(text)
+        self.events.appendleft(
+            {"time": int(time.time()), "kind": kind, "level": level, "trace": trace, "text": message}
+        )
+        prefix = f"[MinePartner][{CATEGORY[kind]}]" + (f"[{trace}]" if trace else "")
+        getattr(self.logger, level)("%s %s", prefix, message)

@@ -9,11 +9,22 @@ import secrets
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .brain import BUILD_WORDS, GAME_WORDS, Brain, StaleTurn, dump
 from .companion import FINISH, GREETING, QUIET, Companion, Voice, addressed
+from .diagnostics import (
+    LABELS,
+    SECRET,
+    Diagnostics,
+    describe,
+    engine_detail,
+    player_name,
+    trace_id,
+    traced,
+    tracing,
+)
 from .engine import Engine
 from .intent import ALIASES, MARK, QUERIES, command, local, local_plan, position, validate
 from .rooms import Journal, Link, Peer, Room, Rooms
@@ -38,57 +49,6 @@ HELP = """方块旅伴 · /mp 帮助
 管理员 /mp suggest 把时间调到白天。开启二次确认后按提示确认。只看指令用 /mp previewcmd。"""
 COMMAND = re.compile(r"^/?(?:mp|方块旅伴)(?:\s+|$)(.*)$", re.IGNORECASE | re.DOTALL)
 ECHO = re.compile(r"^(?:\[MC\]|【MC】|\[QQ\]|【QQ】|\[旅伴\])", re.IGNORECASE)
-SECRET = re.compile(
-    r"(?:\babk_[a-zA-Z\d_-]{10,}|\bsk-[a-zA-Z\d_-]{10,}|\bgh[pousr]_[\w-]{10,}|-----BEGIN .*KEY|(?:密码|口令|验证码|password|access[_ -]?token)\s*[:：= ]\s*\S+)",
-    re.IGNORECASE,
-)
-LABELS = {
-    "follow": "跟随",
-    "nearby": "在身边",
-    "guard": "护卫",
-    "collect": "采集",
-    "gear": "穿戴护具",
-    "equip": "装备",
-    "tend": "收割补种",
-    "pickup": "拾取",
-    "dance": "跳舞",
-    "dismount": "离开载具",
-    "activate": "使用开关",
-    "wake": "起床",
-    "use": "使用物品",
-    "interact": "交互",
-    "store": "存入",
-    "take": "取出",
-    "smelt": "烧炼",
-    "command": "发送指令",
-    "craft": "合成",
-    "make": "连锁合成",
-    "prepare": "蓝图备料",
-    "go": "前往坐标",
-    "come": "靠近",
-    "build": "建造",
-    "design": "蓝图施工",
-    "attack": "对付敌怪",
-    "hunt": "狩猎",
-    "clear": "清理附近敌怪",
-    "retreat": "撤至安全处",
-    "revisit": "回到记忆地点",
-    "wait": "等待",
-    "jump": "跳跃",
-    "face": "注视",
-    "contents": "查看箱子",
-    "disengage": "脱战",
-    "give": "交付",
-    "eat": "进食",
-    "wave": "挥手",
-    "look": "看向",
-    "ride": "乘坐",
-    "fish": "钓鱼",
-    "sleep": "入睡",
-    "dig": "采掘",
-    "place": "放置",
-    "stay": "待命",
-}
 
 
 @dataclass
@@ -102,6 +62,7 @@ class Job:
     game: bool
     autonomous: bool = False
     lore: LoreTurn | None = field(default=None, repr=False)
+    trace: str = field(default_factory=trace_id)
 
 
 @dataclass(repr=False)
@@ -204,7 +165,7 @@ def result_line(step: dict, ok: bool, detail: str, size: int) -> str:
 
 
 class Service:
-    def __init__(self, ctx, cfg: Settings, home: Path, send, engine_class=Engine):
+    def __init__(self, ctx, cfg: Settings, home: Path, send, engine_class=Engine, *, logger=None):
         self.ctx, self.cfg, self.home = ctx, cfg, home
         self.send = send
         self.rooms = Rooms(home / "rooms.json", cfg.world)
@@ -214,7 +175,10 @@ class Service:
         self.engine = engine_class(cfg, home, self.on_engine)
         self.engine.on_reset = self.reset
         self.engine.on_chat = self.game_chat
-        self.notes: deque[dict] = deque(maxlen=50)
+        diagnostics = Diagnostics(logger)
+        self.notes, self.note = diagnostics.events, diagnostics.record
+        self.brain.on_event = self.note
+        self.engine.on_event = self.note
         self.ticket = 0
         # Model turns and queued engine writes have different lifetimes.
         self.action_serial = 0
@@ -260,6 +224,13 @@ class Service:
         await self.engine.initialize()
         self.housekeeping = asyncio.create_task(self.maintain())
         self.autonomy_task = asyncio.create_task(self.autonomy_loop())
+        self.note(
+            "connection",
+            "旅伴已就绪 · "
+            + ("内网连接器" if self.cfg.transport == "connector" else "本地引擎")
+            + " · 自主模式 "
+            + self.autonomy_mode,
+        )
 
     async def maintain(self) -> None:
         while self.alive:
@@ -363,6 +334,7 @@ class Service:
             raise Refused("自主计划格式不正确。")
         actions = [a for a in raw if a.get("op") not in ("follow", "guard", "stay", "stop")]
         if not actions:
+            self.note("control", "自主计划只含跟随或暂停，保持当前同行状态")
             return
         checked = validate(actions, cfg, self.engine.state, admin=False)
         if any(a["op"] in ("give", "store", "take", "disengage", "come", "ride") for a in checked):
@@ -390,18 +362,24 @@ class Service:
                     self.job = None
                 raise
             if self.job is job:
-                self.note("task", "自主行动 · " + " → ".join(LABELS.get(a["op"], a["op"]) for a in checked))
+                self.note("task", "自主行动 · 引擎已接单 · " + describe(checked))
 
     async def autonomy_loop(self) -> None:
         while self.alive:
             await asyncio.sleep(1)
             try:
-                await self.autonomy_once()
+                with tracing():
+                    try:
+                        await self.autonomy_once()
+                    except Refused as exc:
+                        if not isinstance(exc, StaleTurn):
+                            self.note("task", "自主计划未执行 · " + str(exc), level="warning")
+                        raise
             except StaleTurn:
                 continue
             except Exception as exc:  # noqa: BLE001 - an invalid plan must not stop the next decision.
                 reason = str(exc) if isinstance(exc, Refused) else type(exc).__name__
-                if self.journal.once(("auto-error", reason), 60):
+                if not isinstance(exc, Refused) and self.journal.once(("auto-error", reason), 60):
                     self.note("warning", "自主决策 · " + reason)
                 self.auto_results.append({"完成": False, "原因": clean(reason, 120)})
 
@@ -422,13 +400,32 @@ class Service:
         self.voices = {k: v for k, v in self.voices.items() if k[0] != key}
         return self.routes.pop(key, "")
 
+    async def close_public_channels(self, source: str = "") -> None:
+        """Retire derived routes on policy changes, unbind or revocation, even mid-request."""
+        scopes = []
+        keys = {key for key, c in self.rooms.public.items() if not source or c.source.key == source}
+        for key in keys:
+            scopes.append(self.revoke(key))
+            self.rooms.public.pop(key, None)
+            self.journal.drop(key)
+            self.resume.pop(key, None)
+        if not source:
+            # A previous whisper-mode call may still be queued on the original private route.
+            for room in self.rooms.rooms.values():
+                if room.private:
+                    scopes.append(self.revoke(room.key))
+        if any(
+            p and (p.room in keys or (not source and p.public_call)) for p in (self.owner, self.active_peer)
+        ):
+            with contextlib.suppress(Refused):
+                await self.stop(hard=False)
+        for scope in scopes:
+            await self.flush_route(scope)
+
     async def flush_route(self, scope: str) -> None:
         if scope and self.engine.online:
             with contextlib.suppress(Refused):
                 await self.engine.rpc("discard", scope=scope, timeout=2)
-
-    def note(self, kind: str, text: str) -> None:
-        self.notes.appendleft({"time": int(time.time()), "kind": kind, "text": clean(text, 200)})
 
     def spawn(self, work, key: str = "", *, urgent: bool = False) -> asyncio.Task | None:
         if not self.alive or (not urgent and len(self.tasks) >= 48):
@@ -469,6 +466,8 @@ class Service:
     async def publish(self, room: Room, text: str, *, force: bool = False) -> None:
         if not self.alive or self.rooms.active(room.key) is not room or (not force and room.relay == "off"):
             return
+        if room.platform == "minecraft":
+            return  # The game channel has no QQ address. Mirror only what was actually said publicly.
         if room.platform.startswith("qq_official") and not self.cfg.official_push:
             return
         if not self.journal.allow(("push", room.key), 8 if room.platform == "aiocqhttp" else 2, 12):
@@ -499,7 +498,7 @@ class Service:
             if not link:
                 raise Refused("私聊需要先 /mp bind 游戏名，仅向绑定角色发送私信。")
             args = {"to": link.player, "uuid": link.uuid}
-        elif check_player:
+        elif check_player or peer.platform == "minecraft":
             if not link:
                 raise Refused("玩家已解绑。")
             args = {"recipient": link.player, "uuid": link.uuid}
@@ -515,6 +514,8 @@ class Service:
             **args,
         )
         self.forwarded += 1
+        if peer.platform == "minecraft" and self.route(peer.room) == scope and (not guard or guard()):
+            self.mirror_public(msg)
 
     def author(self, peer: Peer) -> str:
         link = self.rooms.link(peer)
@@ -530,7 +531,7 @@ class Service:
         if query["op"] == "status":
             return short_state(self.engine.state)
         if query["op"] == "marks":
-            marks = self.rooms.marks.get(peer.room, {})
+            marks = self.rooms.landmarks(peer.room)
             return (
                 "\n".join(f"{k} · {v['dimension']} {' '.join(map(str, v['pos']))}" for k, v in marks.items())
                 or "还没有地标。"
@@ -622,13 +623,19 @@ class Service:
         if peer.private and not self.rooms.link(peer):
             raise Refused("私聊需先绑定游戏角色。")
 
+    def same_controller(self, first: Peer, second: Peer) -> bool:
+        if (first.room, first.uid) == (second.room, second.uid):
+            return True
+        left, right = self.rooms.link(first), self.rooms.link(second)
+        return bool(left and right and left.uuid == right.uuid)
+
     def reserve(self, peer: Peer) -> int:
         self.ensure_control(peer)
         if not self.engine.online:
             raise Refused("游戏尚未连接，请在管理页加入服务器。")
         if (
             self.owner
-            and (peer.room, peer.uid) != (self.owner.room, self.owner.uid)
+            and not self.same_controller(peer, self.owner)
             and not peer.admin
             and ((self.job and not self.job.autonomous) or (not self.job and self.lease > time.monotonic()))
         ):
@@ -719,6 +726,7 @@ class Service:
         self.note("control", "已急停" if hard else "原地待命")
         return "已急停，新的行动请求可恢复。" if hard else "原地待命，保留本地防护。"
 
+    @traced
     async def execute(
         self,
         peer: Peer,
@@ -746,7 +754,7 @@ class Service:
                 self.engine.state,
                 link.player if link else "",
                 command_access,
-                self.rooms.marks.get(peer.room),
+                self.rooms.landmarks(peer.room),
             )
             if link:
                 for step in checked:
@@ -754,16 +762,14 @@ class Service:
                         step["uuid"] = link.uuid
             if checked[0]["op"] in ("stop", "stay"):
                 return await self.stop(checked[0]["op"] == "stop")
+            self.note("task", "动作检查通过 · " + describe(checked))
             job = Job(secrets.token_hex(6), peer, text, checked, ticket, retry, game)
             if retry and checked[0]["op"] in ("go", "come", "sleep", "equip"):
                 job.lore = lore
             self.checkpoint(self.engine.state)
             self.job = job
             try:
-                handover = self.active_peer and (self.active_peer.uid, self.active_peer.room) != (
-                    peer.uid,
-                    peer.room,
-                )
+                handover = self.active_peer and not self.same_controller(peer, self.active_peer)
                 self.action_serial += 1
                 await self.engine.submit_action(
                     self.action_serial,
@@ -773,9 +779,15 @@ class Service:
                     handover=bool(handover),
                     **({"_guard": guard} if guard else {}),
                 )
-            except Refused:
+            except BaseException as exc:
                 if self.job is job:
                     self.job = None
+                if isinstance(exc, Exception):
+                    self.note(
+                        "task",
+                        "引擎未接单 · " + (str(exc) if isinstance(exc, Refused) else type(exc).__name__),
+                        level="warning",
+                    )
                 raise
             if ticket != self.ticket:
                 raise Refused("操作已被更新的请求取代。")
@@ -787,7 +799,7 @@ class Service:
                 if self.companion.remember_recipe(peer, step):
                     break
             desc = " → ".join(LABELS.get(s["op"], s["op"]) for s in checked)
-            self.note("task", "已提交 · " + desc)
+            self.note("task", "引擎已接单 · " + describe(checked))
             if len(checked) == 1 and checked[0]["op"] in ("follow", "guard") and checked[0].get("uuid"):
                 voice = await self.current_voice(peer)
                 if ticket != self.ticket:
@@ -855,31 +867,30 @@ class Service:
                     observed = await self.engine.rpc("query", op="observe", timeout=1.8)
                     if isinstance(observed, dict):
                         snapshot = {**self.engine.state, "observed": observed}
-            if (
-                ticket != self.ticket
-                or not self.alive
-                or not self.engine.online
-                or self.route(peer.room) != scope
-                or (game and self.companion.epochs.get(peer.room) is not epoch)
-            ):
+
+            def current():
+                return (
+                    ticket == self.ticket
+                    and self.alive
+                    and self.engine.online
+                    and self.route(peer.room) == scope
+                    and (not game or self.companion.epochs.get(peer.room) is epoch)
+                )
+
+            if not current():
                 return ""
             self.ensure_control(peer)
             try:
                 lore = failed.lore if failed else LoreTurn()
                 say, actions = await self.brain.think(
-                    peer, snapshot, text, role, issue, spoken=spoken, lore=lore
+                    peer, snapshot, text, role, issue, spoken=spoken, lore=lore, guard=current
                 )
             except StaleTurn:
+                self.note("control", "请求已被新操作、会话或状态变化取代，未执行")
                 return ""
         finally:
             self.player_plans -= 1
-        if (
-            ticket != self.ticket
-            or not self.alive
-            or not self.engine.online
-            or self.route(peer.room) != scope
-            or (game and self.companion.epochs.get(peer.room) is not epoch)
-        ):
+        if not current():
             return ""
         self.ensure_control(peer)
         if SECRET.search(say):
@@ -955,6 +966,19 @@ class Service:
                 self.voices.pop(key)
 
     def reaction(self, data: dict) -> None:
+        cue = {
+            "lost": "暂时跟丢",
+            "found": "重新跟上",
+            "danger": "紧急避险",
+            "defend": "开始防御",
+            "rescue": "协助队友脱险",
+        }.get(data.get("kind"))
+        if cue:
+            self.note(
+                "task",
+                cue + " · " + player_name(data.get("player")),
+                level="warning" if data["kind"] == "lost" else "info",
+            )
         self.companion.react(data)
 
     def propose(self, peer: Peer, text: str) -> str:
@@ -975,23 +999,46 @@ class Service:
         await self.direct(peer, {"op": "command", "text": line}, "cmd " + line, explicit_admin=True)
         return f"已提交 /{line}，结果以游戏服为准。"
 
+    def binding_hint(self, room: Room, link: Link) -> str:
+        if not room.private:
+            return "游戏公屏按这个群的同步和控制设置处理。"
+        if any(
+            not r.private
+            and r.enabled
+            and r.relay != "off"
+            and r.control != "admin"
+            and self.rooms.by_uuid(r.key, link.uuid)
+            for r in self.rooms.rooms.values()
+        ):
+            return "公屏优先使用群绑定，游戏私信仍只回本人。"
+        if room.relay == "off" or room.control == "admin":
+            return "当前私聊未开放游戏内指挥。"
+        public = {
+            "public": "公屏点名能指挥，公屏回复。",
+            "whisper": "公屏点名能指挥，回复只发游戏私信。",
+            "visitor": "公屏按访客处理，请用游戏私信指挥。",
+        }[self.cfg.private_public_mode]
+        return public + "游戏私信只回本人。可在「会话」调整。"
+
+    @traced
     async def handle(self, peer: Peer, body: str, *, game=False, spoken: str = "") -> str:
         body = body.strip()
         head, _, tail = body.partition(" ")
         head, tail = head.lower(), tail.strip()
+        channel = "这个 QQ 私聊" if peer.private else "这个 QQ 群"
         if not game and head in ("help", "帮助", ""):
             return HELP
         if not game and head in ("source", "源码"):
             return "方块旅伴 · AGPL-3.0-or-later\nhttps://github.com/Whereis-Alice/astrbot_plugin_minepartner"
         if not game and head in ("apply", "link", "接入"):
             if peer.room in self.rooms.rooms:
-                return "会话已登记，可在管理页更改同步设置。"
+                return f"{channel}已登记，可在管理页更改同步设置。"
             self.rooms.request(peer)
             if not peer.admin:
-                return "已申请，请管理员在方块旅伴面板中审批，15 分钟内有效。"
+                return f"已申请接入{channel}，请管理员在方块旅伴面板中审批，15 分钟内有效。"
             self.rooms.approve(peer.room)
             await self.rooms.save()
-            return "会话已接入，默认只转发 #mc 或 /mp say。请先 /mp bind 游戏名。"
+            return f"{channel}已接入，默认只转发 #mc 或 /mp say。请先 /mp bind 游戏名。"
         room = self.rooms.active(peer.room)
         if not room:
             raise Refused("会话未启用，先用 /mp apply 申请接入。")
@@ -1067,11 +1114,11 @@ class Service:
             except Refused:
                 self.rooms.challenges.pop((peer.room, peer.uid), None)
                 raise
-            return "请查看游戏私信，120 秒内在本会话发送 /mp confirm 六位码。"
+            return f"请查看游戏私信，120 秒内在{channel}发送 /mp confirm 六位码。"
         if not game and head in ("confirm", "确认"):
             link = self.rooms.confirm(peer, tail)
             await self.rooms.save()
-            return f"已认出你啦，{link.nickname} 和 {link.player} 是同一人。"
+            return f"已在{channel}绑定，{link.nickname} 和 {link.player} 是同一人。{self.binding_hint(room, link)}"
         if not game and head in ("unbind", "解绑"):
             await self.unlink(peer.room, peer.uid)
             return "已解除本会话的游戏身份。"
@@ -1081,7 +1128,7 @@ class Service:
             link = self.rooms.link(peer)
             if not link:
                 return "还没绑定游戏角色，请发送 /mp bind 游戏名。"
-            return f"你是{link.nickname}，在这个世界的游戏名为 {link.player}。"
+            return f"你在{channel}绑定的游戏名为 {link.player}，QQ 称呼是{link.nickname}。{self.binding_hint(room, link)}"
         if not game and head in ("log", "记录"):
             rows = self.journal.recent(peer.room, 10, self.cfg.memory_minutes)
             return "\n".join(r.show() for r in rows)[-1400:] or "暂时没有同步记录。"
@@ -1092,7 +1139,7 @@ class Service:
             self.ensure_control(peer)
             if not MARK.fullmatch(tail) or not self.engine.online:
                 raise Refused("请在游戏在线后发送 /mp mark 地标名。")
-            marks = self.rooms.marks.setdefault(peer.room, {})
+            marks = self.rooms.landmarks(peer.room, create=True)
             if len(marks) >= 40 and tail not in marks:
                 raise Refused("地标已满，请先 /mp unmark 地标名。")
             state = self.engine.state
@@ -1101,7 +1148,7 @@ class Service:
             return "已标记我的位置为「" + tail + "」。"
         if head == "unmark":
             self.ensure_control(peer)
-            self.rooms.marks.get(peer.room, {}).pop(tail, None)
+            self.rooms.landmarks(peer.room).pop(tail, None)
             await self.rooms.save()
             return "已移除地标。"
         if head in ("resume", "继续施工"):
@@ -1136,6 +1183,7 @@ class Service:
             return
         scope = self.revoke(room)
         self.rooms.unlink(room, uid)
+        await self.close_public_channels(room)
         if any(p and (p.room, p.uid) == (room, uid) for p in (self.owner, self.active_peer)):
             with contextlib.suppress(Refused):
                 await self.stop()
@@ -1153,33 +1201,66 @@ class Service:
             self.interrupted.clear()
             if not data.get("reset"):
                 self.reset(self.engine.state)
-            self.note("connection", data.get("reason", "离开游戏"))
+            reason = engine_detail(data.get("reason"), "游戏连接已关闭")
+            self.note(
+                "connection",
+                reason + (" · 等待重连" if self.engine.desired else ""),
+                level="warning" if self.engine.desired else "info",
+            )
         elif event == "spawned":
+            self.note("connection", "游戏已连接 · " + player_name(self.display_name))
             for reply in list(self.interrupted.values()):
                 self.spawn(self.acknowledge_interruption(reply))
         elif event == "reaction":
             self.reaction(data)
         elif event == "notice":
-            self.note("game", data.get("text", ""))
+            notice = engine_detail(data.get("text"), "引擎发出未分类提示，详情已隐去")
+            job = self.job if self.job and data.get("id") == self.job.id else None
+            escort = self.engine.state.get("escort") or {}
+            target = ""
+            if not job and escort.get("mode") in ("follow", "guard"):
+                target = LABELS[escort["mode"]] + " " + player_name(escort.get("player")) + " · "
+            self.note(
+                "game",
+                target + notice,
+                level="info"
+                if notice.startswith(("已加入", "请在连接器", "门已打开", "寻路已排除"))
+                else "warning",
+                trace=job.trace if job else "",
+            )
         elif event == "result":
             if not self.job or data.get("id") != self.job.id:
                 return
             job, self.job = self.job, None
             text = clean(data.get("detail"), 300)
             ok = data.get("ok") is True
-            self.note("success" if ok else "warning", text)
             if job.autonomous:
                 self.auto_results.append(
                     {"行动": [a["op"] for a in job.actions], "完成": ok, "结果": clean(text, 140)}
                 )
+            index = data.get("index", 0 if len(job.actions) == 1 else None)
+            if type(index) is int and 0 <= index < len(job.actions):
+                step = job.actions[index]
+                stage = "已完成" if ok else "已中断" if data.get("cancelled") else "执行失败"
+                summary = f"{stage} · 第 {index + 1}/{len(job.actions)} 步 · {describe([step])}"
+                detail = (
+                    engine_detail(text, "" if ok else "引擎未提供可公开的原因")
+                    if step["op"] != "command"
+                    else ""
+                )
+                if detail:
+                    summary += " · " + detail
+                self.note(
+                    "success" if ok else "task", summary, level="info" if ok else "warning", trace=job.trace
+                )
+            else:
+                self.note("error", "引擎回执缺少有效步骤编号", trace=job.trace)
+                return
+            if job.autonomous:
                 return
             room = self.rooms.active(job.peer.room)
             if job.peer.room != "@panel" and (not room or not self.rooms.can_control(job.peer)):
                 return
-            index = data.get("index")
-            if type(index) is not int or not 0 <= index < len(job.actions):
-                return
-            step = job.actions[index]
             if any(action["op"] in ("build", "design") for action in job.actions[:index]):
                 self.resume.pop(job.peer.room, None)
             if step["op"] in ("build", "design"):
@@ -1337,9 +1418,22 @@ class Service:
         if (guard and not guard()) or self.rooms.active(peer.room) is not room:
             return False
         self.journal.remember(room.key, "旅伴", self.display_name, text)
-        self.spawn(self.publish(room, f"[旅伴] {text}"), room.key)
+        if room.platform != "minecraft":
+            self.spawn(self.publish(room, f"[旅伴] {text}"), room.key)
         self.companion.last_chat[peer.room] = time.monotonic()
         return True
+
+    def record_game_line(self, room: Room, link: Link | None, player: str, uuid: str, text: str) -> None:
+        self.companion.heard(room.key, uuid, game=True)
+        if link and link.player != player:
+            link.player = player
+            self.spawn(self.rooms.save())
+        label = f"{link.nickname}（{player}）" if link and room.platform != "minecraft" else player
+        if not uuid:
+            label += "（未验证）"
+        self.journal.remember(room.key, "MC", label, text)
+        if room.platform != "minecraft":
+            self.spawn(self.publish(room, f"[MC] {label}：{text}"), room.key)
 
     def game_chat(self, data: dict) -> None:
         text = clean(data.get("text"), 300)
@@ -1361,33 +1455,46 @@ class Service:
         self.companion.stats["heard"] += 1
         if not private:
             self.visitors.heard(uuid)
+            for key in self.rooms.public:
+                self.companion.heard(key, uuid, game=True)
         self.interrupted.pop(self.visitors.key(uuid, private), None)
-        controller = None
+        controller = personal = None
         for room in list(self.rooms.rooms.values()):
-            if room.private != private or not room.enabled or room.relay == "off":
+            if not room.enabled or room.relay == "off" or (private and not room.private):
                 continue
             link = self.rooms.by_uuid(room.key, uuid) if uuid else None
-            if private and not link:
+            if room.private and not link:
                 continue
-            self.companion.heard(room.key, uuid, game=True)
-            if link and link.player != player:
-                link.player = player
-                self.spawn(self.rooms.save())
-            label = f"{link.nickname}（{player}）" if link else player
-            if not uuid:
-                label += "（未验证）"
-            self.journal.remember(room.key, "MC", label, text)
-            self.spawn(self.publish(room, f"[MC] {label}：{text}"), room.key)
+            # Relay by channel. A private binding never subscribes to the public feed.
+            if room.private == private:
+                self.record_game_line(room, link, player, uuid, text)
             # Formatted messages are for display only. Admin privileges never cross from QQ.
-            if not uuid or not link:
+            if not link:
                 continue
-            peer = Peer(room.key, link.umo, room.platform, link.uid, link.nickname, private)
-            if self.rooms.can_control(peer) and (controller is None or peer == self.active_peer):
+            peer = Peer(room.key, link.umo, room.platform, link.uid, link.nickname, room.private)
+            if not self.rooms.can_control(peer):
+                continue
+            if room.private and not private:
+                personal = peer, room, link
+            elif controller is None or peer == self.active_peer:
                 controller = peer, room, link
+        if not controller and personal:
+            peer, room, link = personal
+            if self.cfg.private_public_mode == "public":
+                if link.player != player:
+                    link.player = player
+                    self.spawn(self.rooms.save())
+                controller = self.rooms.public_channel(room, link, player)
+                self.record_game_line(controller[1], controller[2], player, uuid, text)
+            elif self.cfg.private_public_mode == "whisper":
+                controller = replace(peer, public_call=True), room, link
         if controller:
             peer, room, link = controller
-            self.interrupted.pop(room.key, None)
-            self.visitors.cancel(uuid, private)
+            # In whisper mode import just the explicit request, never unrelated public speech.
+            public_player = player if room.private and not private else ""
+            if not public_player:
+                self.interrupted.pop(room.key, None)
+                self.visitors.cancel(uuid, private)
             body = addressed(text, self.cfg.alias, self.display_name)
             if text.lower().startswith("!mp "):
                 body = text[4:].strip()
@@ -1395,7 +1502,7 @@ class Service:
                 body = text
             if body:
                 self.companion.addressing.pop(room.key, None)
-                self.dispatch_game(peer, body, room, link, spoken=text)
+                self.dispatch_game(peer, body, room, link, spoken=text, public_player=public_player)
             elif not private:
                 # Only resolve the active session for a plausible name. Reading the local
                 # persona registry is cheap and avoids a DB lookup for every chat line.
@@ -1407,7 +1514,7 @@ class Service:
                 )
                 candidate = self.companion.addressing.get(room.key)
                 possible = addressed(text, *names) if names else None
-                if candidate and candidate[0] == uuid:
+                if candidate and candidate[0] == uuid and (not public_player or not names or possible):
                     # One lookup per speaker burst keeps repeated names in arrival order.
                     candidate[1].append(text)
                 elif pm and (not names or possible):
@@ -1416,12 +1523,23 @@ class Service:
                     stop = is_stop(possible or text)
                     if not self.spawn(
                         self.persona_call(
-                            peer, names, room, link, self.ticket, self.engine.session, self.generation, batch
+                            peer,
+                            names,
+                            room,
+                            link,
+                            self.ticket,
+                            self.engine.session,
+                            self.generation,
+                            batch,
+                            public_player=public_player,
                         ),
                         room.key,
                         urgent=stop,
                     ):
                         self.companion.addressing.pop(room.key, None)
+                elif public_player:
+                    if self.cfg.visitor_chat:
+                        self.visitors.receive(player, uuid, private, text)
                 elif w := self.companion.take(peer, uuid, text):
                     self.dispatch_game(peer, text, room, link, followup=True, chat_only=w.implicit)
 
@@ -1444,12 +1562,15 @@ class Service:
         if not guard():
             return False
         if not peer.private:
-            for room in self.rooms.rooms.values():
-                if room.enabled and not room.private and room.relay != "off":
-                    self.journal.remember(room.key, "旅伴", self.display_name, line)
-                    self.spawn(self.publish(room, f"[旅伴] {line}"), room.key)
-                    self.companion.last_chat[room.key] = time.monotonic()
+            self.mirror_public(line)
         return True
+
+    def mirror_public(self, line: str) -> None:
+        for room in self.rooms.rooms.values():
+            if room.enabled and not room.private and room.relay != "off":
+                self.journal.remember(room.key, "旅伴", self.display_name, line)
+                self.spawn(self.publish(room, f"[旅伴] {line}"), room.key)
+                self.companion.last_chat[room.key] = time.monotonic()
 
     async def persona_call(
         self,
@@ -1461,6 +1582,8 @@ class Service:
         session: int,
         generation: int,
         batch,
+        *,
+        public_player: str = "",
     ) -> None:
         try:
             name, _ = await self.brain.selected_persona(peer)
@@ -1479,15 +1602,17 @@ class Service:
         ):
             # Another player may have interrupted the conversation during the host lookup.
             # Still honor an explicitly addressed stop, never replay the remaining actions.
-            if any(is_stop(addressed(line, name) or "") for line in batch[1]):
-                self.dispatch_game(peer, "stop", room, link)
+            if stop := next((line for line in batch[1] if is_stop(addressed(line, name) or "")), None):
+                self.dispatch_game(peer, "stop", room, link, spoken=stop, public_player=public_player)
                 return
             if not current or self.ticket != ticket:
                 return
             for fragment in batch[1]:
                 body = addressed(fragment, name)
                 if body:
-                    self.dispatch_game(peer, body, room, link, spoken=fragment)
+                    self.dispatch_game(peer, body, room, link, spoken=fragment, public_player=public_player)
+                elif public_player:
+                    continue
                 elif names and addressed(fragment, *names):
                     self.companion.windows.pop(peer.room, None)
                 elif w := self.companion.take(peer, link.uuid, fragment):
@@ -1496,8 +1621,21 @@ class Service:
                     break
 
     def dispatch_game(
-        self, peer: Peer, body: str, room: Room, link, *, followup=False, chat_only=False, spoken=""
+        self,
+        peer: Peer,
+        body: str,
+        room: Room,
+        link,
+        *,
+        followup=False,
+        chat_only=False,
+        spoken="",
+        public_player: str = "",
     ) -> None:
+        if public_player:
+            self.interrupted.pop(room.key, None)
+            self.visitors.cancel(link.uuid, False)
+            self.record_game_line(room, link, public_player, link.uuid, spoken)
         phrase = body.rstrip("。！!~～").strip()
         if phrase in FINISH:
             self.companion.clear(peer.room)
@@ -1563,9 +1701,11 @@ class Service:
         if not self.spawn(flush(), room.key):
             self.companion.queues.pop(key, None)
 
+    @traced
     async def emergency(self, peer: Peer) -> None:
         try:
             if self.rooms.can_control(peer) and self.engine.online:
+                self.note("control", "MC 收到已授权玩家急停")
                 await self.stop()
                 room = self.rooms.active(peer.room)
                 if room:
@@ -1574,6 +1714,7 @@ class Service:
         finally:
             self.emergency_running = False
 
+    @traced
     async def game_instruction(
         self,
         peer: Peer,
@@ -1606,6 +1747,13 @@ class Service:
         with self.track_reply(peer, link, current) as turn:
             if not current():
                 return
+            source = "MC 私信" if peer.private and not peer.public_call else "MC 公屏"
+            binding = "私聊绑定" if peer.private or peer.public_call else "群绑定"
+            reply_to = "私信" if peer.private else "公屏"
+            access = "只聊天" if chat_only else "可行动"
+            self.note(
+                "chat", f"{source} · {player_name(link.player)} · {binding} · {access} · 回复到{reply_to}"
+            )
             try:
                 result = (
                     await self.think(peer, body, "chat", game=True, spoken=spoken)
@@ -1613,13 +1761,16 @@ class Service:
                     else await self.handle(peer, body, game=True, spoken=spoken)
                 )
             except Refused as exc:
+                self.note("warning", "游戏请求未完成 · " + str(exc))
                 result = str(exc)
         if current() and result:
             if await self.game_reply(peer, result, guard=current):
                 self.companion.stats["replies"] += 1
+                self.note("chat", "回复已交给游戏引擎 · " + reply_to)
             elif current():
                 self.note("warning", "游戏回复未发送，请检查连接和聊天权限。")
 
+    @traced
     async def qq(
         self, peer: Peer, text: str, msg_id: str, *, wake=False, prefixed=False
     ) -> tuple[bool, str, bool]:
@@ -1646,6 +1797,7 @@ class Service:
             )
             if public_action and body and room and self.rooms.can_control(peer) and not SECRET.search(body):
                 self.journal.remember(peer.room, "QQ", self.author(peer), body)
+            self.note("chat", ("QQ 私聊" if peer.private else "QQ 群聊") + " · 收到 /mp 请求")
             result = await self.handle(peer, body)
             if public_action and body and result and room and self.rooms.active(peer.room) is room:
                 self.journal.remember(peer.room, "旅伴", self.display_name, result)

@@ -7,7 +7,6 @@ import contextlib
 import json
 import os
 import secrets
-import shutil
 import subprocess
 from dataclasses import asdict
 
@@ -184,6 +183,8 @@ class Dashboard:
             s.companion.clear(forget=True)
             s.visitors.clear()
         s.cfg = e.cfg = s.brain.cfg = cfg
+        if not changed_world and old.private_public_mode != cfg.private_public_mode:
+            await s.close_public_channels()
         if cfg.autonomy_mode != old.autonomy_mode or ("autonomy_mode" in raw and s.auto_override):
             await s.change_autonomy(None)
         self.revision = secrets.token_hex(6)
@@ -233,9 +234,13 @@ class Dashboard:
             return {"message": "已解除角色绑定"}
         elif op == "purge":
             s.journal.drop(key)
+            for channel in s.rooms.public.values():
+                if channel.source.key == key:
+                    s.journal.drop(channel.room.key)
             return {"message": "已清除本会话的临时记录"}
         if op in ("edit", "forget"):
             scope = s.revoke(key)
+            await s.close_public_channels(key)
             if any(p and p.room == key and not s.rooms.can_control(p) for p in (s.owner, s.active_peer)):
                 with contextlib.suppress(Refused):
                     await s.stop()
@@ -279,7 +284,9 @@ class Dashboard:
                 return {"message": "仅显示一次，请妥善保管。", "token": await s.engine.rotate()}
             if op == "install":
                 self._offline()
-                if s.cfg.transport != "local" or not shutil.which("node") or not shutil.which("npm"):
+                if s.cfg.transport != "local" or not all(
+                    s.engine.runtime_executable(name) for name in ("node", "npm")
+                ):
                     raise Refused("请先在本地模式下安装 Node.js 22+ 与 npm。")
                 self.install_message = "安装中…"
                 self.installing = asyncio.create_task(self._install())
@@ -329,8 +336,9 @@ class Dashboard:
                     "NO_PROXY",
                 }
             }
+            env["PATH"] = self.service.engine.runtime_path()
             proc = await asyncio.create_subprocess_exec(
-                shutil.which("npm") or "npm",
+                self.service.engine.runtime_executable("npm") or "npm",
                 "ci",
                 "--omit=dev",
                 "--ignore-scripts",
@@ -345,7 +353,7 @@ class Dashboard:
             if await asyncio.wait_for(proc.wait(), 300) or not self.service.engine.status()["dependencies"]:
                 raise Refused("安装失败")
             proc = await asyncio.create_subprocess_exec(
-                shutil.which("node") or "node",
+                self.service.engine.runtime_executable("node") or "node",
                 str(ROOT / "java-only.js"),
                 cwd=ROOT,
                 env=env,

@@ -8,7 +8,7 @@ import os
 import secrets
 import time
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +24,7 @@ class Peer:
     name: str
     private: bool
     admin: bool = False
+    public_call: bool = field(default=False, compare=False)
 
     @classmethod
     def of(cls, event: Any) -> Peer | None:
@@ -80,6 +81,17 @@ class Link:
     player: str
     uuid: str
     umo: str
+
+
+@dataclass
+class PublicChannel:
+    """A game-only conversation borrowing a live grant, never a QQ destination."""
+
+    source: Room
+    binding: Link
+    room: Room
+    link: Link
+    marks: dict[str, dict] = field(default_factory=dict)
 
 
 @dataclass
@@ -173,6 +185,7 @@ class Rooms:
         self.rooms: dict[str, Room] = {}
         self.links: dict[str, dict[str, Link]] = {}
         self.marks: dict[str, dict[str, dict]] = {}
+        self.public: dict[str, PublicChannel] = {}
         self.pending: dict[str, tuple[Room, float]] = {}
         self.challenges: dict[tuple[str, str], tuple[Link, str, float, int]] = {}
         self._db: dict[str, dict] = {}
@@ -223,8 +236,42 @@ class Rooms:
         os.replace(path, self.path)
 
     def active(self, key: str) -> Room | None:
+        if channel := self.public.get(key):
+            source, binding = channel.source, channel.binding
+            if (
+                self.rooms.get(source.key) is source
+                and source.enabled
+                and source.private
+                and source.relay != "off"
+                and source.control in ("all", "bound")
+                and self.links.get(source.key, {}).get(binding.uid) is binding
+                and channel.link.uuid == binding.uuid
+            ):
+                return channel.room
+            return None
         room = self.rooms.get(key)
         return room if room and room.enabled else None
+
+    def public_channel(self, source: Room, binding: Link, player: str) -> tuple[Peer, Room, Link]:
+        # The MC identity is safe to use with the default persona and a separate journal.
+        # The QQ account, nickname, UMO and private landmarks stay on the source binding.
+        key = "@mc-bound/" + binding.uuid
+        channel = self.public.get(key)
+        if not channel or channel.binding is not binding or channel.source is not source:
+            channel = self.public[key] = PublicChannel(
+                source,
+                binding,
+                Room(key, "", "minecraft", False),
+                Link(binding.uuid, player, player, binding.uuid, ""),
+            )
+        channel.link.player = channel.link.nickname = player
+        peer = Peer(key, "", "minecraft", binding.uuid, player, False, public_call=True)
+        return peer, channel.room, channel.link
+
+    def landmarks(self, key: str, *, create=False) -> dict[str, dict]:
+        if channel := self.public.get(key):
+            return channel.marks
+        return self.marks.setdefault(key, {}) if create else self.marks.get(key, {})
 
     def request(self, peer: Peer) -> None:
         self.expire()
@@ -283,6 +330,10 @@ class Rooms:
         self.challenges = {k: v for k, v in self.challenges.items() if k[0] != key}
 
     def link(self, peer: Peer) -> Link | None:
+        if channel := self.public.get(peer.room):
+            if peer.uid == channel.link.uuid and peer.platform == "minecraft" and self.active(peer.room):
+                return channel.link
+            return None
         return self.links.get(peer.room, {}).get(peer.uid)
 
     def by_uuid(self, key: str, uuid: str) -> Link | None:

@@ -109,7 +109,7 @@ async function run () {
       for (const key of ['home', 'server', 'chat', 'brain', 'report', 'build', 'rules']) {
         await nav(key)
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, key + ' ' + width)
-        if ([1280, 840, 620, 390, 320].includes(width) && ['home', 'build', 'brain', 'server', 'report'].includes(key)) await shot(key + width)
+        if ([1280, 840, 620, 390, 320].includes(width) && ['home', 'build', 'brain', 'server', 'report', 'chat'].includes(key)) await shot(key + width)
       }
     }
     await nav('report')
@@ -162,6 +162,21 @@ async function run () {
     assert.equal(await page.locator('#panic').isDisabled(), true)
     await nav('brain')
     assert.equal(await page.inputValue('[name="alias"]'), '')
+    await page.locator('#brain [data-nav="chat"]').click()
+    assert.equal(await page.inputValue('[name="private_public_mode"]'), 'public')
+    for (const [mode, hint] of [['whisper', /只发游戏私信/], ['visitor', /访客聊天/], ['public', /独立的游戏记录/]]) {
+      await page.selectOption('[name="private_public_mode"]', mode)
+      assert.match(await page.textContent('#chatForm'), hint)
+      await page.locator('#chatForm button[type="submit"]').click()
+      assert.equal(await page.evaluate(() => window.actions.at(-1).settings.private_public_mode), mode)
+    }
+    await nav('brain')
+    assert.equal(await page.inputValue('[name="model_timeout"]'), '0')
+    assert.equal(await page.inputValue('[name="scene_timeout"]'), '10')
+    assert.equal(await page.inputValue('[name="fallback_provider"]'), '')
+    await page.fill('[name="model_timeout"]', '600')
+    await page.fill('[name="scene_timeout"]', '0')
+    await page.selectOption('[name="fallback_provider"]', 'demo')
     assert.equal(await page.isChecked('[name="native_tool"]'), true)
     assert.equal(await page.isChecked('[name="native_snapshot"]'), false)
     assert.match(await page.textContent('#toolStatus'), /离线/)
@@ -191,6 +206,9 @@ async function run () {
     await page.fill('[name="scene_calls_hour"]', '6')
     await page.locator('#brainForm button[type="submit"]').click()
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.scene_calls_hour), 6)
+    assert.equal(await page.evaluate(() => window.actions.at(-1).settings.model_timeout), 600)
+    assert.equal(await page.evaluate(() => window.actions.at(-1).settings.scene_timeout), 0)
+    assert.equal(await page.evaluate(() => window.actions.at(-1).settings.fallback_provider), 'demo')
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.autonomy_interval), 3)
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.visitor_chat), false)
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.autonomy_provider), 'demo')
@@ -216,13 +234,36 @@ async function run () {
           players: ['Alex'], ping: 61, escort: { mode: 'guard', player: 'Alex' } },
         desired: true, rooms: [{ key: 'room', title: '演示 · 群聊', enabled: true, links: [{ uid: 'tester', name: '<img src=x>', player: 'Alex' }],
           platform: 'aiocqhttp', relay: 'prefix', control: 'bound', marks: {} }],
-        usage: { today: window.mock.today, scene_hour: 2, scene_limit: 6, social: { spoken: 1, silent: 1, instant: 3, followup: 5, merged: 2 }, calls: { chat: 2, plan: 6, scene: 2 }, hour: 10, limit: 36, tokens: 4352, reported: 10 },
-        events: [{ kind: 'success', time: Date.now() / 1000, text: '模拟 · 已进入世界' }]
+        usage: { today: window.mock.today, latest: [{ at: Date.now(), role: 'game', provider: '<img src=x>', model: 'Example', seconds: 2.5, fallback: false, result: '供应商返回 HTTP 503' }], scene_hour: 2, scene_limit: 6, social: { spoken: 1, silent: 1, instant: 3, followup: 5, merged: 2 }, calls: { chat: 2, plan: 6, scene: 2 }, hour: 10, limit: 36, tokens: 4352, reported: 10 },
+        events: [
+          {kind: 'success', trace: 'T123abc', level: 'info', time: Date.now() / 1000, text: '已完成 · 第 1/1 步 · 跟随 Alex'},
+          {kind: 'task', trace: 'T123abc', level: 'info', time: Date.now() / 1000, text: '引擎已接单 · 跟随 Alex'},
+          {kind: 'model', trace: 'T123abc', level: 'warning', time: Date.now() / 1000, text: '行动规划 · 供应商返回 HTTP 503'},
+          {kind: 'chat', trace: 'Tdef321', time: Date.now() / 1000, text: 'MC 公屏 · 访客模式，仅聊天'},
+          {kind: 'game', time: Date.now() / 1000, text: '<img src=x>'}
+        ]
       })
       return refresh(true)
     })
     await page.setViewportSize({ width: 1280, height: 930 })
     assert.match(await page.textContent('#toolStatus'), /已在线/)
+    await nav('home')
+    await page.selectOption('#logFilter', 'issue')
+    assert.equal(await page.locator('#events li').count(), 1)
+    assert.match(await page.textContent('#events'), /HTTP 503/)
+    await page.locator('#events .eventTrace').click()
+    assert.equal(await page.locator('#events li').count(), 3)
+    assert.equal(await page.inputValue('#logSearch'), 'T123abc')
+    await page.fill('#logSearch', 'alex')
+    assert.equal(await page.locator('#events li').count(), 2)
+    await page.click('#logReset')
+    await page.click('#logPause')
+    await page.evaluate(() => { window.mock.state.events[4] = {kind: 'connection', time: Date.now() / 1000, text: '已加入世界'}; return refresh(true) })
+    assert.equal(await page.locator('#events img[src="x"]').count(), 0)
+    assert.ok((await page.textContent('#events')).includes('<img src=x>'))
+    await page.click('#logPause')
+    assert.match(await page.textContent('#events'), /已加入世界/)
+    await page.evaluate(() => window.scrollTo(0, 0))
     assert.match(await page.textContent('#social'), /2 \/ 6 次/)
     assert.match(await page.textContent('#social'), /免点名接话5 句/)
     for (const width of sizes) {
@@ -235,6 +276,8 @@ async function run () {
     }
     await page.setViewportSize({ width: 1280, height: 930 })
     assert.equal(await page.locator('#rooms img[src="x"]').count(), 0)
+    assert.equal(await page.locator('#modelResults img[src="x"]').count(), 0)
+    assert.match(await page.textContent('#modelResults'), /HTTP 503 · 2.5 秒/)
     assert.ok((await page.locator('#rooms').textContent()).includes('<img src=x>'))
     const canvas = () => page.locator('canvas').evaluate(c => {
       const data = c.getContext('2d').getImageData(0, 0, c.width, c.height).data

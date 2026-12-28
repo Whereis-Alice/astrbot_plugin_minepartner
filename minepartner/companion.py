@@ -346,7 +346,7 @@ class Companion:
                     return False
                 if local:
                     return time.monotonic() - now < 5
-                return self.pending.get(peer.room) is task and time.monotonic() - now < 12 and together()
+                return self.pending.get(peer.room) is task and together()
 
             def silent():
                 nonlocal may_speak

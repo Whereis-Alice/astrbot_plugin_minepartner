@@ -86,7 +86,7 @@
     "type": "string",
     "default": "",
     "_special": "select_persona",
-    "hint": "留空时，有绑定的对话沿用对应会话，访客与自主决策使用 AstrBot 默认人设。QQ 自然聊天始终使用当前会话人设。"
+    "hint": "留空时，群绑定公屏和专属私信沿用对应 QQ 会话。仅凭私聊绑定在公屏公开回复时，和访客、自主决策一样使用 AstrBot 默认人设。QQ 自然聊天始终沿用当前会话。"
   },
   "worldtree_mode": {
     "description": "世界树联动",
@@ -111,12 +111,41 @@
     "default": true,
     "hint": "公屏叫呼唤名、游戏名或人设名，私信直接聊。未获授权的玩家只能聊天。访客对话不读取 QQ 记录，私信仅回复给本人。"
   },
+  "private_public_mode": {
+    "description": "仅绑定 QQ 私聊的玩家在 MC 公屏点名时",
+    "type": "string",
+    "default": "public",
+    "options": ["public", "whisper", "visitor"],
+    "labels": ["公屏可指挥，公屏回复", "公屏可指挥，私信回复", "公屏仅聊天，私信才能指挥"],
+    "hint": "public 公屏可指挥并公开回复，使用独立的游戏记录。whisper 公屏可指挥，用专属私聊记录并在游戏私信回复。visitor 公屏按访客处理。需要会话开启同步且玩家有控制权。有群授权时公屏优先走群，游戏私信始终私信回复。"
+  },
   "chat_provider": {
     "description": "角色对话模型",
     "type": "string",
     "default": "",
     "_special": "select_provider",
-    "hint": "留空跟随当前会话的聊天模型。访客没有 QQ 会话，用 AstrBot 默认模型。"
+    "hint": "留空跟随当前会话的聊天模型。独立公屏、访客用 AstrBot 默认模型。"
+  },
+  "model_timeout": {
+    "description": "游戏模型每次等待秒数",
+    "type": "int",
+    "default": 0,
+    "min": 0,
+    "hint": "0 跟随 AstrBot 供应商的超时和重试。正整数给每次请求另设等待时间，含供应商重试。适用于游戏对话、规划、建造和自主决策等插件直调，不改变 QQ 日常聊天。"
+  },
+  "scene_timeout": {
+    "description": "主动搭话每次等待秒数",
+    "type": "int",
+    "default": 10,
+    "min": 0,
+    "hint": "只用于同行时主动找话题。0 跟随供应商。有人插话或场景改变会取消过时的回复。"
+  },
+  "fallback_provider": {
+    "description": "备用模型（可选）",
+    "type": "string",
+    "default": "",
+    "_special": "select_provider",
+    "hint": "留空关闭。主模型超时、请求失败或没有回复时，再将同一轮人设、世界树设定和游戏上下文发给所选供应商一次，单独计入用量。不会重做游戏动作。"
   },
   "scene_provider": {
     "description": "同行主动发言模型",

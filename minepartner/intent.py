@@ -347,82 +347,181 @@ def command(text: Any, cfg: Settings, admin: bool) -> str:
     return line
 
 
+def action_op(step: Any, index: int) -> str:
+    if not isinstance(step, dict):
+        raise Refused(f"第 {index} 步不是动作对象，整组未执行。")
+    if "op" not in step:
+        raise Refused(f"第 {index} 步缺少动作名 op，整组未执行。")
+    op = step["op"]
+    if not isinstance(op, str) or not op.strip():
+        raise Refused(f"第 {index} 步的 op 需要填写动作名，整组未执行。")
+    if op not in OPS:
+        # Never echo arbitrary model fields or embedded commands to public chat.
+        label = f"「{op}」" if re.fullmatch(r"[a-z]{2,16}", op) else ""
+        raise Refused(f"第 {index} 步的动作{label}暂不支持，整组未执行。")
+    return op
+
+
+_ARGUMENTS = {"args", "arguments", "params", "parameters"}
+_OP_KEYS = {"op", "action", "type"}
+
+
+def _flatten_step(value: dict, index: int) -> dict:
+    """Accept one object of parameters, never nested operations or permission hints."""
+    step = value.copy()
+    wrappers = _ARGUMENTS.intersection(step)
+    if wrappers:
+        if len(wrappers) != 1:
+            raise Refused(f"第 {index} 步有多组参数，整组未执行。")
+        params = step.pop(wrappers.pop())
+        if not isinstance(params, dict) or (_ARGUMENTS | _OP_KEYS).intersection(params):
+            raise Refused(f"第 {index} 步的参数需要是单层对象，整组未执行。")
+        if step.keys() & params.keys():
+            raise Refused(f"第 {index} 步的参数重复，整组未执行。")
+        if not _OP_KEYS.intersection(step) and "name" not in step:
+            raise Refused(f"第 {index} 步缺少动作名 op，整组未执行。")
+        step.update(params)
+    if {"uuid", "admin", "actions", "autonomous", "handover"}.intersection(step):
+        raise Refused(f"第 {index} 步含有内部控制字段，整组未执行。")
+    return step
+
+
+def model_actions(data: dict) -> list[dict]:
+    """Normalize only unambiguous model fields, before autonomy or player permissions."""
+    if "actions" not in data and {"action", "op", "type", "steps", "plan"}.intersection(data):
+        raise Refused("模型计划缺少 actions 数组，未执行。")
+    if not isinstance(data.get("actions", []), list):
+        raise Refused("模型计划的 actions 必须是数组，未执行。")
+    steps = []
+    for index, value in enumerate(data.get("actions", []), 1):
+        if not isinstance(value, dict):
+            raise Refused(f"第 {index} 步不是动作对象，整组未执行。")
+        step = _flatten_step(value, index)
+        fields = [key for key in ("op", "type", "action") if key in step]
+        # name is normally a landmark or blueprint parameter, never override it.
+        if not fields and isinstance(step.get("name"), str):
+            token = step["name"].strip().lower()
+            if token in OPS - {"build", "prepare", "return", "command"}:
+                fields = ["name"]
+        for key in fields:
+            token = step.pop(key)
+            if not isinstance(token, str) or not token.strip():
+                raise Refused(f"第 {index} 步的 {key} 需要填写动作名，整组未执行。")
+            token = token.strip().lower()
+            if "op" in step and step["op"] != token:
+                raise Refused(f"第 {index} 步的动作名字段冲突，整组未执行。")
+            step["op"] = token
+        op = action_op(step, index)
+        if op not in {"build", "prepare", "return"} and "name" in step:
+            if not isinstance(step["name"], str) or step["name"].strip().lower() != op:
+                raise Refused(f"第 {index} 步的 name 和动作含义不明确，整组未执行。")
+            step.pop("name")
+        if "target" in step:
+            if op in PLAYER:
+                destination = "player"
+            elif op in {"attack", "clear", "hunt"}:
+                destination = "mob"
+            elif op in POINT:
+                destination = "pos"
+            elif op in ITEMS:
+                destination = "item"
+            else:
+                raise Refused(f"第 {index} 步的 target 用途不明确，整组未执行。")
+            if destination in step and step[destination] != step["target"]:
+                raise Refused(f"第 {index} 步的目标冲突，整组未执行。")
+            step[destination] = step.pop("target")
+        if (
+            op in PLAYER
+            and "player" in step
+            and (not isinstance(step["player"], str) or not step["player"].strip())
+        ):
+            raise Refused(f"第 {index} 步的玩家目标无效，整组未执行。")
+        if "mob" in step and op in {"attack", "clear", "hunt"} and not step["mob"]:
+            raise Refused(f"第 {index} 步没有指定有效的生物，整组未执行。")
+        steps.append(step)
+    return steps
+
+
 def validate(
     actions: Any, cfg: Settings, state: dict, me: str = "", admin: bool = False, marks: dict | None = None
 ) -> list[dict]:
     if not isinstance(actions, list) or not actions:
         raise Refused("请安排至少一个动作。")
     out = []
-    for a in actions:
-        if not isinstance(a, dict) or not isinstance(a.get("op"), str) or a["op"] not in OPS:
-            raise Refused("动作无法识别，请用 /mp help 查看。")
-        op = a["op"]
-        step: dict[str, Any] = {"op": op}
-        if op in {"stop", "stay", "command"} and len(actions) > 1:
-            raise Refused("停止、待命或管理指令需要单独执行。")
-        if op in ("collect", "dig", "tend") and not cfg.allow_dig:
-            raise Refused("已关闭采掘。")
-        if op in ("build", "design", "place", "tend", "prepare") and not cfg.allow_build:
-            raise Refused("已关闭建造。")
-        if (
-            op in ("contents", "store", "take", "smelt", "activate", "interact", "use")
-            and not cfg.allow_storage
-        ):
-            raise Refused("请先在面板允许容器与使用交互。")
-        if "bench" in a:
-            if op != "make" or type(a["bench"]) is not bool:
-                raise Refused("只有连锁合成可以指定是否放置工作台。")
-            if a["bench"]:
-                if not cfg.allow_build:
-                    raise Refused("放置工作台需要建造权限。")
-                step["bench"] = True
-        if op in ("clear", "hunt"):
-            step["count"] = integer(a.get("count", 1 if op == "hunt" else 3), 1, 999999999)
-        if op == "hunt":
-            mob = material(PREY.get(str(a.get("mob")), a.get("mob")))
-            if mob not in PREY.values():
-                raise Refused("请指定猎物，例如 hunt cow 2。")
-            step["mob"] = mob
-        if op == "wait":
-            step["seconds"] = integer(a.get("seconds", 1), 1, 999999999)
-        if op in ("attack", "clear") and a.get("mob"):
-            mob = material(MOBS.get(str(a["mob"]), a["mob"]))
-            if mob not in HOSTILES:
-                raise Refused("只能选择普通敌怪。苦力怕和监守者请保持距离。")
-            step["mob"] = mob
-        if op in PLAYER:
-            p = a.get("player") or "me"
-            p = me if p in ("me", "我", "self") else p
-            if not isinstance(p, str) or not NAME.fullmatch(p):
-                raise Refused("请先 /mp bind 游戏名，或明确指定在线玩家名。")
-            if p.lower() == str(state.get("name", "")).lower():
-                raise Refused("不能把自己当作目标。")
-            step["player"] = p
-        if op in ITEMS:
-            step["item"] = target_item(op, a.get("item"))
-        if op in COUNT:
-            step["count"] = integer(a.get("count", 1), 1, 64 if op == "smelt" else 999999999)
-        if op in POINT and (op not in ("build", "design") or a.get("pos") is not None):
-            step["pos"] = position(a.get("pos"), cfg, state)
-        if op in ("build", "prepare"):
-            name = a.get("name", "cabin")
-            if not isinstance(name, str) or name not in BUILDS:
-                raise Refused("可选建筑为 " + ", ".join(sorted(BUILDS)))
-            step["name"] = name
-        if op == "design":
-            step["design"] = design(a.get("design"), cfg.max_blocks)
-        if op == "return":
-            name = a.get("name", "家")
-            if not isinstance(name, str) or name not in (marks or {}):
-                raise Refused("没有这个地标，请用 /mp marks 查看。")
-            mark = marks[name]
-            if mark["dimension"] != state.get("dimension"):
-                raise Refused("地标位于其他维度。")
-            step = {"op": "go", "pos": position(mark["pos"], cfg, state)}
-        if op == "command":
-            step["text"] = command(a.get("text"), cfg, admin)
-        out.append(step)
+    for index, a in enumerate(actions, 1):
+        op = action_op(a, index)
+        try:
+            out.append(_validate_step(a, op, cfg, state, me, admin, marks, len(actions)))
+        except Refused as exc:
+            raise Refused(f"第 {index} 步（{op}）未通过检查，{exc}") from exc
     return out
+
+
+def _validate_step(
+    a: dict, op: str, cfg: Settings, state: dict, me: str, admin: bool, marks: dict | None, size: int
+) -> dict:
+    step: dict[str, Any] = {"op": op}
+    if op in {"stop", "stay", "command"} and size > 1:
+        raise Refused("停止、待命或管理指令需要单独执行。")
+    if op in ("collect", "dig", "tend") and not cfg.allow_dig:
+        raise Refused("已关闭采掘。")
+    if op in ("build", "design", "place", "tend", "prepare") and not cfg.allow_build:
+        raise Refused("已关闭建造。")
+    if op in ("contents", "store", "take", "smelt", "activate", "interact", "use") and not cfg.allow_storage:
+        raise Refused("请先在面板允许容器与使用交互。")
+    if "bench" in a:
+        if op != "make" or type(a["bench"]) is not bool:
+            raise Refused("只有连锁合成可以指定是否放置工作台。")
+        if a["bench"]:
+            if not cfg.allow_build:
+                raise Refused("放置工作台需要建造权限。")
+            step["bench"] = True
+    if op in ("clear", "hunt"):
+        step["count"] = integer(a.get("count", 1 if op == "hunt" else 3), 1, 999999999)
+    if op == "hunt":
+        mob = material(PREY.get(str(a.get("mob")), a.get("mob")))
+        if mob not in PREY.values():
+            raise Refused("请指定猎物，例如 hunt cow 2。")
+        step["mob"] = mob
+    if op == "wait":
+        step["seconds"] = integer(a.get("seconds", 1), 1, 999999999)
+    if op in ("attack", "clear") and a.get("mob"):
+        mob = material(MOBS.get(str(a["mob"]), a["mob"]))
+        if mob not in HOSTILES:
+            raise Refused("只能选择普通敌怪。苦力怕和监守者请保持距离。")
+        step["mob"] = mob
+    if op in PLAYER:
+        p = a.get("player") or "me"
+        p = me if p in ("me", "我", "self") else p
+        if not isinstance(p, str) or not NAME.fullmatch(p):
+            raise Refused("请先 /mp bind 游戏名，或明确指定在线玩家名。")
+        if p.lower() == str(state.get("name", "")).lower():
+            raise Refused("不能把自己当作目标。")
+        step["player"] = p
+    if op in ITEMS:
+        step["item"] = target_item(op, a.get("item"))
+    if op in COUNT:
+        step["count"] = integer(a.get("count", 1), 1, 64 if op == "smelt" else 999999999)
+    if op in POINT and (op not in ("build", "design") or a.get("pos") is not None):
+        step["pos"] = position(a.get("pos"), cfg, state)
+    if op in ("build", "prepare"):
+        name = a.get("name", "cabin")
+        if not isinstance(name, str) or name not in BUILDS:
+            raise Refused("可选建筑为 " + ", ".join(sorted(BUILDS)))
+        step["name"] = name
+    if op == "design":
+        step["design"] = design(a.get("design"), cfg.max_blocks)
+    if op == "return":
+        name = a.get("name", "家")
+        if not isinstance(name, str) or name not in (marks or {}):
+            raise Refused("没有这个地标，请用 /mp marks 查看。")
+        mark = marks[name]
+        if mark["dimension"] != state.get("dimension"):
+            raise Refused("地标位于其他维度。")
+        step = {"op": "go", "pos": position(mark["pos"], cfg, state)}
+    if op == "command":
+        step["text"] = command(a.get("text"), cfg, admin)
+    return step
 
 
 def local(text: str) -> dict | None:
@@ -433,6 +532,10 @@ def local(text: str) -> dict | None:
     # Questions must never turn into a craft or construction order. Match the entire
     # sentence, preserving the distinction between asking about a recipe and using it.
     question = text.rstrip("？?").strip()
+    # A standalone invitation such as “跟着我？” is still a follow request.
+    # Keep status questions and all other actions on the usual path.
+    if "我" in question and ALIASES.get(question) == "follow":
+        return {"op": "follow"}
     if re.fullmatch(
         r"(?:那|现在|那现在)?(?:还)?(?:(?:缺|差)(?:啥|什么|哪些|多少)(?:材料|东西)?|(?:材料|木头|原木|木板)?够(?:不够|了?吗))",
         question,
@@ -577,16 +680,30 @@ def local_plan(text: str) -> list[dict] | None:
     return steps
 
 
+def _unique_fields(pairs: list[tuple]) -> dict:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise Refused("模型计划有重复字段，无法确定动作或参数，未执行。")
+    return result
+
+
 def decode(text: str) -> dict:
     text = re.sub(r"^\x60{3}(?:json)?\s*|\s*\x60{3}$", "", str(text).strip(), flags=re.IGNORECASE).strip()
     try:
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=_unique_fields)
+    except Refused:
+        raise
+    except json.JSONDecodeError as exc:
+        issue = (
+            "内容可能被截断" if exc.pos >= len(text) - 1 or exc.msg.startswith("Unterminated") else "格式错误"
+        )
+        raise Refused(f"模型计划 JSON 第 {exc.lineno} 行第 {exc.colno} 列{issue}，未执行。") from exc
     except (ValueError, RecursionError) as exc:
         raise Refused("模型没有返回完整的 JSON 计划，未执行。") from exc
-    if (
-        not isinstance(data, dict)
-        or not isinstance(data.get("say", ""), str)
-        or not isinstance(data.get("actions", []), list)
-    ):
-        raise Refused("模型计划结构错误，未执行。")
+    if not isinstance(data, dict):
+        raise Refused("模型计划需要一个 JSON 对象，未执行。")
+    if not isinstance(data.get("say", ""), str):
+        raise Refused("模型计划的 say 必须是文本，未执行。")
+    if not isinstance(data.get("actions", []), list):
+        raise Refused("模型计划的 actions 必须是数组，未执行。")
     return data

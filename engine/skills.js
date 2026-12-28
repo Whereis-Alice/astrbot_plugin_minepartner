@@ -216,8 +216,7 @@ class Skills {
         if (bot.entity.position.distanceTo(lastPos) < 0.45) {
           stuckCount++
           if (stuckCount === 2 || stuckCount === 4) {
-            bot.setControlState('jump', true)
-            setTimeout(() => { try { bot.setControlState('jump', false) } catch {} }, 250)
+            bot.pathfinder.setMovements(bot.pathfinder.movements)
           }
           if (stuckCount >= 6) {
             bot.pathfinder?.setGoal(null)
@@ -248,7 +247,8 @@ class Skills {
       const hit = bot.world.raycast(eye, delta.normalize(), dist)
       if (!hit?.position || hit.position.equals(targetPos)) break
       const obs = bot.blockAt(hit.position)
-      if (!obs?.diggable || !soft.test(obs.name) || !bot.canDigBlock(obs)) break
+      if (!obs?.diggable || !soft.test(obs.name) || !bot.canDigBlock(obs) || DANGER.has(obs.name) ||
+          SENSITIVE.test(obs.name) || SENSITIVE.test(bot.blockAt(obs.position.offset(0, 1, 0))?.name)) break
       try { await this.wait(bot.dig(obs, true), 4000) } catch { break }
     }
   }

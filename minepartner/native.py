@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass, field
 
 from .brain import GAME_WORDS, dump
-from .intent import QUERIES, command, decode, local, local_plan, validate
+from .intent import QUERIES, command, decode, local, local_plan, model_actions, validate
 from .rooms import Peer
 from .service import COMMAND, ECHO, SECRET, Service
 from .settings import Refused, Settings, clean
@@ -185,10 +185,18 @@ def parse_plan(name: str, line: str) -> list[dict]:
         if set(data) - {"palette", "layers", "pos"}:
             raise Refused("自定义蓝图仅接受 palette、layers 和可选 pos。")
         return [{"op": "design", "pos": data.pop("pos", None), "design": data}]
-    steps = local_plan(line) or [local(line)]
-    for step in steps:
-        if not step or step["op"] in QUERIES | {"command"}:
-            raise Refused("无法执行这组动作。请使用对应工具，勿发送游戏指令。")
+    if line.startswith("{"):
+        raw = decode(line)
+        steps = model_actions(raw if "actions" in raw else {"actions": [raw]})
+        if not steps:
+            raise Refused("请提供至少一个动作。")
+    else:
+        steps = local_plan(line) or [local(line)]
+    for index, step in enumerate(steps, 1):
+        if not step:
+            raise Refused(f"第 {index} 步未匹配工具格式。{HELP.get(name, '')}")
+        if step["op"] in QUERIES | {"command"}:
+            raise Refused(f"第 {index} 步是查询或指令，请单独使用对应工具。")
         owner = BY_OP.get(step["op"])
         if not owner or (name != owner and not (name == ACTION and len(steps) > 1)):
             raise Refused(f"此操作请用 {owner or '对应工具'}，跨类组合可使用 minepartner_action。")
