@@ -214,6 +214,9 @@ class Service:
         self.generation = 0
         self.emergency_running = False
         self.housekeeping = None
+        self.autonomy_task = None
+        self.last_user_action = 0.0
+        self.last_autonomy = 0.0
         self.lease = 0.0
         self.jobs_lock = asyncio.Lock()
         self.tasks: set[asyncio.Task] = set()
@@ -236,6 +239,7 @@ class Service:
         await self.ledger.load()
         await self.engine.initialize()
         self.housekeeping = asyncio.create_task(self.maintain())
+        self.autonomy_task = asyncio.create_task(self.autonomy_loop())
 
     async def maintain(self) -> None:
         while self.alive:
@@ -245,6 +249,69 @@ class Service:
             self.journal.prune(self.cfg.memory_minutes)
             now = time.monotonic()
             self.proposals = {k: v for k, v in self.proposals.items() if v[2] > now}
+
+    async def autonomy_loop(self) -> None:
+        while self.alive:
+            await asyncio.sleep(5)
+            try:
+                mode = self.cfg.autonomy_mode
+                if mode == "off" or not self.engine.online or self.job is not None:
+                    continue
+                now = time.monotonic()
+                interval = max(15, int(self.cfg.autonomy_interval or 35))
+                if now - self.last_autonomy < interval:
+                    continue
+                if now - self.last_user_action < max(20, interval):
+                    continue
+                state = self.engine.state
+                if not state.get("online") or state.get("reflex"):
+                    continue
+                escort = state.get("escort") or {}
+                following = escort.get("mode") in ("follow", "guard")
+                if mode == "assist" and not following:
+                    continue
+                if not self.brain.can_call():
+                    continue
+                peer = self.active_peer
+                if not peer:
+                    for room_key, room in self.rooms.rooms.items():
+                        if room.enabled and room.umo:
+                            links = self.rooms.links.get(room_key, [])
+                            uid = links[0].uid if links else "autonomy"
+                            name = links[0].nickname if links else "队友"
+                            peer = Peer(room=room_key, umo=room.umo, platform=room.platform, uid=uid, name=name, private=room.private, admin=False)
+                            break
+                if not peer or not self.rooms.active(peer.room):
+                    continue
+                self.last_autonomy = now
+                prompt = (
+                    "你正在跟随/护卫队友，根据周围敌怪、资源、装备和队友状态，判断是否需要主动清怪、采集、做装备/穿装备或继续跟随。"
+                    if following
+                    else "你现在空闲，请像真实玩家一样自主生存发育：砍树、挖矿、制作并穿戴更好的武器护甲（gear）、准备食物或庇护所。"
+                )
+                ticket = self.reserve(peer, autonomous=True)
+                say, raw = await self.brain.think(peer, state, prompt, "autonomy")
+                if ticket != self.ticket or not self.engine.online or self.job is not None:
+                    continue
+                if raw:
+                    link = self.rooms.link(peer)
+                    steps = validate(
+                        raw,
+                        self.cfg,
+                        self.engine.state,
+                        link.player if link else "",
+                        admin=False,
+                        marks=self.rooms.marks.get(peer.room),
+                    )
+                    if steps and ticket == self.ticket:
+                        await self.execute(peer, steps, "[自主决策]", ticket, retry=False, game=True)
+                        if say:
+                            await self.game_reply(peer, say)
+            except (Refused, asyncio.CancelledError):
+                if not self.alive:
+                    break
+            except Exception:
+                continue
 
     def route(self, key: str) -> str:
         if not self.rooms.active(key):
@@ -296,6 +363,8 @@ class Service:
         tasks = list(self.tasks)
         if self.housekeeping:
             tasks.append(self.housekeeping)
+        if self.autonomy_task:
+            tasks.append(self.autonomy_task)
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -454,7 +523,9 @@ class Service:
         if peer.private and not self.rooms.link(peer):
             raise Refused("私聊需先绑定游戏角色。")
 
-    def reserve(self, peer: Peer) -> int:
+    def reserve(self, peer: Peer, *, autonomous: bool = False) -> int:
+        if not autonomous:
+            self.last_user_action = time.monotonic()
         self.ensure_control(peer)
         if not self.engine.online:
             raise Refused("游戏尚未连接，请在管理页加入服务器。")

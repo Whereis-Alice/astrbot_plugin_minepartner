@@ -287,6 +287,15 @@ class Brain:
                 else:
                     system += "\n" + ACTIONS
                     system += f"\n采掘={self.cfg.allow_dig}，建造={self.cfg.allow_build}，容器/使用={self.cfg.allow_storage}，最远{self.cfg.max_range}格。"
+                    if role == "autonomy":
+                        system += (
+                            "\n你正在自主决策（像真实玩家一样自己玩或智能协同队友）。"
+                            "根据当前血量、饥饿、昼夜、背包、装备空位和附近环境，自主规划下一组 1–5 步生存行动："
+                            "1) 优先保命、进食、装备武器护甲（有护甲/盾牌立刻用 gear 穿上）；"
+                            "2) 缺木头先 collect logs，缺工具/武器/护甲就 make（可自动补材料），有矿就挖/烧炼并升级铁/钻套；"
+                            "3) 如果正在跟随/护卫队友，顺手帮队友清怪、砍树、挖矿或打猎，完成后回到队友身边；"
+                            "4) 若当前无需额外动作，返回空 actions。say 字段平时留空字符串以免刷屏，仅在重要进展时简短说一句。"
+                        )
                     if role == "build":
                         system += "\n" + DESIGN + f" 最多{self.cfg.max_blocks}块。"
                         evidence["内置图纸材料"] = template_costs()

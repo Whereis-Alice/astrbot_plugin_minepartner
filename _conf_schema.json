@@ -113,6 +113,28 @@
     ],
     "hint": "quiet 安静，只在点名或私聊时回复。natural 自然，有共同经历才主动说。lively 活跃，增加天气和旅途感想。"
   },
+  "autonomy_mode": {
+    "description": "自主决策模式",
+    "type": "string",
+    "default": "assist",
+    "options": [
+      "off",
+      "assist",
+      "survival"
+    ],
+    "labels": [
+      "关闭（仅响应指令）",
+      "智能同行（跟随/护卫时自主协同）",
+      "自由生存（空闲时自主发育、做装备、通关）"
+    ],
+    "hint": "开启后爱丽丝会在空闲或跟随时自主判断打怪、避险、采集、做装备并穿戴；玩家发指令时永远优先打断。"
+  },
+  "autonomy_interval": {
+    "description": "自主决策间隔（秒）",
+    "type": "int",
+    "default": 35,
+    "hint": "每次自主思考的最小间隔（至少 15 秒），避免频繁消耗模型额度。"
+  },
   "scene_calls_hour": {
     "description": "每小时主动发言模型调用上限",
     "type": "int",

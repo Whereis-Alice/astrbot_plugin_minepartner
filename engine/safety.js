@@ -7,6 +7,7 @@ const DANGER = new Set(['lava', 'fire', 'soul_fire', 'magma_block', 'cactus', 's
 const HOSTILE = new Set(('zombie zombie_villager husk drowned skeleton bogged stray spider cave_spider witch ' +
   'creeper slime magma_cube blaze ghast pillager vindicator evoker vex ravager guardian elder_guardian phantom ' +
   'silverfish endermite hoglin zoglin piglin_brute wither_skeleton shulker breeze warden ender_dragon wither enderman piglin zombified_piglin').split(' '))
+const HUNTABLE = new Set(['pig', 'cow', 'sheep', 'chicken', 'rabbit', 'mooshroom', 'hoglin'])
 const FORBIDDEN = /(?:^|_)(?:tnt|fire|lava|water|command_block|bedrock|structure_block|jigsaw|barrier|portal|spawner|trial_spawner|end_crystal|spawn_egg|respawn_anchor|lightning_rod|sculk_shrieker|wither_skeleton_skull)(?:_|$)/
 const SENSITIVE = /(?:^|_)(?:chest|barrel|hopper|shulker_box|dispenser|dropper|crafter|beacon|furnace|brewing_stand|decorated_pot|vault|smoker|sign|bookshelf|spawner|bed|lectern|respawn_anchor|tnt|anvil|jukebox|lodestone|banner|budding_amethyst|end_portal_frame|bee_nest|beehive)(?:_|$)/
 const COMMANDS = {
@@ -94,4 +95,4 @@ function readable (e) {
   if (/token|bearer|password|https?:|secret|access.key|\beyJ/i.test(s)) return '连接或登录失败，请检查账号、网络与服务器版本'
   return s || '动作未完成'
 }
-module.exports = { AIR, ITEM, DANGER, HOSTILE, SENSITIVE, FORBIDDEN, validName, uuidOf, clean, safeChat, findPlayer, visible, clearRay, eyeOf, runCommand, checkPoint, ensure, readable }
+module.exports = { AIR, ITEM, DANGER, HOSTILE, HUNTABLE, SENSITIVE, FORBIDDEN, validName, uuidOf, clean, safeChat, findPlayer, visible, clearRay, eyeOf, runCommand, checkPoint, ensure, readable }

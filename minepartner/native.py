@@ -75,7 +75,7 @@ HELP = {
     QUERY: "status/inventory/equipment/players/nearby/scan/marks/chat/threats，block x y z，find/recall 方块，search 英文名片段，recipe 物品，needs 物品 数量，preview/supplies/site 建筑名。",
     SAY: "有明确要求时发一句游戏聊天。",
     PROPOSE: "仅建议管理员在本轮明确要求的游戏指令，需本人另行确认。",
-    SESSION: "connect 加入游戏服务器，disconnect 离开游戏服务器，status 查看当前连接状态。",
+    SESSION: "connect 进游戏，disconnect 退游戏，status 查状态，auto_survival 开启自由生存，auto_assist 开启智能同行，auto_off 关闭自主决策。",
 }
 
 
@@ -279,7 +279,16 @@ class Turn:
                     await s.engine.disconnect()
                     self.session = s.engine.session
                     return "已离开游戏服务器，自动重连已取消。"
-                raise Refused("请使用 connect（进游戏）、disconnect（退游戏）或 status（查状态）。")
+                if op in ("auto_survival", "auto_on", "自由生存", "开启自主"):
+                    object.__setattr__(s.cfg, "autonomy_mode", "survival")
+                    return "已开启自由生存模式，空闲时我会自主采集、做装备并穿戴。"
+                if op in ("auto_assist", "智能同行"):
+                    object.__setattr__(s.cfg, "autonomy_mode", "assist")
+                    return "已切换为智能同行模式，跟随/护卫时我会自主协同。"
+                if op in ("auto_off", "关闭自主"):
+                    object.__setattr__(s.cfg, "autonomy_mode", "off")
+                    return "已关闭自主决策，现在只按你的指令行动。"
+                raise Refused("请使用 connect、disconnect、status、auto_survival、auto_assist 或 auto_off。")
             if name == QUERY:
                 if line == "help" or line.startswith("help "):
                     topic = line[4:].strip().removeprefix("minepartner_")

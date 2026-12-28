@@ -56,6 +56,8 @@ class Settings:
     chat_provider: str = ""
     scene_provider: str = ""
     companion_mode: str = "natural"
+    autonomy_mode: str = "assist"
+    autonomy_interval: int = 35
     scene_calls_hour: int = 4
     followup_seconds: int = 60
     followup_turns: int = 3
@@ -109,6 +111,10 @@ class Settings:
             raise Refused(cfg.login_error)
         if cfg.alias and not re.fullmatch(r"[\w·-]{1,32}", cfg.alias):
             raise Refused("呼唤名可留空，或填写 1–32 个文字、数字、下划线、短横线或间隔号。")
+        if cfg.autonomy_mode not in ("off", "assist", "survival"):
+            raise Refused("自主决策模式请选择 off、assist 或 survival。")
+        if cfg.autonomy_interval < 15:
+            raise Refused("自主决策间隔至少为 15 秒。")
         if cfg.companion_mode not in ("quiet", "natural", "lively"):
             raise Refused("请选择安静、自然或活跃。")
         if cfg.view_distance not in ("tiny", "short", "normal"):

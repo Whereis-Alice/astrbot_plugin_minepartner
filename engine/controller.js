@@ -2,7 +2,7 @@
 
 const { goals: G, Movements } = require('mineflayer-pathfinder')
 const { Vec3 } = require('vec3')
-const { DANGER, HOSTILE, SENSITIVE, ensure, findPlayer, readable, uuidOf, visible } = require('./safety')
+const { DANGER, HOSTILE, HUNTABLE, SENSITIVE, ensure, findPlayer, readable, uuidOf, visible } = require('./safety')
 const { resetSight, glance } = require('./perception')
 const { Skills, food, inventory, tuple } = require('./skills')
 
@@ -268,8 +268,8 @@ class Controller {
       origin: job.actions[job.index]?.pos })
   }
 
-  liveMob (e) {
-    return !!e?.isValid && e.type !== 'player' && HOSTILE.has(e.name) && !this.dead.has(e)
+  liveMob (e, allowHunt = false) {
+    return !!e?.isValid && e.type !== 'player' && (HOSTILE.has(e.name) || (allowHunt && HUNTABLE.has(e.name))) && !this.dead.has(e)
   }
 
   threat (range, origin = this.bot.entity.position, urgent = false, select = null) {
@@ -287,7 +287,7 @@ class Controller {
   // Never aim through a teammate or a wall. Recheck after awaiting item swaps and turns.
   canStrike (e) {
     const b = this.bot
-    if (!this.liveMob(e) || ['creeper', 'warden'].includes(e.name) || b.health <= this.cfg.retreat_hp ||
+    if (!this.liveMob(e, true) || ['creeper', 'warden'].includes(e.name) || b.health <= this.cfg.retreat_hp ||
         b.entity.position.distanceTo(e.position) >= 3.35 || !visible(b, e)) return false
     const from = b.entity.position.offset(0, 1.55, 0)
     const aim = e.position.offset(0, Math.min(e.height * 0.65 || 0.8, 1.45), 0).minus(from)
@@ -549,7 +549,7 @@ class Controller {
       this.escort.seenAt = now
       if (this.escort.searching) { this.clearMotion(); this.escort.searching = false }
     }
-    const guarding = this.escort?.mode === 'guard' && target?.isValid
+    const guarding = (this.escort?.mode === 'guard' || (this.escort?.mode === 'follow' && this.cfg.auto_defend && hp > this.cfg.retreat_hp + 2)) && target?.isValid
     const imminent = guarding && this.threat(6, target.position, true)
     if (imminent) {
       this.cue('warning', now, { mob: imminent.name })
