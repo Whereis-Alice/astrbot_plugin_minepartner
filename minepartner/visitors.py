@@ -33,7 +33,7 @@ def called(text: str, *names: str) -> str | None:
 @dataclass
 class Conversation:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    pending: list[str] = field(default_factory=list)
+    pending: list[tuple[str, str]] = field(default_factory=list)
     touched: float = field(default_factory=time.monotonic)
     candidate: str = ""
     explicit: bool = False
@@ -79,6 +79,9 @@ class Visitors:
             self.speaker = uuid
         self.s.companion.heard(PUBLIC, uuid, game=True)
 
+    def reopen(self, peer: Peer):
+        self.s.companion.open(replace(peer, room=PUBLIC), peer.uid, implicit=True)
+
     def receive(self, player: str, uuid: str, private: bool, text: str):
         s, cfg = self.s, self.s.cfg
         key = self.key(uuid, private)
@@ -119,7 +122,7 @@ class Visitors:
         turn.explicit |= explicit
         if possible:
             turn.candidate = possible
-        turn.pending.append(body)
+        turn.pending.append((body, text))
         if len(turn.pending) > 1:
             s.companion.stats["merged"] += 1
             return
@@ -130,7 +133,9 @@ class Visitors:
         s, key = self.s, peer.room
         await asyncio.sleep(0.35)
         async with turn.lock:
-            batch, turn.pending = turn.pending, []
+            messages, turn.pending = turn.pending, []
+            batch = [body for body, _ in messages]
+            spoken = "，".join(raw for _, raw in messages)
             explicit, turn.explicit = turn.explicit, False
             candidate, turn.candidate = turn.candidate, ""
 
@@ -164,7 +169,8 @@ class Visitors:
                 history = self.history.recent(key, cfg.history_lines, cfg.memory_minutes)
                 state = {k: s.engine.state[k] for k in ("time", "rain", "dimension") if k in s.engine.state}
                 state["dialogue"] = [f"{r.author}：{r.text}" for r in history]
-                line, _ = await s.brain.think(peer, state, text, "visitor", guard=valid)
+                with s.track_reply(peer, None, valid):
+                    line, _ = await s.brain.think(peer, state, text, "visitor", guard=valid, spoken=spoken)
                 mention, turn.mention = turn.mention, False
                 if valid() and await s.visitor_reply(peer, line, valid, mention=mention):
                     self.history.resize(cfg.history_lines)

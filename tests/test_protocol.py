@@ -14,6 +14,7 @@ import shutil
 import socket
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -492,6 +493,7 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
             chat_provider="actor",
             plan_provider="planner",
             allow_commands=True,
+            confirm_commands=True,
             paper_channel=True,
             max_calls_hour=4,
         )
@@ -519,7 +521,11 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
                 },
                 "planner": {"actions": [{"op": "command", "text": "weather clear"}]},
             }
-            reply = "你好呀，小树" if name == "actor" else json.dumps(result[name])
+            reply = (
+                json.dumps({"say": "你好呀，小树", "actions": [{"op": "stay"}]})
+                if name == "actor"
+                else json.dumps(result[name])
+            )
             return SimpleNamespace(completion_text=reply, usage=SimpleNamespace(total=82))
 
         personas = SimpleNamespace(
@@ -539,6 +545,7 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         await wait_for(lambda: service.engine.state.get("inventory", {}).get("oak_planks"))
         await self._inject("bridge_group", "林间，你好")
         await wait_for(lambda: any(p.get("public") == "你好呀，小树" for p in self.packets))
+        self.assertFalse(service.auto_paused)
         self.assertTrue(any("你好呀，小树" in c.args[1] for c in send.await_args_list))
         _, reply, _ = await service.qq(peer, "/mp design 用圆石和木板搭台阶", "design")
         self.assertEqual(reply, "我来搭两级台阶")
@@ -562,6 +569,11 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("萤火虫", system)
             self.assertEqual(evidence["当前发言人"], {"QQ称呼": "小树", "同一人的游戏名": "Alex"})
         self.assertEqual(service.brain.usage()["tokens"], 246)
+        await wait_for(lambda: service.job is None)
+        service.cfg = service.brain.cfg = replace(cfg, confirm_commands=False)
+        _, receipt, _ = await service.qq(peer, "/mp suggest 调晴", "direct")
+        self.assertIn("已提交", receipt)
+        await wait_for(lambda: sum(p.get("command") == "weather clear" for p in self.packets) == 2)
 
     async def laboratory(self, version="1.20.4", **overrides):
         async def receive(kind, data):

@@ -477,6 +477,93 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
     def spoken(self):
         return [args for method, args in self.s.engine.sent if method == "say"]
 
+    async def test_greeting_never_pauses_and_a_request_in_the_same_burst_still_works(self):
+        self.s.cfg = self.s.brain.cfg = replace(self.cfg, alias="爱丽丝")
+        self.ctx.respond('{"say":"在呢","actions":[{"op":"stay"}]}')
+        self.chat("爱丽丝")
+        await self.drain()
+        self.assertEqual(self.spoken()[-1]["text"], "在呢")
+        self.assertEqual(self.ctx.llm_generate.await_args.kwargs["chat_provider_id"], "actor")
+        self.assertFalse(self.s.auto_paused)
+        self.assertFalse(any(k in ("stop", "action") for k, _ in self.s.engine.sent))
+        self.ctx.respond('{"say":"来啦","actions":[{"op":"follow"}]}')
+        self.chat("爱丽丝在吗？")
+        self.chat("一起去河边好不好")
+        await self.drain()
+        self.assertEqual(self.s.job.actions[0]["op"], "follow")
+        self.assertEqual(self.s.companion.stats["heard"], 3)
+        self.assertEqual(self.s.companion.stats["replies"], 2)
+
+    async def test_model_stay_and_stop_keep_only_the_requesting_turns_own_dialogue(self):
+        for op, words in (("stay", "等你回来。"), ("stop", "好，停下啦。")):
+            self.ctx.respond(json.dumps({"say": words, "actions": [{"op": op}]}))
+            self.chat("Scout，先歇一会" if op == "stay" else "Scout，能先停一下吗")
+            await self.drain()
+            self.assertTrue(self.s.auto_paused)
+            self.assertEqual(self.spoken()[-1]["text"], words)
+        self.assertEqual([v["hard"] for k, v in self.s.engine.sent if k == "stop"], [False, True])
+        self.assertFalse(self.s.replies)
+
+    async def interrupt_model(self, *, private=False, visitor=False, stop=False):
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def slow(**kw):
+            started.set()
+            await release.wait()
+            return SimpleNamespace(
+                role="assistant", completion_text='{"say":"旧回复","actions":[{"op":"follow"}]}'
+            )
+
+        self.ctx.llm_generate.side_effect = slow
+        guest = {"name": "Lily", "uuid": "f" * 32} if visitor else {}
+        self.chat("Scout，河边有什么", private=private, **guest)
+        await asyncio.wait_for(started.wait(), 3)
+        if stop:
+            await self.s.stop()
+        else:
+            self.s.reset(self.s.engine.state)
+        release.set()
+        await asyncio.gather(*list(self.s.tasks), return_exceptions=True)
+        await asyncio.sleep(0)
+        self.assertFalse(self.s.replies)
+        self.assertFalse(self.spoken())
+
+    async def test_interrupted_bound_call_acknowledged_once_after_spawn_without_replaying_action(self):
+        await self.interrupt_model()
+        self.assertIn(GROUP.room, self.s.interrupted)
+        await self.s.on_engine("spawned", {})
+        await self.drain()
+        await self.s.on_engine("spawned", {})
+        await self.drain()
+        self.assertEqual(len(self.spoken()), 1)
+        self.assertEqual(self.spoken()[0]["uuid"], UUID.replace("-", ""))
+        self.assertIn("再说", self.spoken()[0]["text"])
+        self.assertIn(GROUP.room, self.s.companion.windows)
+        self.assertFalse(self.s.job)
+        self.assertEqual(self.s.companion.stats["respawn_replies"], 1)
+
+    async def test_respawn_never_moves_visitors_whisper_to_public_or_qq(self):
+        await self.interrupt_model(private=True, visitor=True)
+        await self.s.on_engine("spawned", {})
+        await self.drain()
+        self.assertEqual(self.spoken()[0]["to"], "Lily")
+        self.assertEqual(self.spoken()[0]["uuid"], "f" * 32)
+        self.send.assert_not_awaited()
+
+    async def test_no_late_response_on_reconnect_revoke_or_external_stop(self):
+        for condition in ("session", "revoke", "stop"):
+            self.s.journal = Journal(self.cfg.history_lines)
+            await self.interrupt_model(stop=condition == "stop")
+            if condition == "session":
+                self.s.engine.session += 1
+            if condition == "revoke":
+                self.s.revoke(GROUP.room)
+            await self.s.on_engine("spawned", {})
+            await self.drain()
+            self.assertFalse(self.spoken())
+            self.assertFalse(self.s.interrupted)
+            self.assertFalse(self.s.job)
+
     async def test_named_burst_merges_and_window_expires(self):
         self.ctx.respond("那一起去看看吧！")
         self.chat("树精，你还记得吗")
@@ -1638,7 +1725,30 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(socket.sent[0]["args"]["id"], "new")
         self.assertEqual(engine.waiting, {})
 
+    async def test_admin_default_direct_preview_and_optional_confirmation(self):
+        s = self.s
+        self.assertFalse(s.cfg.confirm_commands)
+        self.ctx.respond('{"actions":[{"op":"command","text":"time set day"}]}')
+        for peer, game in ((GROUP, False), (ADMIN, True)):
+            with self.assertRaises(Refused):
+                await s.handle(peer, "cmd time set day", game=game)
+        self.assertFalse(s.engine.sent)
+        self.assertIn("尚未执行", await s.handle(ADMIN, "previewcmd 帮我调白天"))
+        self.assertFalse(s.engine.sent)
+        self.assertIn("已提交", await s.handle(ADMIN, "suggest 帮我调白天"))
+        self.assertIn("已提交", await s.handle(ADMIN, "cmd time set night"))
+        s.cfg = s.brain.cfg = replace(s.cfg, confirm_commands=True)
+        self.assertIn("尚未执行", await s.handle(ADMIN, "cmd weather clear"))
+        self.assertEqual(len(s.engine.sent), 2)
+        code = s.proposals[ADMIN.room, ADMIN.uid][1]
+        with self.assertRaises(Refused):
+            await s.handle(replace(OTHER, admin=True), "approve " + code)
+        await s.handle(ADMIN, "approve " + code)
+        self.assertEqual(len(s.engine.sent), 3)
+        self.assertEqual(s.engine.sent[-1][1]["actions"], [{"op": "command", "text": "weather clear"}])
+
     async def test_commands(self):
+        self.s.cfg = self.s.brain.cfg = replace(self.cfg, confirm_commands=True)
         self.ctx.respond('{"actions":[{"op":"command","text":"time set day"}]}')
         with self.assertRaises(Refused):
             await self.s.handle(GROUP, "cmd time set day")
@@ -1823,6 +1933,20 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         await self.s.on_engine("result", {"id": self.s.job.id, "index": 0, "ok": True})
         self.assertIsNone(panel.state()["checkpoint"])
         self.send.assert_not_called()
+
+    async def test_connect_can_preserve_standby_through_reload(self):
+        panel = Dashboard(self.s, FakeConfig())
+        await panel.control({"op": "disconnect"})
+        engine = self.s.engine
+        engine.reason = "连接中"
+        request = {"revision": panel.revision, "op": "connect", "paused": True}
+        engine.start = AsyncMock(side_effect=Refused("offline"))
+        with self.assertRaises(Refused):
+            await panel.control(request)
+        self.assertFalse(self.s.auto_paused)
+        engine.start = AsyncMock()
+        await panel.control(request)
+        self.assertTrue(self.s.auto_paused)
 
     async def test_dashboard(self):
         panel = Dashboard(self.s, FakeConfig())

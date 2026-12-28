@@ -4,7 +4,7 @@
 <h1 align="center">方块旅伴 · MinePartner</h1>
 <p align="center">让 QQ 里熟悉的 AstrBot 角色走进 Minecraft Java 版，和你一起玩。</p>
 <p align="center">
-  <a href="https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/download/v1.3.0/astrbot_plugin_minepartner-v1.3.0.zip">下载 AstrBot 插件</a>　·　<a href="#第一次一起玩">第一次一起玩</a>　·　<a href="#模型能用哪些工具">11 个 LLM 工具</a>　·　<a href="docs/deployment.md">安装与排错</a>
+  <a href="https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/download/v1.3.1/astrbot_plugin_minepartner-v1.3.1.zip">下载 AstrBot 插件</a>　·　<a href="#第一次一起玩">第一次一起玩</a>　·　<a href="#模型能用哪些工具">11 个 LLM 工具</a>　·　<a href="docs/deployment.md">安装与排错</a>
 </p>
 
 **旅伴已经进服？** 直接在游戏公屏说「爱丽丝，你喜欢山顶还是湖边？」也可以私信 `/msg Alice 你好`。把「爱丽丝」和 `Alice` 换成你们的称呼和游戏名。**所有能被服务器识别的玩家都可以聊，无需 QQ 绑定。**
@@ -21,6 +21,8 @@
 
 ![方块旅伴的营地管理页，离线示例](https://raw.githubusercontent.com/Whereis-Alice/astrbot_plugin_minepartner/main/docs/camp.png)
 
+**已经在用[世界树](https://github.com/Whereis-Alice/astrbot_plugin_worldtree_lore)？** 在同一个 AstrBot 中启用它，进「人设与模型 → 世界树联动」查看是否已接入。游戏中叫她的名字也能触发角色设定。默认跟随世界树指定的模型，想保留旅伴各用途的模型，选「只用设定」。访客可以单独关闭联动，游戏玩家不会得到 QQ 群、用户或管理员专属设定。[了解生效范围](docs/commands.md#世界树联动)
+
 ## 第一次一起玩
 
 **只想在游戏里聊？** 管理员做完前两步就能试。想让旅伴知道「我」是谁、从 QQ 指挥她或同步聊天，再做第 3 步。
@@ -29,12 +31,12 @@
 
 在 AstrBot **4.30.5 至 4.x** 中选好默认人设和可用的聊天模型。只在游戏里聊天可以先不接 QQ。想在 QQ 用自然语言安排行动，需要支持 **工具调用**（Function Calling）的聊天模型。支持 NapCat、SnowLuma 的 OneBot v11 接入和 QQ 官方机器人，包括 Webhook 模式。
 
-下载 [AstrBot 插件 ZIP](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/download/v1.3.0/astrbot_plugin_minepartner-v1.3.0.zip)，在 AstrBot 的「插件管理」里上传安装。打开「方块旅伴」管理页，进入「服务器」。第一次安装会保持离线。
+下载 [AstrBot 插件 ZIP](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/download/v1.3.1/astrbot_plugin_minepartner-v1.3.1.zip)，在 AstrBot 的「插件管理」里上传安装。打开「方块旅伴」管理页，进入「服务器」。第一次安装会保持离线。
 
 | 你的情况 | 选择哪种模式 | 还要做什么 |
 | --- | --- | --- |
 | 自己的云服、朋友的服，或服主允许机器人加入的公开服，AstrBot 能直接连上 | **本地引擎** | 在运行 AstrBot 的环境装 [Node.js 22 或以上版本](https://nodejs.org/) 和 npm，点「安装引擎依赖」 |
-| 游戏服开在家里的电脑或局域网，云端 AstrBot 连不到 | **内网连接器** | 在能进服的电脑装 Node.js 和 npm，下载[电脑连接器](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/download/v1.3.0/MinePartner-Connector-v1.3.0.zip)，按[连接器教程](docs/connector.md)配对。云端可跳过 Node.js 安装 |
+| 游戏服开在家里的电脑或局域网，云端 AstrBot 连不到 | **内网连接器** | 在能进服的电脑装 Node.js 和 npm，下载[电脑连接器](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/download/v1.3.1/MinePartner-Connector-v1.3.1.zip)，按[连接器教程](docs/connector.md)配对。云端可跳过 Node.js 安装 |
 
 **通常只装插件 ZIP 就够了。** 旅伴像普通 Java 玩家一样加入服务器。Paper / Spigot 桥和 Fabric 1.21.1 桥都可选，先保持「启用可选聊天桥」关闭。只有聊天插件让旅伴认不出发言者，或需要专用聊天命令时，才请服主[按服端类型选装一个](docs/deployment.md#可选聊天桥)。
 
@@ -81,10 +83,10 @@
 | `minepartner_interact` | 查看和存取箱子、烧炼、使用物品、操作门和拉杆 | 「把十六块圆石放进旁边的箱子。」 |
 | `minepartner_build` | 放置方块，按内置图纸或自定义设计施工，支持续建 | 「用林间小屋的图纸在这儿盖一间，缺材料就告诉我。」 |
 | `minepartner_say` | 按你的要求在游戏发言，群聊对应公屏，私聊对应游戏私信 | 「帮我在游戏里跟大家说，等我两分钟。」 |
-| `minepartner_propose` | 为管理员预览已授权的游戏指令，由本人另行确认 | 「帮我看看能不能把天气调晴，先给我确认。」 |
+| `minepartner_propose` | 按管理员的明确要求提交指令，也能只预览 | 「把天气调晴。」或「只给我看指令，先别执行。」 |
 | `minepartner_session` | 进服、离开、查状态、临时切换自主模式，离线也能用 | 「上线陪我玩吧」「你自己先发育一会儿」 |
 
-**为什么有些工具不能用？** 在「人设与模型」看注册状态。如果人设限制了可用工具，还要在 AstrBot 的人设设置里勾选对应名称。默认关闭容器交互和管理员指令，服内权限也要满足。组合任务会检查每一步的权限，例如砍树、合成再跟随需要「采掘」「合成」「同行与组合行动」。[查看工具权限](docs/commands.md#qq-自然语言工具) · [管理员如何确认](docs/commands.md#管理员指令)
+**为什么有些工具不能用？** 在「人设与模型」看注册状态。如果人设限制了可用工具，还要在 AstrBot 的人设设置里勾选对应名称。默认关闭容器交互和管理员指令，服内权限也要满足。组合任务会检查每一步的权限，例如砍树、合成再跟随需要「采掘」「合成」「同行与组合行动」。[查看工具权限](docs/commands.md#qq-自然语言工具) · [管理员指令与可选确认](docs/commands.md#管理员指令)
 
 一轮可以多次查询，再提交一组连续行动。每一步都要符合权限，某一步失败后会停下来。「已安排」表示旅伴收到了计划，完成情况还要看游戏现场和任务回执。遇到领地保护、材料不够或路走不通时，行动可能中止。
 
@@ -100,6 +102,8 @@
 打开「人设与模型 → 允许其他 MC 玩家和旅伴聊天」就能管理这个功能，默认开启。访客的公屏和私信按游戏身份分别记忆，模型只收到这位玩家的对应对话、游戏名和昼夜、天气等基础信息。人设与对话模型留空时用 AstrBot 全局默认值。公屏免点名接话次数填 `-1` 可以不限轮数。
 
 **聊天和操作权限分开。** 访客可以问「你喜欢什么房子」，无法借聊天让旅伴丢物品、拆房或执行管理指令。已绑定且有控制权的玩家在公屏把名字放在句首，例如「爱丽丝，跟我走」。她主动搭话后可以直接接着聊，需要她动手时再叫一次名字。
+
+只喊「爱丽丝」或问「在吗」也可以，她会接话，手上的事照做。如果她刚好在思考时阵亡，重生后会请你再说一遍。想查消息有没有收到，看「人设与模型」里的游戏聊天和回复计数。
 
 **哪些内容会同步？** 游戏公屏和旅伴的公开回复按接入群的同步设置转发。QQ 群里的普通聊天默认留在群里，需要转达时直接请她发到游戏。双方同意后，可在「会话」改成「全部文本同步」。QQ 私聊只与已绑定的游戏角色私信互通。未绑定玩家的游戏私信不会转给 QQ。QQ 官方机器人受平台限制时可以[补看同步记录](docs/commands.md#先认出彼此)。
 
@@ -160,7 +164,7 @@
 <details>
 <summary><b>想让她用游戏指令，怎么授权？</b></summary>
 
-先由服主给旅伴的游戏账号授予所需权限。再到「行动设置」打开游戏指令，选白名单或黑名单。两种模式下，名单留空都会放行所有指令名。连接器用户还需本机许可。AstrBot 管理员可以在 QQ 请模型建议指令，核对后本人确认。具体操作见[管理员指令](docs/commands.md#管理员指令)。
+先由服主给旅伴的游戏账号授予所需权限。再到「行动设置」打开游戏指令，选白名单或黑名单。两种模式下，名单留空都会放行所有指令名。连接器用户还需本机许可。获授权的 AstrBot 管理员现在可以在 QQ 直接说「把天气调晴」。**「管理员指令需要二次确认」默认关闭**，想每次先看完整指令就在「行动设置」打开。具体操作见[管理员指令](docs/commands.md#管理员指令)。
 
 </details>
 

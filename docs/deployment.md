@@ -16,7 +16,7 @@
 
 ## 安装插件与本地引擎
 
-1. 在 [GitHub Release](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest) 下载 `astrbot_plugin_minepartner-v1.3.0.zip`，在 AstrBot 插件管理中上传。也可用 GitHub 仓库地址安装。确认状态为启用且能打开「方块旅伴」视图。原生视图复用 AstrBot 面板登录，不额外开管理网站。
+1. 在 [GitHub Release](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest) 下载 `astrbot_plugin_minepartner-v1.3.1.zip`，在 AstrBot 插件管理中上传。也可用 GitHub 仓库地址安装。确认状态为启用且能打开「方块旅伴」视图。原生视图复用 AstrBot 面板登录，不额外开管理网站。
 2. 本地模式下，在**运行 AstrBot 的同一环境**安装 Node.js 22+ 和 npm。容器需将二者装进镜像，不能只装在宿主机。服务账号应能运行 `node --version` 和 `npm --version`，并能写入此插件的 `engine/`。选择连接器模式时跳过本地依赖安装。
 3. 管理页「服务器」中点「安装引擎依赖」。插件按锁文件安装，禁用依赖生命周期脚本，精简仅供基岩版使用的数据。无需全局安装 npm 包。离线安装可以先在相同操作系统、CPU 架构和 Node 主版本的受信环境执行下列命令，再将专用 `node_modules` 放入插件的 `engine/`。
 
@@ -59,7 +59,7 @@ QQ 官方机器人默认不主动推送。可用 `/mp log` 查看最近 10 条�
 3. QQ 自然聊天使用宿主的模型与人设。游戏内对话、主动发言、自主决策、规划、建筑和失败重规划可以分别选模型。QQ 中的 `/mp chat`、`/mp plan` 等显式命令使用插件的模型分工。这里选择的固定人设只影响插件直接发起的请求。
 4. 在「人设与模型」点「两项均不限」并保存可解除两项小时限额。只想偶尔聊天时，可将主动判断上限降到 1，或设为 0 停用主动模型调用。希望一起安静行动时使用 `/mp 陪伴 安静`。需要停止游戏操作时请用急停。
 
-升级到 v1.3.0 时请同步更新[电脑连接器](connector.md#手动运行与更新)。已设置的会话、绑定和用量记录保存在原数据目录中。新版默认允许 MC 访客聊天，公屏仍按群设置转发。自由生存会在游戏在线且空闲时调用模型，不想自动规划可选「关闭」。若旧配置保留了不需要的默认呼唤名，请在面板中清空并保存。已使用人设白名单的用户需要确认新增分类工具的权限。
+从 v1.3.0 升到 v1.3.1 可沿用现有连接器和聊天桥。更早的版本请同步更新[电脑连接器](connector.md#手动运行与更新)。如果已启用管理员指令，升级后默认直接提交，在「行动设置」可以打开二次确认。已设置的会话、绑定和用量记录保存在原数据目录中。新版默认允许 MC 访客聊天，公屏仍按群设置转发。自由生存会在游戏在线且空闲时调用模型，不想自动规划可选「关闭」。若旧配置保留了不需要的默认呼唤名，请在面板中清空并保存。已使用人设白名单的用户需要确认新增分类工具的权限。
 
 ## 可选聊天桥
 
@@ -69,7 +69,7 @@ QQ 官方机器人默认不主动推送。可用 `/mp log` 查看最近 10 条�
 
 ### Paper 或 Spigot
 
-将 `MinePartner-Paper-v1.3.0.jar` 放进服务端的 `plugins/`，由服主在合适的维护时段加载。编译目标为 Spigot API 1.20.4、Java 17，实际运行时请遵从服务端的 Java 版本要求。生成的 `plugins/MinePartnerBridge/config.yml` 示例为
+将 `MinePartner-Paper-v1.3.1.jar` 放进服务端的 `plugins/`，由服主在合适的维护时段加载。编译目标为 Spigot API 1.20.4、Java 17，实际运行时请遵从服务端的 Java 版本要求。生成的 `plugins/MinePartnerBridge/config.yml` 示例为
 
 ```yaml
 bot-name: MinePartner
@@ -81,7 +81,7 @@ forward-visible-chat: false
 
 ### Fabric 1.21.1 独立服务端
 
-安装匹配的 Fabric Loader 0.18.6+、Fabric API 和 Java 21。将 `MinePartner-Fabric-1.21.1-v1.3.0.jar` 放进专用服务器的 `mods/`。首次加载生成 `config/minepartner-bridge.properties`，按实际游戏名和可选 UUID 修改，由服主重启后生效。
+安装匹配的 Fabric Loader 0.18.6+、Fabric API 和 Java 21。将 `MinePartner-Fabric-1.21.1-v1.3.1.jar` 放进专用服务器的 `mods/`。首次加载生成 `config/minepartner-bridge.properties`，按实际游戏名和可选 UUID 修改，由服主重启后生效。
 
 ```properties
 bot-name=MinePartner
@@ -119,4 +119,5 @@ Fabric 桥只提供显式命令，不接管公共聊天、队伍频道或其他 
 | 能看到公屏但无法绑定 | 两名角色必须在线且玩家列表中可见。检查旅伴发 `/tell` 的权限、昵称改写、消息插件和配对超时 |
 | 旅伴没有跟上 | 先站近些，核对维度、可见性和 UUID。检查是否处于急停、载具、睡眠或避险中。无安全路径时先带它到开放地形 |
 | 工地被占用或未加载 | 把旅伴带近工地，检查起点、高度、脚下支撑和领地权限。清理障碍后由原发起人续建 |
+| 游戏里叫她没反应 | 在「人设与模型」看收到游戏聊天的条数。没有变化时先检查是否在线、服内聊天格式与私信。有变化时检查呼唤名、访客聊天、会话同步和模型调用。重建服务器后，同一目标、同一玩家 UUID 的旧绑定仍可使用，身份改变时再重新绑定 |
 | 模型无法回复 | 确认会话当前模型、供应商启用状态、工具调用支持与预算。先用 `/mp status` 或 `/mp 跟着我` 确认本地引擎 |

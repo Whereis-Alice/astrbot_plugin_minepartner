@@ -101,10 +101,13 @@ class Tokens:
         )
 
 
-def response_model(response, ctx=None, provider=None) -> str:
+def response_model(response, ctx=None, provider=None, requested: str = "") -> str:
     raw = field(response, "raw_completion")
     model = (
-        label(field(raw, "model")) or label(field(raw, "model_version")) or label(field(response, "model"))
+        label(field(raw, "model"))
+        or label(field(raw, "model_version"))
+        or label(field(response, "model"))
+        or label(requested)
     )
     if not model and ctx is not None and provider:
         # This is a local lookup in AstrBot. Never list remote models to fill the chart.

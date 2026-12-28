@@ -38,6 +38,7 @@ const mock = {
     state: { online: false }, reason: '尚未连接', revision: 'abc', node: true, dependencies: true,
     rooms: [], pending: [], events: [], usage: { hour: 0, limit: 36, calls: {}, reported: 0, tokens: 0, today: {day: today.day, revision: 'empty', records: 0, reported: 0, total: 0} },
     tools: ['query', 'action', 'combat', 'gather', 'craft', 'items', 'interact', 'build', 'say', 'propose', 'session'].map((name, i) => ({ name: 'minepartner_' + name, title: ['观察与配方', '同行与组合行动', '战斗与护卫', '采掘与农作', '合成', '装备与分享', '容器、熔炉与交互', '建造', '发言', '指令建议', '进出游戏'][i], state: 'active', calls: 0 })),
+    worldtree: { state: 'ready', version: 'v1.8.0', turns: 9, injected: 7, overrides: 3, reused: 1, errors: 0 },
     local: 0, thinking: 0, forwarded: 0, skipped: 0, login: {}
   },
   settings: { schema, templates, settings, revision: 'abc', profiles: {}, personas: ['示例人设'], providers: ['demo'] }
@@ -173,6 +174,12 @@ async function run () {
     assert.equal(await page.getAttribute('[name="autonomy_interval"]', 'min'), '1')
     await page.selectOption('[name="autonomy_provider"]', 'demo')
     await page.fill('[name="autonomy_interval"]', '3')
+    assert.equal(await page.inputValue('[name="worldtree_mode"]'), 'follow')
+    assert.equal(await page.isChecked('[name="worldtree_visitors"]'), true)
+    assert.match(await page.textContent('#loreStatus'), /已接入 · v1.8.0/)
+    assert.match(await page.textContent('#loreStats'), /9 \/ 7/)
+    await page.selectOption('[name="worldtree_mode"]', 'context')
+    await page.uncheck('[name="worldtree_visitors"]')
     await page.uncheck('[name="visitor_chat"]')
     assert.equal(await page.inputValue('[name="companion_mode"]'), 'natural')
     assert.match(await page.textContent('[name="scene_provider"]'), /跟随角色对话/)
@@ -189,6 +196,13 @@ async function run () {
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.autonomy_provider), 'demo')
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.scene_provider), 'demo')
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.companion_mode), 'lively')
+    assert.equal(await page.evaluate(() => window.actions.at(-1).settings.worldtree_mode), 'context')
+    assert.equal(await page.evaluate(() => window.actions.at(-1).settings.worldtree_visitors), false)
+    await nav('rules')
+    assert.equal(await page.isChecked('[name="confirm_commands"]'), false)
+    await page.check('[name="confirm_commands"]')
+    await page.locator('#rulesForm button[type="submit"]').click()
+    assert.equal(await page.evaluate(() => window.actions.at(-1).settings.confirm_commands), true)
     await nav('server')
     await page.fill('input[name="host"]', 'mc.example.org')
     await page.locator('#serverForm button[type="submit"]').click()

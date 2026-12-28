@@ -53,6 +53,8 @@ class Settings:
     reconnect: bool = True
     alias: str = ""
     persona: str = ""
+    worldtree_mode: str = "follow"
+    worldtree_visitors: bool = True
     chat_provider: str = ""
     visitor_chat: bool = True
     autonomy_provider: str = ""
@@ -80,6 +82,7 @@ class Settings:
     allow_build: bool = True
     allow_storage: bool = False
     allow_commands: bool = False
+    confirm_commands: bool = False
     command_mode: str = "whitelist"
     command_types: str = ""
     auto_defend: bool = True
@@ -115,6 +118,8 @@ class Settings:
             raise Refused(cfg.login_error)
         if cfg.alias and not re.fullmatch(r"[\w·-]{1,32}", cfg.alias):
             raise Refused("呼唤名可留空，或填写 1–32 个文字、数字、下划线、短横线或间隔号。")
+        if cfg.worldtree_mode not in ("follow", "context", "off"):
+            raise Refused("世界树联动请选择 follow、context 或 off。")
         if cfg.autonomy_mode not in ("off", "assist", "survival"):
             raise Refused("自主决策模式请选择 off、assist 或 survival。")
         if cfg.companion_mode not in ("quiet", "natural", "lively"):

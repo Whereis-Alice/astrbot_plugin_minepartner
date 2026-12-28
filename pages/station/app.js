@@ -21,10 +21,10 @@ const icons = {
 }
 const groups = {
   server: 'transport auth host port username version view_distance relay_port paper_channel legacy_chat auto_connect reconnect',
-  brain: 'alias persona visitor_chat companion_mode autonomy_mode autonomy_interval followup_seconds followup_turns scene_interval scene_calls_hour max_calls_hour chat_provider scene_provider plan_provider autonomy_provider build_provider replan_provider max_reply_tokens history_lines memory_minutes allow_replan native_tool native_snapshot official_push',
-  rules: 'follow_distance follow_memory retreat_hp max_range max_blocks auto_eat auto_defend allow_dig allow_build allow_storage allow_commands command_mode command_types report_tasks'
+  brain: 'alias persona worldtree_mode worldtree_visitors visitor_chat companion_mode autonomy_mode autonomy_interval followup_seconds followup_turns scene_interval scene_calls_hour max_calls_hour chat_provider scene_provider plan_provider autonomy_provider build_provider replan_provider max_reply_tokens history_lines memory_minutes allow_replan native_tool native_snapshot official_push',
+  rules: 'follow_distance follow_memory retreat_hp max_range max_blocks auto_eat auto_defend allow_dig allow_build allow_storage allow_commands confirm_commands command_mode command_types report_tasks'
 }
-const options = { off: '关闭', assist: '智能同行', survival: '自由生存', whitelist: '白名单', blacklist: '黑名单', quiet: '安静', natural: '自然', lively: '活跃', local: '本地引擎 · AstrBot 主机', connector: '内网连接器 · 电脑', offline: '离线账号', microsoft: '微软正版账号', tiny: '极小', short: '较小', normal: '普通' }
+const options = { off: '关闭', follow: '跟随世界树设定和模型', context: '只用设定，保留模型分工', assist: '智能同行', survival: '自由生存', whitelist: '白名单', blacklist: '黑名单', quiet: '安静', natural: '自然', lively: '活跃', local: '本地引擎 · AstrBot 主机', connector: '内网连接器 · 电脑', offline: '离线账号', microsoft: '微软正版账号', tiny: '极小', short: '较小', normal: '普通' }
 const labels = { hunt: '狩猎', nearby: '在身边', clear: '清理敌怪', retreat: '撤退', disengage: '脱战', revisit: '重访地点', contents: '查看箱子', store: '存入', take: '取出', smelt: '烧炼', jump: '跳跃', wait: '等待', face: '注视', pickup: '拾取', ride: '乘坐', dismount: '下车', wake: '起床', use: '使用物品', activate: '使用开关', interact: '交互', command: '发送指令', gear: '整备', equip: '装备', follow: '跟随', guard: '护卫', attack: '战斗', collect: '采集', place: '放置', go: '移动', build: '建造', design: '定制施工', give: '交付', craft: '合成', make: '连锁合成', prepare: '备料', eat: '进食', sleep: '睡眠', dig: '挖掘', come: '靠近', wave: '挥手', dance: '跳舞', fish: '钓鱼', look: '看向', tend: '农作' }
 const blueprints = { cabin: '林间小屋', pavilion: '观景亭', camp: '营地', bridge: '木桥', tower: '瞭望塔', wall: '城墙' }
 const materials = { oak_log: ['橡木原木', '#93663f'], oak_planks: ['橡木木板', '#c8985a'], cobblestone: ['圆石', '#808e97'], glass: ['玻璃', '#92e3df'], stone_bricks: ['石砖', '#9ba7ac'], oak_fence: ['橡木栅栏', '#bb7f46'] }
@@ -333,6 +333,13 @@ function render () {
   if (today?.error || today?.records > today?.reported || today?.partial) $('usage').append(el('small', today.error ? '用量存储异常，详见明细' : '今日有未完整报告的用量', 'warning'))
   if (current === 'report') loadReport()
   $('modelUsage').replaceChildren(...Object.entries(roles).map(([k, v]) => line(v, (u.calls[k] || 0) + ' 次')), line('报告用量的请求', u.reported + ' 次'), line('已报告 Token', u.tokens.toLocaleString()))
+  const tree = state.worldtree || {}
+  const modes = { ready: '已接入', off: '联动已关闭', disabled: '世界树已停用', excluded: '当前配置未启用', missing: '未安装世界树', loading: '加载中', unavailable: '暂不可用', unsupported: '版本不兼容' }
+  $('loreStatus').textContent = [modes[tree.state] || '等待状态', tree.version].filter(Boolean).join(' · ')
+  $('loreStats').replaceChildren(line('联动方式', options[cfg.worldtree_mode] || '关闭'),
+    line('处理请求 / 注入设定', (tree.turns || 0) + ' / ' + (tree.injected || 0)),
+    line('采用条目模型设置', (tree.overrides || 0) + ' 次'), line('重规划复用', (tree.reused || 0) + ' 次'),
+    line('异常回退', (tree.errors || 0) + ' 次'))
   const social = u.social || {}
   const sceneLimit = u.scene_limit ?? cfg.scene_calls_hour
   const sceneUsage = (u.scene_hour || 0) + ' ' + (u.limit === 0 ? '次 · 直调已关闭'
@@ -341,6 +348,8 @@ function render () {
   const auto = options[state.autonomy_mode || cfg.autonomy_mode] || '关闭'
   $('social').replaceChildren(line('当前陪伴模式', chatMode),
     line('自主模式', auto + (state.autonomy_paused ? ' · 已暂停' : state.autonomy_mode && state.autonomy_mode !== cfg.autonomy_mode ? ' · 临时' : '')),
+    line('收到游戏聊天', (social.heard || 0) + ' 条'), line('绑定玩家回复', (social.replies || 0) + ' 次'),
+    line('重生后接话', (social.respawn_replies || 0) + ' 次'),
     line('MC 访客对话', cfg.visitor_chat ? (social.visitors || 0) + ' 次回复' : '关闭'), line('近一小时主动判断', sceneUsage),
     line('主动开口', (social.spoken || 0) + ' 次'), line('本地即时提醒', (social.instant || 0) + ' 次'),
     line('免点名接话', (social.followup || 0) + ' 句'), line('合并连发', (social.merged || 0) + ' 句'),

@@ -88,6 +88,23 @@
     "_special": "select_persona",
     "hint": "留空时，有绑定的对话沿用对应会话，访客与自主决策使用 AstrBot 默认人设。QQ 自然聊天始终使用当前会话人设。"
   },
+  "worldtree_mode": {
+    "description": "世界树联动",
+    "type": "string",
+    "default": "follow",
+    "options": [
+      "follow",
+      "context",
+      "off"
+    ],
+    "hint": "follow 使用世界树设定和条目指定的模型，context 只接入设定并保留旅伴的模型分工，off 关闭联动。未安装世界树时自动沿用原人设。"
+  },
+  "worldtree_visitors": {
+    "description": "访客也使用世界树",
+    "type": "bool",
+    "default": true,
+    "hint": "访客可触发全局设定。公屏和私信按玩家分别记忆，不使用 QQ 专属条目。关闭后仍可按基础人设聊天。"
+  },
   "visitor_chat": {
     "description": "允许其他 MC 玩家和旅伴聊天",
     "type": "bool",
@@ -277,7 +294,13 @@
     "description": "允许受限的游戏指令",
     "type": "bool",
     "default": false,
-    "hint": "仅允许 AstrBot 管理员主动发送或确认指令建议。请遵守服规。"
+    "hint": "仅允许已获授权的 AstrBot 管理员在 QQ 发起。仍需游戏账号具备对应权限。"
+  },
+  "confirm_commands": {
+    "description": "管理员指令需要二次确认",
+    "type": "bool",
+    "default": false,
+    "hint": "默认关闭，管理员要求执行时直接提交。开启后需本人在原 QQ 会话用 /mp approve 确认码 确认。只要求预览时不会执行。"
   },
   "command_mode": {
     "description": "指令过滤模式",

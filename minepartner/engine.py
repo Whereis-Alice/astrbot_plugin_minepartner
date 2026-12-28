@@ -277,6 +277,7 @@ class Engine:
         if not isinstance(data, dict):
             return
         if event == "state":
+            became_ready = not self.online and data.get("online")
             if (
                 self.online
                 and (not data.get("online") or self.state.get("dimension") != data.get("dimension"))
@@ -288,6 +289,8 @@ class Engine:
                 self.login = {}
                 self.connecting = False
                 self.reason = "游戏已连接"
+                if became_ready:
+                    self.enqueue("spawned", {})
                 if self.last_frame - self.started > 30:
                     self.failures = 0
             else:

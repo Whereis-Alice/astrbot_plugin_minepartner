@@ -184,7 +184,11 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.tools()), 11)
         self.assertEqual({t.name for t in self.tools()}, set(self.m.TOOLS))
         for tool in self.tools():
-            self.assertEqual(len(tool.parameters["properties"]), 1)
+            if tool.name == self.m.PROPOSE:
+                self.assertEqual(set(tool.parameters["properties"]), {"command", "preview"})
+                self.assertEqual(tool.parameters["properties"]["preview"]["type"], "boolean")
+            else:
+                self.assertEqual(len(tool.parameters["properties"]), 1)
             self.assertIn("Minecraft", tool.description)
         event = self.event("过来陪我一会儿")
         event.is_at_or_wake_command = True
@@ -578,13 +582,45 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIn(denied, called)
         self.assertFalse(any(call.args[0] == "action" for call in svc.engine.rpc.await_args_list))
 
+    async def test_admin_tool_without_confirmation_respects_grant_preview_and_lists(self):
+        svc = self.plugin.service
+        svc.cfg = replace(svc.cfg, allow_commands=True, command_types="time,fill")
+        self.assertFalse(svc.cfg.confirm_commands)
+        name = self.m.PROPOSE
+        for preview in (True, False):
+            ev = self.event("请预览一下调白天的指令" if preview else "把时间调到白天")
+            ev.role = "admin"
+            self.approve(ev, bind=False)
+            req = self.request(ev, {name})
+            await self.plugin.extend_request(ev, req)
+            tool = req.func_tool.get_tool(name)
+            self.assertIn("白名单", await self.invoke(tool, ev, command="weather clear"))
+            self.assertIn("没有授权", await self.invoke(tool, ev, command="fill 1 64 2 2 64 2 stone keep"))
+            svc.engine.rpc.assert_not_called()
+            kwargs = {"preview": True} if preview else {}
+            result = await self.invoke(tool, ev, command="/time set day", **kwargs)
+            if preview:
+                self.assertIn("尚未执行", result)
+                self.assertFalse(svc.job)
+                svc.engine.rpc.assert_not_called()
+            else:
+                self.assertIn("已提交", result)
+                self.assertEqual(svc.job.actions, [{"op": "command", "text": "time set day"}])
+                self.assertTrue(svc.engine.rpc.await_args.kwargs["admin"])
+                await self.invoke(tool, ev, command="time set night")
+                svc.engine.rpc.assert_awaited_once()
+        ev = self.event("请把时间调到白天")
+        req = self.request(ev, {name})
+        await self.plugin.extend_request(ev, req)
+        self.assertTrue(not req.func_tool or not req.func_tool.get_tool(name))
+
     async def test_proposal_grammar_and_approval_remain_separate(self):
         m = self.m
         ev = self.event("请把天调亮")
         ev.role = "admin"
         self.approve(ev)
         svc = self.plugin.service
-        svc.cfg = replace(svc.cfg, allow_commands=True, command_types="time,fill")
+        svc.cfg = replace(svc.cfg, allow_commands=True, confirm_commands=True, command_types="time,fill")
         req = self.request(ev, {m.PROPOSE})
         await self.plugin.extend_request(ev, req)
         tool = req.func_tool.get_tool(m.PROPOSE)

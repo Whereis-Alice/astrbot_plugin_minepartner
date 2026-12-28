@@ -36,6 +36,14 @@ MODE = {"安静": "quiet", "自然": "natural", "活跃": "lively", "默认": "d
 MODE_NAME = {v: k for k, v in MODE.items()}
 QUIET = {"安静", "安静点", "先安静一会儿", "先别说话", "先别聊天", "先安静一下"}
 FINISH = {"先不聊了", "结束聊天", "回头聊", "不用回了", "先忙吧", "不用回复"}
+# Match the complete utterance after burst merging. A greeting followed by a request
+# ("在吗，帮我找铁") still needs the normal action planner.
+GREETING = re.compile(
+    r"(?:你?在(?:不在|吗|嘛|么|没|呢|呀|不)|你?还在(?:吗|嘛|么|不)|你?能听(?:见|到)(?:我说话|我)?吗|"
+    r"你?听得(?:到|见)吗|你好[呀啊哇]?|嗨[呀啊]?|哈[喽啰罗]|早[呀啊]?|早上好|晚上好|hello|hi|hey)"
+    r"[。.!！?？~～…]*",
+    re.IGNORECASE,
+)
 
 
 def addressed(text: str, *names: str) -> str | None:
@@ -54,6 +62,7 @@ def addressed(text: str, *names: str) -> str | None:
 class Voice:
     persona: tuple[str, str]
     lines: dict[str, str]
+    worldtree: tuple | None = None
 
 
 @dataclass
@@ -78,7 +87,7 @@ class Companion:
         self.pending: dict[str, asyncio.Task] = {}
         # Player and intent are both part of a queue key. Never combine a social
         # reply with actions, or fragments from two different players.
-        self.queues: dict[tuple[str, str, bool], list[str]] = {}
+        self.queues: dict[tuple[str, str, bool], list[tuple[str, str]]] = {}
         self.serial: dict[str, asyncio.Lock] = {}
         self.epochs: dict[str, object] = {}
         self.addressing: dict[str, tuple[str, list[str]]] = {}

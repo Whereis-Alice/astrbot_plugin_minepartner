@@ -104,6 +104,7 @@ class Dashboard:
             "forwarded": s.forwarded,
             "skipped": s.skipped,
             "thinking": len(s.brain.busy),
+            "worldtree": s.brain.worldtree.status(s.cfg),
             "listening": bool(s.engine.runner),
             "paired": bool(s.engine.relay_secret),
             "installing": bool(self.installing and not self.installing.done()),
@@ -176,9 +177,10 @@ class Dashboard:
             s.journal.resize(cfg.history_lines)
         if cfg.memory_minutes < old.memory_minutes:
             s.journal.prune(cfg.memory_minutes)
-        if (cfg.persona, cfg.alias) != (old.persona, old.alias):
+        if (cfg.persona, cfg.alias, cfg.worldtree_mode) != (old.persona, old.alias, old.worldtree_mode):
             s.voices.clear()
         if old != cfg:
+            s.proposals.clear()
             s.companion.clear(forget=True)
             s.visitors.clear()
         s.cfg = e.cfg = s.brain.cfg = cfg
@@ -256,7 +258,15 @@ class Dashboard:
                 raise Refused("配置已在其他页面更新，请刷新后重试。")
             if op == "connect":
                 self._offline()
-                await s.engine.start()
+                # Preserve standby on a managed reconnect after a plugin reload.
+                previous = s.auto_paused
+                if data.get("paused") is True:
+                    s.auto_paused = True
+                try:
+                    await s.engine.start()
+                except BaseException:
+                    s.auto_paused = previous
+                    raise
                 return {"message": s.engine.reason}
             if op == "save":
                 return await self._configure(data)

@@ -72,6 +72,10 @@
         <p id="toolStatus"></p><div id="tools"></div>
         <p>公屏叫角色的名字，或在游戏里发私信，其他玩家也能直接聊天。访客不能控制角色。</p><p>绑定后，照常在 QQ 问「你还有面包吗？有就给我两块」。模型可以先查背包，再把面包带给你。</p>
         <p>这里显示 AstrBot 的全局注册状态和调用次数。若人设指定了工具列表，请勾选需要的工具，并使用支持工具调用的模型。</p>
+      </article><article class="card"><div class="row between"><h2>世界树联动</h2><small id="loreStatus"></small></div>
+        <div id="loreStats"></div>
+        <p>本次运行的游戏请求会按玩家和频道分别匹配世界树。游戏不继承 QQ 群、用户或管理员专属条目。QQ 对话沿用 AstrBot 原有流程。</p>
+        <p>默认优先用条目指定的模型。希望规划和建造继续用上面选的模型时，选择「只用设定」。未安装世界树也可以正常玩。</p>
       </article><article class="card"><h2>一起玩时</h2><div id="social"></div>
           <p>自然模式会在重逢、战斗平息、脱险、钻石增加、完工和入夜时考虑开口。活跃模式还会留意天亮、下雨和长途同行。角色可以选择沉默。</p>
           <p>公屏点名后可以接着聊。角色主动搭话后，直接接话只聊天。要安排动作，再喊一次人设名或游戏名。</p>
@@ -120,7 +124,7 @@
   </section>
   <section id="rules" hidden><h1>行动设置</h1><p>这些限制由插件与游戏引擎共同检查。更改引擎选项前请先离开游戏。</p>
     <div class="split settings"><article class="card"><h2><i data-icon="shield"></i>本地反应与权限</h2><form id="rulesForm" class="fields"></form></article>
-    <aside class="stack"><article class="card"><h2>遇到危险时</h2><p>急停会清空队列并暂停跟随与自动反应，新行动可恢复。需要留在原地并继续防御时用 <code>/mp stay</code>。</p><p>护卫优先保护身边的队友，避开苦力怕和监守者。队友挡住攻击路线时会停手。<code>/mp 脱战</code> 改为普通跟随，20 秒内不还击。</p><p>在转角走散时，旅伴会先去最后见面的位置找你。仍看不到你时默认等 90 秒，可以自定时长或设为 0 一直等。使用 <code>/mp recall 工作台</code> 查询见过的地点，旧位置会标注时间。</p></article><article class="card"><h2>管理员指令</h2><p>默认关闭。启用后按名单过滤，留空会放行所有指令。游戏账号仍需对应的服务器权限。不会向模型提供控制台或执行任意代码的能力。</p></article></aside></div>
+    <aside class="stack"><article class="card"><h2>遇到危险时</h2><p>急停会清空队列并暂停跟随与自动反应，新行动可恢复。需要留在原地并继续防御时用 <code>/mp stay</code>。</p><p>护卫优先保护身边的队友，避开苦力怕和监守者。队友挡住攻击路线时会停手。<code>/mp 脱战</code> 改为普通跟随，20 秒内不还击。</p><p>在转角走散时，旅伴会先去最后见面的位置找你。仍看不到你时默认等 90 秒，可以自定时长或设为 0 一直等。使用 <code>/mp recall 工作台</code> 查询见过的地点，旧位置会标注时间。</p></article><article class="card"><h2>管理员指令</h2><p>游戏指令默认关闭。启用后，获授权的 QQ 管理员可以直接让旅伴执行。指令名单留空会放行所有指令名，游戏账号仍需对应的服务器权限。</p><p>二次确认默认关闭。开启后，本人须在原会话发送 <code>/mp approve 确认码</code>。想先看内容，也可以明确说「只预览」。</p></article></aside></div>
   </section>
   <footer><span>方块旅伴　·　源码 <code>/mp source</code></span><span id="fresh"></span></footer>
 </main>

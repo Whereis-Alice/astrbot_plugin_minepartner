@@ -179,12 +179,12 @@ class MinePartner(Star):
         if hint not in (req.system_prompt or ""):
             req.system_prompt = (req.system_prompt or "") + hint
 
-    async def _tool(self, event: AstrMessageEvent, name: str, arg: str) -> str:
+    async def _tool(self, event: AstrMessageEvent, name: str, arg: str, *, preview: bool = False) -> str:
         turn = event.get_extra(TOOL)
         if not isinstance(turn, Turn):
             return EXPIRED
         try:
-            return await turn.call(self.service, event, name, arg)
+            return await turn.call(self.service, event, name, arg, preview=preview)
         except Refused as exc:
             return str(exc)
         except Exception as exc:  # noqa: BLE001 - avoid leaking provider and adapter internals.
@@ -273,13 +273,16 @@ class MinePartner(Star):
         return await self._tool(event, SAY, text)
 
     @filter.llm_tool(name=PROPOSE)
-    async def minepartner_propose(self, event: AstrMessageEvent, command: str = "") -> str:
-        """应管理员要求预览 Minecraft 指令。只生成建议，请原样告知本人确认方式，绝不代为确认。
+    async def minepartner_propose(
+        self, event: AstrMessageEvent, command: str = "", preview: bool = False
+    ) -> str:
+        """仅按管理员本轮明确要求提交 Minecraft 指令。需要确认时原样告知本人确认方式，不能代为确认。
 
         Args:
             command(string): 一条符合指令名单的指令，如 time set day 或 weather clear。
+            preview(boolean): 只询问、预览或不确定是否要执行时填 true，明确要求执行时填 false。
         """
-        return await self._tool(event, PROPOSE, command)
+        return await self._tool(event, PROPOSE, command, preview=preview)
 
     @filter.llm_tool(name=SESSION)
     async def minepartner_session(self, event: AstrMessageEvent, action: str = "status") -> str:
