@@ -14,7 +14,7 @@ const { attachChat, CHANNEL } = require('../senses')
 const uuid = 'ab'.repeat(16)
 const cfg = {
   host: 'localhost', port: 25565, auth: 'offline', username: 'Scout',
-  commands: ['weather','time','give','tp'], max_blocks: 160, max_range: 80,
+  allow_commands: true, commands: ['weather','time','give','tp'], max_blocks: 160, max_range: 80,
   follow_distance: 3, auto_eat: true, retreat_hp: 7, auto_defend: true
 }
 const point = (x,z=0) => new Vec3(x, 64, z)
@@ -92,7 +92,7 @@ test('generic timber skips walls, beams and decorative leaves, and reports inven
   assert.match(result, /birch_log ×1，spruce_log ×1，背包对应原木净增加 1/)
   assert.equal(bot._client.listenerCount('block_change') + bot._client.listenerCount('multi_block_change'), 0)
   await assert.rejects(skills.collect({ item: 'logs', count: 1 }), /树冠/)
-  await assert.rejects(skills.collect({ item: 'logs', count: 33 }), /32/)
+  await assert.rejects(skills.collect({ item: 'logs', count: 128 }), /0\/128/)
   await skills.collect({ item: 'oak_log', count: 1 })
   assert.deepEqual(dug, ['birch_log', 'spruce_log', 'oak_log'])
   c.cfg.allow_dig = false
@@ -153,6 +153,10 @@ test('generic planks use ordinary logs only, preflight the entire order and veri
   assert.equal(stock.spruce_planks + stock.birch_planks, 12)
   assert.equal(stock.stripped_oak_log + stock.oak_wood + stock.crimson_stem, 14)
   assert.equal(craftPlan(bot, 'planks', 1).ready, false)
+  stock.birch_log = 32
+  assert.equal(craftPlan(bot, 'birch_planks', 128).ready, true)
+  await skills.perform({ op: 'make', item: 'planks', count: 128 })
+  assert.equal(stock.birch_planks, 132)
   bot.craft = async () => {}
   stock.birch_log = 1
   await assert.rejects(new Skills(c, c.job).produce({ op: 'make', item: 'planks', count: 4 }), /未确认合成/)
@@ -334,26 +338,33 @@ test('storage, dimensions, item use and command grammar are checked in the engin
   bot.game.dimension='the_nether'; await assert.rejects(skills.perform({op:'sleep'}),/主世界/)
   await assert.rejects(skills.perform({op:'give',player:'Alex',uuid:'f'.repeat(32),item:'bread',count:1}),/身份/)
   for(const p of [[1,320,2],[1000,64,2],[1,60,null],[0,0,0,0]]) assert.throws(()=>checkPoint(bot,cfg,p))
-  for(const t of ['op Alex','tp @s Unknown','give @s tnt 1','weather clear\nstop','time set noon; stop','gamemode creative @s','give @s constructor 1']) assert.throws(()=>runCommand(bot,cfg,t,true))
+  for(const t of ['op Alex','other:time set day','weather clear\nstop','gamemode creative @s','time\x00stop','']) assert.throws(()=>runCommand(bot,cfg,t,true))
   assert.throws(()=>runCommand(bot,cfg,'weather clear',false))
   runCommand(bot,cfg,'tp @s Alex',true);assert.deepEqual(hist.at(-1),['chat','/tp @s Alex'])
   safeChat(bot,' /op Alex'); assert.ok(!hist.at(-1)[1].startsWith('/'))
   assert.throws(()=>safeChat(bot,'hello','Alex','a'.repeat(32)))
   assert.ok(!readable(new Error('token=abcdef')).includes('abcdef'))
 })
-test('admin construction permits keep only, checks volume, loaded material, players and range', () => {
+test('command lists match namespaces, enforce explicit grants and preserve plugin arguments', () => {
   const { bot, hist } = setup()
-  const options = { ...cfg, commands: ['fill', 'setblock'], allow_build: true }
-  const line = 'fill -4 64 1 0 64 3 oak_log keep'
+  const options = { ...cfg, commands: ['fill', 'setblock', 'skin:set'], allow_build: true }
+  const line = 'minecraft:fill -4 64 1 0 64 3 oak_log replace'
   runCommand(bot, options, line, true)
   assert.deepEqual(hist.at(-1), ['chat', '/' + line])
-  for (const t of ['fill -4 64 1 0 64 3 oak_log replace','fill -4 64 1 0 80 40 oak_log keep',
-    'setblock 0 64 0 oak_log keep','setblock 8 65 0 oak_log keep','setblock 2 64 1 tnt keep',
-    'setblock 2 64 1 glass keep','setblock 1 320 0 oak_log keep','setblock 90 64 0 oak_log keep']) {
-    assert.throws(() => runCommand(bot, options, t, true))
-  }
+  runCommand(bot, options, 'skin:set Blue', true)
+  assert.throws(() => runCommand(bot, options, 'other:fill test', true))
   assert.throws(() => runCommand(bot, { ...options, allow_build: false }, line, true))
+  assert.throws(() => runCommand(bot, { ...options, allow_commands: false }, line, true))
+  assert.throws(() => runCommand(bot, { ...options, allow_commands: undefined }, line, true))
   assert.throws(() => runCommand(bot, options, line, false))
+  const deny = { ...cfg, commands: ['stop', 'BAN', 'foo:custom'], command_mode: 'blacklist' }
+  for (const text of ['STOP', '/minecraft:stop', 'Bukkit:ban Alex', 'foo:custom a']) {
+    assert.throws(() => runCommand(bot, deny, text, true))
+  }
+  runCommand(bot, { ...deny, commands: [] }, '/custom:echo a  b', true)
+  assert.deepEqual(hist.at(-1), ['chat', '/custom:echo a  b'])
+  safeChat(bot, '你好', undefined, uuid, 'Alex')
+  assert.throws(() => safeChat(bot, '晚来的回复', undefined, 'd'.repeat(32), 'Alex'))
 })
 test('gear fills empty armor slots from plain items without replacing existing gear', async () => {
   const { bot, c, items } = setup()
@@ -394,7 +405,7 @@ test('survey checks loaded cells, skips existing blocks and computes shortages',
   bot.blockAt=()=>null;assert.throws(()=>survey(bot,cfg,step),/加载/)
 })
 test('connector only permits encrypted or loopback transport and its pinned destination',()=>{
-  const base={...cfg,url:'wss://example.org/minepartner',token:'a'.repeat(43)}
+  const base={...cfg,allow_commands:false,url:'wss://example.org/minepartner',token:'a'.repeat(43)}
   validate(base); validate({...base,url:'ws://127.0.0.1:1234/minepartner'})
   for(const url of ['http://localhost/','ws://example.com/','wss://user@example.com/','wss://example.com/?token=x']) assert.throws(()=>validate({...base,url}))
   assert.throws(()=>checkTarget({...cfg,host:'other.example'},base))
@@ -621,4 +632,136 @@ test('landmark memories distinguish visible, hidden, changed, unloaded, expired 
   inspect(bot, p, 5000)
   bot.game.dimension = 'the_nether'
   assert.deepEqual(recall(bot, name, 6000), [])
+})
+
+
+test('a loaded online identity gets a last-position search when its entity unloads', () => {
+  for (const change of ['return', 'rename', 'dimension', 'offline', 'expired', 'stop']) {
+    const { c, bot, hist, tick } = setup()
+    c.setEscort('follow', 'Alex', uuid); tick()
+    const p = bot.players.Alex
+    const old = p.entity
+    p.entity = null
+    tick()
+    assert.ok(c.escort.searching)
+    assert.equal(c.followEntity, null)
+    assert.equal(hist.filter(h => h[0] === 'goal').at(-1)[1].x, 8)
+    if (change === 'return') p.entity = old
+    if (change === 'rename') p.uuid = 'f'.repeat(32)
+    if (change === 'dimension') bot.game.dimension = 'the_end'
+    if (change === 'offline') delete bot.players.Alex
+    if (change === 'expired') c.escort.searchUntil = Date.now() - 1
+    if (change === 'stop') c.stop()
+    tick()
+    if (change === 'return') assert.equal(c.followEntity, old)
+    else if (change === 'stop') assert.equal(c.escort, null)
+    else assert.ok(c.escort.lost && !c.escort.searching && !c.followEntity)
+  }
+})
+
+test('follow wait can be unlimited while still rejecting a replacement UUID', () => {
+  const { c, bot, tick } = setup()
+  c.cfg.follow_memory = 0
+  c.setEscort('guard', 'Alex', uuid); tick()
+  bot.players.Alex.uuid = 'c'.repeat(32); tick()
+  c.escort.lost -= 200000; tick()
+  assert.ok(c.escort.lost && !c.followEntity)
+  c.cfg.follow_memory = 3; tick()
+  assert.equal(c.escort, null)
+})
+
+test('hunting only targets the chosen species, verifies the death and accounts for actual loot', async () => {
+  const { bot, c, hist, items } = setup()
+  const cow = entity(2, 'cow')
+  bot.entities = { cow, pig: entity(1, 'pig'), player: { ...entity(1, 'cow'), type: 'player' } }
+  assert.equal(c.threat(10), null)
+  assert.equal(c.canStrike(cow), false)
+  bot.attack = mob => {
+    assert.equal(mob, cow)
+    hist.push(['attack', mob.name]); bot.emit('entityDead', mob)
+    bot.entities.drop = { ...entity(2, 'item'), getDroppedItem: () => ({ name: 'beef' }) }
+  }
+  bot.pathfinder.goto = async goal => {
+    bot.entity.position = point(goal.x); items.push({ name: 'beef', count: 2 })
+  }
+  c.start({ id: 'food', actions: [{ op: 'hunt', mob: 'cow', count: 1 }] })
+  await new Promise(resolve => setTimeout(resolve, 1000))
+  const result = hist.find(([op]) => op === 'result')[1]
+  assert.ok(result.ok, result.detail)
+  assert.match(result.detail, /确认死亡 1.*增加 2/)
+  assert.deepEqual(hist.filter(h => h[0] === 'attack'), [['attack', 'cow']])
+})
+
+test('hunting refuses invalid targets and cannot attack through an obstacle', async () => {
+  const { bot, c, hist } = setup()
+  const job = c.job = { controller: new AbortController(), until: Date.now() + 4000 }
+  const skills = new Skills(c, job)
+  bot.entities = { cow: entity(2, 'cow'), impostor: { ...entity(1, 'cow'), type: 'player' } }
+  for (const mob of [undefined, 'player', 'wolf', 'zombie', 'creeper']) {
+    await assert.rejects(skills.perform({ op: 'hunt', mob }), /指定普通猎物/)
+  }
+  await assert.rejects(skills.perform({ op: 'attack', mob: 'cow' }), /普通敌怪/)
+  bot.world.raycast = () => ({ position: point(1) })
+  await assert.rejects(skills.perform({ op: 'hunt', mob: 'cow' }), /没看到/)
+  assert.ok(!hist.some(([op]) => op === 'attack'))
+})
+
+test('autonomous gathering yields to the escort and never overrides a stop or a player job', async () => {
+  const { bot, c, tick } = setup()
+  c.setEscort('guard', 'Alex', uuid)
+  const args = { id: 'self', autonomous: true, escort: 'Alex', escort_uuid: uuid, actions: [{ op: 'wait', seconds: 1 }] }
+  assert.throws(() => c.start({ ...args, admin: true }))
+  assert.throws(() => c.start({ ...args, actions: [{ op: 'command', text: 'time set day' }] }))
+  c.start(args)
+  assert.equal(c.escort.mode, 'guard')
+  assert.throws(() => c.start(args))
+  bot.players.Alex.entity.position = point(24); tick()
+  assert.equal(c.job, null)
+  assert.equal(c.followEntity, bot.players.Alex.entity)
+  c.start({ id: 'player', actions: Array.from({ length: 12 }, () => ({ op: 'wait', seconds: 1 })) })
+  assert.throws(() => c.start(args))
+  assert.equal(c.job.id, 'player')
+  c.stop()
+  assert.throws(() => c.start({ ...args, escort: null }))
+  assert.ok(c.suspended)
+  await settle()
+})
+
+test('the selected hoglin does not pre-empt its own hunt, other dangers still interrupt', async () => {
+  const { bot, c, tick, hist } = setup()
+  const hoglin = entity(2, 'hoglin')
+  bot.entities = { hoglin }
+  c.start({ id: 'prey', actions: [{ op: 'hunt', mob: 'hoglin', count: 1 }] })
+  tick()
+  await settle()
+  assert.equal(c.job?.id, 'prey')
+  assert.ok(hist.some(h => h[0] === 'attack' && h[1] === 'hoglin'))
+  bot.entities.creeper = entity(2, 'creeper')
+  tick()
+  assert.equal(c.job, null)
+  assert.equal(c.reflex, '避险')
+})
+
+test('waiting beyond ten seconds can be interrupted and player counts include the full roster', async () => {
+  const { bot, c, hist } = setup()
+  for (let i = 0; i < 50; i++) bot.players['player' + i] = { username: 'player' + i }
+  assert.equal(c.snapshot().player_count, 51)
+  c.start({ id: 'long', actions: [{ op: 'wait', seconds: 720 }] })
+  await settle()
+  assert.equal(c.job?.id, 'long')
+  c.stop()
+  await settle()
+  assert.equal(hist.filter(([k]) => k === 'result').length, 1)
+})
+
+test('custom designs use the configured block budget, including tall and wide drawings', () => {
+  const design = { palette: { Z: 'oak_planks' }, layers: Array(7).fill(Array(13).fill('Z'.repeat(13))) }
+  const step = { op: 'design', design }
+  const plan = blueprint(step, 1183)
+  assert.equal(plan.cells.length, 1183)
+  assert.equal(plan.totals.oak_planks, 1183)
+  const order = buildOrder(plan.cells, plan.height)
+  assert.equal(order.length, 1183)
+  assert.equal(new Set(order.map(({ x, y, z }) => [x, y, z].join(','))).size, 1183)
+  assert.throws(() => blueprint(step, 1182), /配额/)
 })

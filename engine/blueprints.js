@@ -8,12 +8,12 @@ const templates = require('./blueprints.json')
 
 function blueprint (step, limit) {
   const data = step.op === 'design' ? step.design : (Object.hasOwn(templates, step.name) && templates[step.name])
-  ensure(data?.palette && Array.isArray(data.layers) && data.layers.length > 0 && data.layers.length <= 6, '无效蓝图')
+  ensure(data?.palette && Array.isArray(data.layers) && data.layers.length > 0, '无效蓝图')
   const cells = []
   const totals = {}
   const depth = data.layers[0]?.length
   const width = data.layers[0]?.[0]?.length
-  ensure(depth > 0 && depth <= 12 && width > 0 && width <= 12, '建筑底面最大 12×12')
+  ensure(depth > 0 && width > 0, '建筑底面不能为空')
   data.layers.forEach((layer, y) => {
     ensure(Array.isArray(layer) && layer.length === depth, '每层行数应相同')
     const level = []
@@ -23,14 +23,15 @@ function blueprint (step, limit) {
         const letter = row[x]
         if (letter === '.') continue
         const item = data.palette[letter]
-        ensure(/^[A-H]$/.test(letter) && typeof item === 'string' && ITEM.test(item) && !FORBIDDEN.test(item) && !Object.hasOwn(Object.prototype, item), '蓝图中有无效或受限材料')
+        ensure(/^[A-Z]$/.test(letter) && Object.hasOwn(data.palette, letter) && typeof item === 'string' && ITEM.test(item) && !FORBIDDEN.test(item) && !Object.hasOwn(Object.prototype, item), '蓝图中有无效或受限材料')
+        ensure(cells.length + level.length < limit, '建筑超出单次方块配额 ' + limit)
         level.push({ x, y, z, item })
         totals[item] = (totals[item] || 0) + 1
       }
     })
     // Start the roof at a supporting edge. Walk each layer in alternating rows.
     level.sort((a, b) => a.z - b.z || (a.z % 2 ? b.x - a.x : a.x - b.x))
-    cells.push(...level)
+    for (const cell of level) cells.push(cell)
   })
   ensure(cells.length && cells.length <= limit, '建筑超出单次方块配额 ' + limit)
   return { cells, totals, width, depth, height: data.layers.length }
@@ -42,6 +43,7 @@ function buildOrder (cells, height, name) {
   if (height < 3) return cells
   const has = new Map(cells.map(c => [[c.x,c.y,c.z].join(','), c]))
   const roof = cells.filter(c => c.y === height - 1)
+  if (!roof.length || cells.length < height * (height - 1) / 2 + 1) return cells
   for (const start of cells) {
     if (start.y !== 0) continue
     for (const [dx,dz] of [[0,1],[1,0],[0,-1],[-1,0]]) {
@@ -61,7 +63,8 @@ function buildOrder (cells, height, name) {
         if (!anchor) break
         const dist = c => Math.abs(x - c.x) + Math.abs(z - c.z)
         roof.sort((a,b) => dist(a) - dist(b))
-        const wall = cells.filter(c => c.y !== height - 1 && !steps.includes(c))
+        const staircase = new Set(steps)
+        const wall = cells.filter(c => c.y !== height - 1 && !staircase.has(c))
         // Fill downward from the roof. Leaving the ground layer for last lets
         // us stand below corners while placing their upper wall blocks.
         wall.sort((a,b) => b.y - a.y)

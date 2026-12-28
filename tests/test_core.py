@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock
 from minepartner.brain import Brain
 from minepartner.dashboard import Dashboard
 from minepartner.engine import Engine
-from minepartner.intent import command, decode, design, local, validate
+from minepartner.intent import command, decode, design, local, local_plan, validate
 from minepartner.native import (
     ACTION,
     BUILD,
@@ -57,6 +57,7 @@ class Context:
         self.prompt = "你是和玩家一起长大的小树精。"
         persona = {"name": "树精", "prompt": self.prompt}
         self.persona_manager = SimpleNamespace(
+            get_default_persona_v3=AsyncMock(return_value=persona),
             resolve_selected_persona=AsyncMock(return_value=("树精", persona, False)),
             get_persona_v3_by_id=lambda x: persona if x == "树精" else None,
             personas_v3=[persona],
@@ -183,12 +184,25 @@ class ConfigTests(unittest.TestCase):
             ("auth", "none"),
             ("version", "foo"),
             ("max_calls_hour", -2),
-            ("command_types", "stop"),
+            ("command_types", "stop foo"),
             ("alias", "/名字"),
             ("transport", "custom"),
         ]:
             with self.subTest(field=field), self.assertRaises(Refused):
                 Settings.from_dict({field: val})
+
+    def test_count_and_plan_lengths_are_driven_by_the_order(self):
+        for text in ("挖128块石头", "制作128根木棍", "合成128块木板", "collect logs 128", "craft stick 128"):
+            with self.subTest(text=text):
+                self.assertEqual(validate([local(text)], Settings(), STATE)[0]["count"], 128)
+        self.assertEqual(local("needs stick 128")["count"], 128)
+        self.assertEqual(validate([local("wait 80")], Settings(), STATE)[0]["seconds"], 80)
+        self.assertEqual(
+            len(validate(local_plan("build cabin 1 64 2 -> build bridge 10 64 2"), Settings(), STATE)), 2
+        )
+        long = json.dumps({"actions": [{"op": "jump"}] * 1100})
+        self.assertGreater(len(long), 14000)
+        self.assertEqual(len(validate(decode(long)["actions"], Settings(), STATE)), 1100)
 
     def test_invalid_plans(self):
         for actions in [
@@ -204,7 +218,9 @@ class ConfigTests(unittest.TestCase):
             [{"op": "return", "name": "home"}],
             [{"op": "build", "name": "bad"}],
             [{"op": "mine;"}],
-            [{"op": "wave"}] * 9,
+            [{"op": "hunt", "mob": "player"}],
+            [{"op": "hunt"}],
+            [{"op": "attack", "mob": "cow"}],
         ]:
             with self.subTest(actions=actions), self.assertRaises(Refused):
                 validate(actions, Settings(), STATE, "Alex")
@@ -259,8 +275,9 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(local("合成4根木棍")["op"], "craft")
         for text in ("先别做木镐", "做木镐？", "做一把木镐，然后等等", "给我做一次示范", "做木镐还是石镐"):
             self.assertIsNone(local(text))
+        self.assertEqual(local("做65个箱子")["count"], 65)
         with self.assertRaises(Refused):
-            local("做65个箱子")
+            local("做0个箱子")
 
     def test_generic_timber_only_in_harvest_and_planks_only_in_crafting(self):
         for text, item in (
@@ -282,39 +299,54 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(Refused):
             validate(parse_plan(GATHER, "collect logs 3"), Settings(allow_dig=False), STATE)
 
-    def test_safe_template(self):
-        c = Settings(allow_commands=True)
+    def test_command_filter(self):
+        c = Settings.from_dict({"allow_commands": True, "command_types": "time,weather,skin:change"})
         self.assertEqual(command("/time set day", c, True), "time set day")
+        self.assertEqual(command("minecraft:time add 10", c, True), "minecraft:time add 10")
+        self.assertEqual(command("/skin:change Blue", c, True), "skin:change Blue")
         for text, admin in [
             ("time set day", False),
             ("weather clear\nop x", True),
+            ("custom:time set day", True),
             ("tp @s Alex", True),
             ("execute run time set day", True),
-            ("time set day;stop", True),
+            ("time\x00stop", True),
+            ("", True),
         ]:
-            with self.assertRaises(Refused):
+            with self.subTest(text=text), self.assertRaises(Refused):
                 command(text, c, admin)
-        build = Settings(allow_commands=True, command_types="fill,setblock")
-        line = "fill -2 65 1 3 65 4 oak_planks keep"
-        self.assertEqual(command("/" + line, build, True), line)
-        for text in [
-            "fill -2 64 1 3 65 100 oak_log keep",
-            "setblock 1 65 2 stone",
-            "setblock 1 65 2 tnt keep",
-            "op Alex",
-            "",
-        ]:
+        deny = replace(c, command_mode="blacklist", command_types="stop,ban,plugin:test")
+        for line in ("Stop", "minecraft:stop", "Bukkit:ban Unknown", "Plugin:TEST"):
             with self.assertRaises(Refused):
-                command(text, build, True)
-        with self.assertRaises(Refused):
-            command(line, build, False)
-        with self.assertRaises(Refused):
-            command(line, replace(build, allow_build=False), True)
+                command(line, deny, True)
+        for line in ("myplugin:music random", 'tellraw @a {"text":"a  b"}', "fill 1 2 3 4 5 6 stone"):
+            self.assertEqual(command(line, deny, True), line)
+            self.assertEqual(command(line, replace(c, command_types=""), True), line)
+        for opts in [replace(deny, allow_build=False), replace(deny, allow_commands=False)]:
+            with self.assertRaises(Refused):
+                command("minecraft:fill 1 2 3 4 5 6 stone", opts, True)
         self.assertNotIn("[CQ:", clean("[CQ:at,qq=all]\nhello"))
+
+    def test_hunting_and_long_plans(self):
+        for line in ("hunt cow 2", "打两头牛", "狩猎2只牛"):
+            self.assertEqual(
+                validate(parse_plan(COMBAT, line), Settings(), STATE),
+                [{"op": "hunt", "mob": "cow", "count": 2}],
+            )
+        self.assertEqual(validate([local("打三只僵尸")], Settings(), STATE)[0]["op"], "clear")
+        self.assertIsNone(local("你打两头牛吗"))
+        self.assertEqual(len(validate(parse_plan(ACTION, " -> ".join(["jump"] * 28)), Settings(), STATE)), 28)
+        self.assertEqual(validate(parse_plan(COMBAT, "clear 8"), Settings(), STATE)[0]["count"], 8)
+        with self.assertRaises(Refused):
+            parse_plan(GATHER, "hunt cow 2")
 
     def test_blueprint(self):
         bp = {"palette": {"A": "橡木"}, "layers": [["AA", "A."]]}
         self.assertEqual(design(bp, 4)["palette"]["A"], "oak_log")
+        larger = {"palette": {"Z": "oak_planks"}, "layers": [["Z" * 13] * 13] * 7}
+        self.assertEqual(design(larger, 1183), larger)
+        with self.assertRaises(Refused):
+            design(larger, 1182)
         for layers in [[["AA", "A"]], [["X"]], [["A"]] * 7, [["..."]], [["AAAAA"]]]:
             with self.assertRaises(Refused):
                 design({**bp, "layers": layers}, 4)
@@ -562,6 +594,25 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         c.last_scene -= 110
         self.assertFalse(self.cue("rescue"))
         self.assertEqual(self.s.brain.usage()["scene_hour"], 4)
+
+    async def test_custom_scene_interval_replaces_both_timers_and_keeps_player_priority(self):
+        self.accompany()
+        self.ctx.respond("SKIP")
+        self.s.cfg = self.s.brain.cfg = replace(self.cfg, scene_interval=0, scene_calls_hour=-1)
+        for kind in ("dusk", "dusk", "calm"):
+            self.assertTrue(self.cue(kind))
+            await self.drain()
+        self.assertEqual(self.ctx.llm_generate.await_count, 3)
+        c = self.s.companion
+        c.heard(GROUP.room)
+        self.assertFalse(self.cue("built"))
+        c.last_chat.clear()
+        self.s.cfg = self.s.brain.cfg = replace(self.s.cfg, scene_interval=20)
+        self.assertFalse(self.cue("calm"))
+        c.last_scene -= 21
+        c.last_cue[GROUP.room, "calm"] -= 21
+        self.assertTrue(self.cue("calm"))
+        await self.drain()
 
     async def test_unlimited_counts_both_windows_and_can_be_changed_live(self):
         self.accompany()
@@ -1055,6 +1106,255 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.s.rooms.link(GROUP).nickname, "小树")
         self.assertEqual(self.s.journal.recent(GROUP.room, 10, 5), [])
 
+    async def test_game_only_visitor_cannot_take_control_or_read_qq(self):
+        self.s.rooms.forget(GROUP.room)
+        self.s.journal.remember(GROUP.room, "QQ", "秘密用户", "私有的记录")
+        self.s.engine.state.update(inventory={"secret_diamond": 9}, pos=[45678, 64, 76543])
+        self.s.cfg = self.s.brain.cfg = replace(self.cfg, alias="爱丽丝")
+        self.ctx.respond('{"say":"听着呢。","actions":[{"op":"command","text":"time set day"}]}')
+        self.chat("天黑了")
+        self.chat("爱丽丝，你好呀")
+        self.chat("你在听吗")
+        await self.drain()
+        self.ctx.llm_generate.assert_awaited_once()
+        req = self.ctx.llm_generate.await_args.kwargs
+        self.assertIn(self.ctx.prompt, req["system_prompt"])
+        self.assertEqual(req["chat_provider_id"], "actor")
+        self.assertEqual(json.loads(req["prompt"])["当前请求"], "你好呀，你在听吗")
+        for secret in ("私有的记录", "QQ称呼", "secret_diamond", "45678", "天黑了"):
+            self.assertNotIn(secret, req["prompt"])
+        self.assertEqual(
+            self.spoken()[0], {"text": "听着呢。", "recipient": "Alex", "uuid": UUID.replace("-", "")}
+        )
+        self.assertIsNone(self.s.job)
+        self.assertIsNone(self.s.owner)
+        self.assertEqual(self.s.ticket, 0)
+        self.send.assert_not_awaited()
+        self.chat("跟着我")
+        await self.drain()
+        self.assertIn("听着呢。", self.ctx.llm_generate.await_args.kwargs["prompt"])
+        self.assertIsNone(self.s.job)
+        self.assertEqual(self.s.ledger.report(1)["rows"][0]["role"], "visitor")
+
+    async def test_visitor_public_private_uuid_and_qq_boundaries(self):
+        self.ctx.respond("我刚才在看星星。")
+        guest = {"name": "Lily", "uuid": "f" * 32}
+        self.chat("树精，篝火还亮吗", **guest)
+        await self.drain()
+        self.assertIn("篝火", self.ctx.llm_generate.await_args.kwargs["prompt"])
+        self.send.reset_mock()
+        self.chat("悄悄话", private=True, **guest)
+        await self.drain()
+        self.send.assert_not_awaited()
+        self.assertNotIn("篝火", self.ctx.llm_generate.await_args.kwargs["prompt"])
+        self.assertEqual(self.spoken()[-1]["to"], "Lily")
+        self.assertEqual(self.spoken()[-1]["uuid"], "f" * 32)
+        self.chat("现在呢", **guest)
+        await self.drain()
+        prompt = self.ctx.llm_generate.await_args.kwargs["prompt"]
+        self.assertIn("篝火", prompt)
+        self.assertNotIn("悄悄话", prompt)
+        self.chat("大家看这里")
+        self.chat("有人在吗", **guest)
+        self.chat("Scout，天黑啦", name="Bean", uuid="d" * 32)
+        await self.drain()
+        self.assertEqual(self.ctx.llm_generate.await_count, 4)
+        self.assertNotIn("篝火", self.ctx.llm_generate.await_args.kwargs["prompt"])
+        self.chat("Scout，跟着我", name="Unknown", uuid="")
+        self.chat("Scout，停下", **guest)
+        self.chat("不用回复", **guest)
+        await self.drain()
+        self.assertEqual(self.ctx.llm_generate.await_count, 4)
+        self.assertNotIn("stop", [m for m, _ in self.s.engine.sent])
+
+    async def test_simultaneous_visitors_separate_histories_and_names(self):
+        self.s.rooms.forget(GROUP.room)
+        self.s.cfg = self.s.brain.cfg = replace(self.cfg, chat_provider="", followup_turns=-1, alias="爱丽丝")
+        self.ctx.respond("在呢。")
+        self.chat("爱丽丝？")
+        self.chat("晚上好，爱丽丝！", name="Lily", uuid="f" * 32)
+        await self.drain()
+        self.assertEqual({a["text"] for a in self.spoken()}, {"Alex，在呢。", "Lily，在呢。"})
+        self.assertEqual(self.ctx.llm_generate.await_count, 2)
+        self.ctx.get_current_chat_provider_id.assert_awaited_with(None)
+        self.assertEqual(
+            {json.loads(call.kwargs["prompt"])["当前请求"] for call in self.ctx.llm_generate.await_args_list},
+            {"你好", "晚上好"},
+        )
+        for idx in range(5):
+            self.chat(f"第{idx}天", name="Lily", uuid="f" * 32)
+        await self.drain()
+        self.assertEqual(self.ctx.llm_generate.await_count, 3)
+        latest = json.loads(self.ctx.llm_generate.await_args.kwargs["prompt"])
+        self.assertIn("第4天", latest["当前请求"])
+        self.assertNotIn("Alex", str(latest))
+        self.assertIn("晚上好", str(latest))
+        self.assertFalse(self.s.owner)
+        self.send.assert_not_awaited()
+
+    async def test_visitor_ends_topic_while_provider_is_busy(self):
+        self.s.rooms.forget(GROUP.room)
+        started, done = asyncio.Event(), asyncio.Event()
+
+        async def slow(**_):
+            started.set()
+            await done.wait()
+            return SimpleNamespace(role="assistant", completion_text="迟到的回答")
+
+        self.ctx.llm_generate.side_effect = slow
+        self.chat("Scout，有空吗")
+        await asyncio.wait_for(started.wait(), 2)
+        self.chat("先不聊了")
+        done.set()
+        await self.drain()
+        self.assertFalse(self.spoken())
+        self.assertFalse(self.s.visitors.history.lines)
+
+    async def test_visitor_relay_off_and_disabled(self):
+        self.s.rooms.edit(GROUP.room, "off", "bound", True)
+        self.ctx.respond("好久不见")
+        self.chat("Scout，跟着我")
+        await self.drain()
+        self.assertEqual(self.spoken()[-1]["text"], "好久不见")
+        self.assertIsNone(self.s.job)
+        self.send.assert_not_awaited()
+        self.s.cfg = self.s.brain.cfg = replace(self.cfg, visitor_chat=False)
+        self.chat("Scout，你在做什么")
+        self.chat("你在做什么", private=True)
+        await self.drain()
+        self.ctx.llm_generate.assert_awaited_once()
+
+    async def test_visitor_late_reply_dropped_after_stop(self):
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def slow(**_):
+            entered.set()
+            await finish.wait()
+            return SimpleNamespace(completion_text="旧回复", role="assistant")
+
+        self.ctx.llm_generate.side_effect = slow
+        self.chat("等我一会", private=True, name="Lily", uuid="f" * 32)
+        await asyncio.wait_for(entered.wait(), 2)
+        await self.s.stop()
+        finish.set()
+        await self.drain()
+        self.assertFalse(self.spoken())
+        self.assertFalse(self.s.visitors.history.lines)
+
+    async def test_autonomy_has_no_owner_or_qq_and_yields_to_actions(self):
+        self.s.rooms.forget(GROUP.room)
+        self.s.cfg = self.s.brain.cfg = replace(self.cfg, autonomy_mode="survival")
+        self.ctx.respond('{"say":"要出发啦","actions":[{"op":"gear"}]}')
+        self.s.journal.remember(GROUP.room, "QQ", "小树", "这句不能进入自主提示")
+        await self.s.autonomy_once()
+        self.assertTrue(self.s.job.autonomous)
+        self.assertEqual(self.s.ticket, 0)
+        self.assertIsNone(self.s.owner)
+        self.assertIsNone(self.s.active_peer)
+        self.assertEqual(self.s.lease, 0)
+        self.assertFalse(self.s.engine.sent[-1][1]["admin"])
+        self.assertEqual(self.ctx.llm_generate.await_args.kwargs["chat_provider_id"], "planner")
+        self.assertNotIn("这句不能", self.ctx.llm_generate.await_args.kwargs["prompt"])
+        self.assertFalse(self.spoken())
+        self.assertEqual(self.s.ledger.report(1)["rows"][0]["role"], "autonomy")
+        await self.s.on_engine("result", {"id": self.s.job.id, "ok": False, "detail": "缺材料"})
+        self.s.last_autonomy = 0
+        self.s.cfg = self.s.brain.cfg = replace(self.s.cfg, autonomy_provider="survivor")
+        await self.s.autonomy_once()
+        self.assertIn("缺材料", self.ctx.llm_generate.await_args.kwargs["prompt"])
+        self.assertEqual(self.ctx.llm_generate.await_args.kwargs["chat_provider_id"], "survivor")
+        bind(self.s.rooms)
+        await self.s.handle(GROUP, "跟着我")
+        self.assertEqual(self.s.job.actions[0]["op"], "follow")
+        self.assertFalse(self.s.job.autonomous)
+        self.assertEqual(self.s.engine.action_latest, 3)
+
+    async def test_autonomy_waits_for_player_and_stays_paused_through_reconnect(self):
+        self.s.cfg = self.s.brain.cfg = replace(self.cfg, autonomy_mode="survival", autonomy_interval=1)
+        started, done = asyncio.Event(), asyncio.Event()
+
+        async def slow(**_):
+            started.set()
+            await done.wait()
+            return SimpleNamespace(role="assistant", completion_text='{"actions":[],"say":"稍等"}')
+
+        self.ctx.llm_generate.side_effect = slow
+        task = asyncio.create_task(self.s.think(GROUP, "准备一下去冒险", "plan"))
+        await asyncio.wait_for(started.wait(), 2)
+        self.s.last_user_action = 0
+        await self.s.autonomy_once()
+        self.assertEqual(self.ctx.llm_generate.await_count, 1)
+        done.set()
+        await task
+        self.assertEqual(self.s.player_plans, 0)
+        await self.s.change_autonomy("assist")
+        self.s.reset(self.s.engine.state)
+        self.assertEqual(self.s.autonomy_mode, "assist")
+        await self.s.stop()
+        self.s.reset({})
+        self.assertTrue(self.s.auto_paused)
+        await self.s.autonomy_once()
+        self.assertEqual(self.ctx.llm_generate.await_count, 1)
+        await self.s.handle(GROUP, "jump")
+        self.assertFalse(self.s.auto_paused)
+
+    async def test_idle_and_assist_guards(self):
+        self.ctx.respond('{"say":"","actions":[{"op":"gear"}]}')
+        for escort in (
+            None,
+            {"mode": "nearby", "near": True},
+            {"mode": "follow", "player": "Alex", "near": False},
+            {"mode": "guard", "player": "Alex", "near": True, "lost": True},
+        ):
+            self.s.engine.state.update(escort=escort)
+            await self.s.autonomy_once()
+        self.accompany()
+        for k, v in (("suspended", True), ("reflex", "避险"), ("task", {"op": "build"})):
+            self.s.engine.state[k] = v
+            await self.s.autonomy_once()
+            self.s.engine.state.pop(k)
+        self.ctx.llm_generate.assert_not_awaited()
+        await self.s.autonomy_once()
+        self.assertTrue(self.s.job.autonomous)
+        self.assertEqual(self.s.active_peer, GROUP)
+        self.assertEqual(self.s.engine.sent[-1][1]["escort"], "Alex")
+        self.assertIsNone(self.s.owner)
+        await self.s.stop(False)
+        self.s.last_autonomy = 0
+        await self.s.autonomy_once()
+        self.ctx.llm_generate.assert_awaited_once()
+
+    async def test_autonomy_stale_plan_cannot_override_player_or_new_mode(self):
+        for cause in ("stop", "session", "player", "mode", "escort", "reflex"):
+            with self.subTest(cause):
+                self.s.reset({})
+                self.accompany()
+                self.s.last_autonomy = self.s.last_user_action = 0
+                self.s.engine.state.pop("reflex", None)
+                self.s.engine.sent.clear()
+                self.s.auto_paused = False
+
+                async def interrupt(cause=cause, **_):
+                    if cause == "stop":
+                        await self.s.stop()
+                    elif cause == "player":
+                        await self.s.handle(GROUP, "jump")
+                    elif cause == "mode":
+                        await self.s.change_autonomy("off")
+                    elif cause == "escort":
+                        self.s.engine.state["escort"]["player"] = "Lily"
+                    elif cause == "reflex":
+                        self.s.engine.state["reflex"] = "避险"
+                    else:
+                        self.s.engine.session += 1
+                    return SimpleNamespace(role="assistant", completion_text='{"actions":[{"op":"gear"}]}')
+
+                self.ctx.llm_generate.side_effect = interrupt
+                with self.assertRaises(Refused):
+                    await self.s.autonomy_once()
+                self.assertFalse(any(args.get("autonomous") for _, args in self.s.engine.sent))
+                self.assertEqual(self.s.cfg.autonomy_mode, "assist")
+
     async def test_origin_and_direct_messages(self):
         bind(self.s.rooms, PRIVATE)
         self.s.game_chat({"player": "Alex", "uuid": UUID, "text": "森林里有狼"})
@@ -1065,7 +1365,11 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         self.s.game_chat({"player": "Alex", "uuid": UUID, "text": "跟着我", "private": True})
         await self.drain()
         self.assertTrue(all(c.args[0] == PRIVATE.umo for c in self.send.await_args_list))
-        self.assertEqual(self.s.engine.sent[-1][1]["to"], "Alex")
+        self.assertEqual(
+            {(x["to"], x["uuid"]) for x in self.spoken()},
+            {("Lily", "e" * 32), ("Alex", UUID.replace("-", ""))},
+        )
+        self.assertEqual(self.s.job.actions[0]["op"], "follow")
         self.assertFalse(
             any("隐私" in a.text or "跟着我" in a.text for a in self.s.journal.recent(GROUP.room, 20, 5))
         )

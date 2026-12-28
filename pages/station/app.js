@@ -21,14 +21,14 @@ const icons = {
 }
 const groups = {
   server: 'transport auth host port username version view_distance relay_port paper_channel legacy_chat auto_connect reconnect',
-  brain: 'alias persona companion_mode autonomy_mode autonomy_interval followup_seconds followup_turns scene_calls_hour max_calls_hour chat_provider scene_provider plan_provider build_provider replan_provider max_reply_tokens history_lines memory_minutes allow_replan native_tool native_snapshot official_push',
-  rules: 'follow_distance retreat_hp max_range max_blocks auto_eat auto_defend allow_dig allow_build allow_storage allow_commands command_mode command_types report_tasks'
+  brain: 'alias persona visitor_chat companion_mode autonomy_mode autonomy_interval followup_seconds followup_turns scene_interval scene_calls_hour max_calls_hour chat_provider scene_provider plan_provider autonomy_provider build_provider replan_provider max_reply_tokens history_lines memory_minutes allow_replan native_tool native_snapshot official_push',
+  rules: 'follow_distance follow_memory retreat_hp max_range max_blocks auto_eat auto_defend allow_dig allow_build allow_storage allow_commands command_mode command_types report_tasks'
 }
 const options = { off: '关闭', assist: '智能同行', survival: '自由生存', whitelist: '白名单', blacklist: '黑名单', quiet: '安静', natural: '自然', lively: '活跃', local: '本地引擎 · AstrBot 主机', connector: '内网连接器 · 电脑', offline: '离线账号', microsoft: '微软正版账号', tiny: '极小', short: '较小', normal: '普通' }
-const labels = { nearby: '在身边', clear: '清理敌怪', retreat: '撤退', disengage: '脱战', revisit: '重访地点', contents: '查看箱子', store: '存入', take: '取出', smelt: '烧炼', jump: '跳跃', wait: '等待', face: '注视', pickup: '拾取', ride: '乘坐', dismount: '下车', wake: '起床', use: '使用物品', activate: '使用开关', interact: '交互', command: '发送指令', gear: '整备', equip: '装备', follow: '跟随', guard: '护卫', attack: '战斗', collect: '采集', place: '放置', go: '移动', build: '建造', design: '定制施工', give: '交付', craft: '合成', make: '连锁合成', prepare: '备料', eat: '进食', sleep: '睡眠', dig: '挖掘', come: '靠近', wave: '挥手', dance: '跳舞', fish: '钓鱼', look: '看向', tend: '农作' }
+const labels = { hunt: '狩猎', nearby: '在身边', clear: '清理敌怪', retreat: '撤退', disengage: '脱战', revisit: '重访地点', contents: '查看箱子', store: '存入', take: '取出', smelt: '烧炼', jump: '跳跃', wait: '等待', face: '注视', pickup: '拾取', ride: '乘坐', dismount: '下车', wake: '起床', use: '使用物品', activate: '使用开关', interact: '交互', command: '发送指令', gear: '整备', equip: '装备', follow: '跟随', guard: '护卫', attack: '战斗', collect: '采集', place: '放置', go: '移动', build: '建造', design: '定制施工', give: '交付', craft: '合成', make: '连锁合成', prepare: '备料', eat: '进食', sleep: '睡眠', dig: '挖掘', come: '靠近', wave: '挥手', dance: '跳舞', fish: '钓鱼', look: '看向', tend: '农作' }
 const blueprints = { cabin: '林间小屋', pavilion: '观景亭', camp: '营地', bridge: '木桥', tower: '瞭望塔', wall: '城墙' }
 const materials = { oak_log: ['橡木原木', '#93663f'], oak_planks: ['橡木木板', '#c8985a'], cobblestone: ['圆石', '#808e97'], glass: ['玻璃', '#92e3df'], stone_bricks: ['石砖', '#9ba7ac'], oak_fence: ['橡木栅栏', '#bb7f46'] }
-const roles = { scene: '主动发言判断', lines: '角色台词', command: '指令建议', chat: '指定对话', game: '游戏对话', plan: '任务规划', build: '建筑设计', replan: '失败重规划' }
+const roles = { visitor: 'MC 访客对话', autonomy: '自主决策', scene: '主动发言判断', lines: '角色台词', command: '指令建议', chat: '指定对话', game: '游戏对话', plan: '任务规划', build: '建筑设计', replan: '失败重规划' }
 let current = 'home', selected = 'cabin', rotation = 2, slice = 6, state, config, timer, roomCache, busy = false, pending = false, epoch = 0, stale = false
 const dirty = new Set()
 function el (tag, text, cls) {
@@ -125,7 +125,7 @@ function renderForm (id) {
       input = select(Object.fromEntries(spec.options.map(v => [v, options[v] || v])), value)
     } else if (spec._special) {
       const list = k === 'persona' ? config.personas : config.providers
-      const fallback = k === 'scene_provider' ? '跟随角色对话' : ['build_provider', 'replan_provider'].includes(k) ? '跟随任务规划' : '跟随当前会话'
+      const fallback = k === 'scene_provider' ? '跟随角色对话' : ['build_provider', 'replan_provider', 'autonomy_provider'].includes(k) ? '跟随任务规划' : '跟随当前会话'
       const values = Object.fromEntries([['', fallback], ...list.map(v => [v, v])])
       if (value && !Object.hasOwn(values, value)) values[value] = value + '（未加载）'
       input = select(values, value)
@@ -174,7 +174,7 @@ function renderForm (id) {
       const v = form.elements.namedItem(k)
       settings[k] = v.type === 'checkbox' ? v.checked : v.type === 'number' ? v.valueAsNumber : v.value.trim()
     }
-    if (settings.allow_commands && !config.settings.allow_commands && !await ask('启用游戏指令？', '已获授权的 AstrBot 管理员可以让游戏账号发送白名单指令，请确认服务器允许。')) return
+    if (settings.allow_commands && !config.settings.allow_commands && !await ask('启用游戏指令？', '启用后 AstrBot 管理员可以让角色发送指令。名单留空会放行所有指令，请确认符合服规。')) return
     if (settings.legacy_chat && !config.settings.legacy_chat && !await ask('开启旧服聊天识别？', '格式化消息无法验证发信人。请确认该服务器的公屏格式不会混入私信或其他敏感内容。')) return
     if (await control('save', { settings })) renderForm(id)
   }
@@ -314,7 +314,7 @@ function render () {
   $('place').textContent = online ? [b.dimension, b.ping != null ? b.ping + ' ms' : ''].filter(Boolean).join(' · ') : '等待加入游戏'
   $('stats').replaceChildren(stat('生命值', 'heart', online ? Math.round(b.hp) + ' / 20' : '—'), stat('饱食度', 'food', online ? b.food + ' / 20' : '—'), stat('坐标 XYZ', 'pin', b.pos?.join('  ') || '—'))
   const task = b.reflex || (b.suspended ? '急停中' : labels[action.op] || action.op || (b.escort ? labels[b.escort.mode] + ' ' + b.escort.player + (b.escort.lost ? ' · 等待队友' : b.escort.searching ? ' · 返回最后见面处' : '') : state.thinking ? '规划中' : '待命'))
-  $('task').replaceChildren(div('row between', el('b', online ? '当前行动　' + task : '暂无进行中的行动'), el('small', action.progress ? action.progress.done + ' / ' + action.progress.total : b.danger ? '附近 · ' + b.danger : online ? '附近玩家 ' + (b.players?.length || 0) : '离线')))
+  $('task').replaceChildren(div('row between', el('b', online ? (action.autonomous ? '自主行动　' : '当前行动　') + task : '暂无进行中的行动'), el('small', action.progress ? action.progress.done + ' / ' + action.progress.total : b.danger ? '附近 · ' + b.danger : online ? '在线玩家 ' + (b.player_count ?? b.players?.length ?? 0) : '离线')))
   if (action.progress) $('task').append(progress(action.progress.done, action.progress.total, '任务进度'))
   for (const item of document.querySelectorAll('#quick button,#action input,#action button')) item.disabled = !online
   $('hand').textContent = b.hand ? '手持 · ' + b.hand : ''
@@ -338,13 +338,16 @@ function render () {
   const sceneUsage = (u.scene_hour || 0) + ' ' + (u.limit === 0 ? '次 · 直调已关闭'
     : sceneLimit === -1 && u.limit > 0 ? '次 · 仅受总额限制' : quotaText(sceneLimit))
   const chatMode = options[state.companion_mode || cfg.companion_mode] || '自然'
-  $('social').replaceChildren(line('当前陪伴模式', chatMode), line('近一小时主动判断', sceneUsage),
+  const auto = options[state.autonomy_mode || cfg.autonomy_mode] || '关闭'
+  $('social').replaceChildren(line('当前陪伴模式', chatMode),
+    line('自主模式', auto + (state.autonomy_paused ? ' · 已暂停' : state.autonomy_mode && state.autonomy_mode !== cfg.autonomy_mode ? ' · 临时' : '')),
+    line('MC 访客对话', cfg.visitor_chat ? (social.visitors || 0) + ' 次回复' : '关闭'), line('近一小时主动判断', sceneUsage),
     line('主动开口', (social.spoken || 0) + ' 次'), line('本地即时提醒', (social.instant || 0) + ' 次'),
     line('免点名接话', (social.followup || 0) + ' 句'), line('合并连发', (social.merged || 0) + ' 句'),
     line('保持沉默或已打断', ((social.silent || 0) + (social.interrupted || 0)) + ' 次'))
   const tools = state.tools || []
   const activeTools = tools.filter(x => x.state === 'active').length
-  $('toolStatus').textContent = !cfg.native_tool ? '自然聊天工具已关闭' : !online ? '游戏离线 · 暂不提供工具' : !joined.length ? '等待会话接入' : '已在线 · 按会话和人设授权'
+  $('toolStatus').textContent = !cfg.native_tool ? '自然聊天工具已关闭' : !online ? '离线 · 授权会话可用进出游戏工具' : !joined.length ? '等待会话接入' : '已在线 · 按会话和人设授权'
   $('registered').textContent = activeTools + ' / ' + tools.length + ' 启用'
   $('tools').replaceChildren(...tools.map(x => line(div('', el('strong', x.title), el('small', x.name)), x.state === 'active' ? x.calls + ' 次' : x.state === 'disabled' ? '已停用' : '未注册')))
   const events = state.events.map(note => {

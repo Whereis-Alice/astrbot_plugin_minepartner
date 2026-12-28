@@ -86,14 +86,20 @@
     "type": "string",
     "default": "",
     "_special": "select_persona",
-    "hint": "留空跟随对应会话。仅影响游戏对话、台词和独立规划，QQ 自然聊天始终使用 AstrBot 当前人设。"
+    "hint": "留空时，有绑定的对话沿用对应会话，访客与自主决策使用 AstrBot 默认人设。QQ 自然聊天始终使用当前会话人设。"
+  },
+  "visitor_chat": {
+    "description": "允许其他 MC 玩家和旅伴聊天",
+    "type": "bool",
+    "default": true,
+    "hint": "公屏叫呼唤名、游戏名或人设名，私信直接聊。未获授权的玩家只能聊天。访客对话不读取 QQ 记录，私信仅回复给本人。"
   },
   "chat_provider": {
     "description": "角色对话模型",
     "type": "string",
     "default": "",
     "_special": "select_provider",
-    "hint": "留空跟随当前会话的聊天模型。"
+    "hint": "留空跟随当前会话的聊天模型。访客没有 QQ 会话，用 AstrBot 默认模型。"
   },
   "scene_provider": {
     "description": "同行主动发言模型",
@@ -113,6 +119,13 @@
     ],
     "hint": "quiet 安静，只在点名或私聊时回复。natural 自然，有共同经历才主动说。lively 活跃，增加天气和旅途感想。"
   },
+  "autonomy_provider": {
+    "description": "自主决策模型",
+    "type": "string",
+    "default": "",
+    "_special": "select_provider",
+    "hint": "留空沿用任务规划模型，再回退到 AstrBot 默认模型。仅在空闲或同行时使用。"
+  },
   "autonomy_mode": {
     "description": "自主决策模式",
     "type": "string",
@@ -125,15 +138,23 @@
     "labels": [
       "关闭（仅响应指令）",
       "智能同行（跟随/护卫时自主协同）",
-      "自由生存（空闲时自主发育、做装备、通关）"
+      "自由生存（空闲时采集、合成和装备）"
     ],
-    "hint": "开启后爱丽丝会在空闲或跟随时自主判断打怪、避险、采集、做装备并穿戴；玩家发指令时永远优先打断。"
+    "hint": "跟随时协助队友，或在自由生存下独自行动。玩家安排的任务优先。聊天中临时切换只对本次连接有效。"
   },
   "autonomy_interval": {
     "description": "自主决策间隔（秒）",
     "type": "int",
     "default": 35,
-    "hint": "每次自主思考的最小间隔（至少 15 秒），避免频繁消耗模型额度。"
+    "hint": "空闲时每隔多少秒考虑下一步。数字越小，模型调用可能越频繁。",
+    "min": 1
+  },
+  "scene_interval": {
+    "description": "主动搭话间隔（秒）",
+    "type": "int",
+    "default": -1,
+    "min": -1,
+    "hint": "-1 按自然或活跃模式决定间隔，0 取消场景间隔，正整数指定秒数。只在一起经历事件时考虑开口。玩家先说话时会让你说完。"
   },
   "scene_calls_hour": {
     "description": "每小时主动发言模型调用上限",
@@ -155,22 +176,22 @@
     "description": "游戏公屏接话时间（秒）",
     "type": "int",
     "default": 60,
-    "hint": "点名后，同一名绑定玩家可在窗口内继续说话。0 关闭。",
+    "hint": "同一个人接着聊时重新计时，超过这段时间再叫名字。0 关闭。",
     "min": 0
   },
   "followup_turns": {
     "description": "公屏免点名接话次数",
     "type": "int",
     "default": 3,
-    "hint": "仅接同一人的话。其他人插话、停下或对话结束会提前关闭窗口。0 关闭。",
-    "min": 0
+    "hint": "-1 不限轮数，0 关闭，正整数自定次数。其他人插话、停下或结束聊天会提前关闭窗口。",
+    "min": -1
   },
   "plan_provider": {
     "description": "任务规划模型",
     "type": "string",
     "default": "",
     "_special": "select_provider",
-    "hint": "留空跟随当前会话的聊天模型。"
+    "hint": "留空跟随当前会话的聊天模型。访客没有 QQ 会话，用 AstrBot 默认模型。"
   },
   "build_provider": {
     "description": "建筑设计模型",
@@ -256,7 +277,7 @@
     "description": "允许受限的游戏指令",
     "type": "bool",
     "default": false,
-    "hint": "仅允许 AstrBot 管理员主动发送或确认指定模板。请遵守服规。"
+    "hint": "仅允许 AstrBot 管理员主动发送或确认指令建议。请遵守服规。"
   },
   "command_mode": {
     "description": "指令过滤模式",
@@ -270,13 +291,13 @@
       "白名单（仅允许名单内指令）",
       "黑名单（禁止名单内指令）"
     ],
-    "hint": "配合下方指令名单使用；无论选哪种模式，名单留空时均全部放行。"
+    "hint": "两种模式下，名单留空都会放行所有指令名。"
   },
   "command_types": {
     "description": "指令名单（留空则全开）",
     "type": "string",
     "default": "",
-    "hint": "逗号分隔指令名（不含斜杠），如 time,weather 或 stop,ban；留空表示不限制，允许所有指令。"
+    "hint": "逗号分隔指令名（不含斜杠），如 time,weather 或 stop,ban。留空时不限制指令名。"
   },
   "auto_defend": {
     "description": "自动近身防御",
@@ -294,6 +315,13 @@
     "default": 7,
     "min": 1,
     "hint": "默认 7 点。原版满血为 20 点，模组服可按实际血量调整。"
+  },
+  "follow_memory": {
+    "description": "跟丢后等候时间（秒）",
+    "type": "int",
+    "default": 90,
+    "min": 0,
+    "hint": "目标仍在线时，先赶到最后看见他的位置，再等他回来。0 表示一直等，过期的位置不会继续追踪。"
   },
   "follow_distance": {
     "description": "跟随间距",
@@ -314,7 +342,7 @@
     "type": "int",
     "default": 160,
     "min": 1,
-    "hint": "默认 160 块。模型图纸须符合 12 × 12 × 6 的尺寸要求，施工指令还受服务器规则约束。"
+    "hint": "默认 160 块。按每张图纸实际放置的方块数计算，可调高。大型建筑还需考虑地形、材料、落脚点和模型输出长度。"
   },
   "report_tasks": {
     "description": "回报任务结果",

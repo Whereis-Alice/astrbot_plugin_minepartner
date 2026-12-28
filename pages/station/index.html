@@ -58,25 +58,25 @@
     </div>
   </section>
   <section id="chat" hidden>
-    <h1>会话与角色</h1><p>同一世界仅允许一个公开群同时启用。QQ 私聊只与绑定玩家的游戏私信互通。</p>
+    <h1>会话与角色</h1><p>其他玩家在游戏里可以直接点名或私信聊天。要同步 QQ、认出同一个人或安排任务，再按下面三步配对。每个世界同时启用一个公开群。</p>
     <article class="card"><h2><i data-icon="chat"></i>连接 QQ 与游戏</h2>
       <div class="steps"><div><b>01　申请接入</b><p>在目标群或私聊发送 <code>/mp apply</code>，然后在这里审批。</p></div><div><b>02　验证身份</b><p>双方在线后发送 <code>/mp bind 游戏名</code>，用游戏私信中的验证码在原会话确认。</p></div><div><b>03　一起出发</b><p>照常和角色说「过来陪我一会儿」。在游戏里可以喊人设名或游戏名。</p></div></div>
     </article>
     <div id="requests"></div><div id="rooms" class="stack"></div>
   </section>
   <section id="brain" hidden>
-    <h1>人设与模型</h1><p>QQ 自然聊天沿用当前会话的人设和模型。游戏对话、独立规划和建筑设计可分别配置。</p>
+    <h1>人设与模型</h1><p>QQ 自然聊天沿用当前会话的人设和模型。游戏对话、自主决策、任务规划和建筑设计可分别配置。</p>
     <div class="split settings"><div class="stack"><article class="card"><h2><i data-icon="spark"></i>角色与称呼</h2><form id="brainForm" class="fields"></form></article>
         <article class="card"><div class="row between"><h2>本次运行 · 插件直调</h2><button class="link" data-nav="report">历史用量 <i data-icon="arrow"></i></button></div><div id="modelUsage"></div></article></div>
       <aside class="stack"><article class="card"><div class="row between"><h2>聊天工具</h2><small id="registered"></small></div>
         <p id="toolStatus"></p><div id="tools"></div>
-        <p>绑定后，照常在 QQ 问「你还有面包吗？有就给我两块」。模型可以先查背包，再把面包带给你。</p>
+        <p>公屏叫角色的名字，或在游戏里发私信，其他玩家也能直接聊天。访客不能控制角色。</p><p>绑定后，照常在 QQ 问「你还有面包吗？有就给我两块」。模型可以先查背包，再把面包带给你。</p>
         <p>这里显示 AstrBot 的全局注册状态和调用次数。若人设指定了工具列表，请勾选需要的工具，并使用支持工具调用的模型。</p>
       </article><article class="card"><h2>一起玩时</h2><div id="social"></div>
           <p>自然模式会在重逢、战斗平息、脱险、钻石增加、完工和入夜时考虑开口。活跃模式还会留意天亮、下雨和长途同行。角色可以选择沉默。</p>
           <p>公屏点名后可以接着聊。角色主动搭话后，直接接话只聊天。要安排动作，再喊一次人设名或游戏名。</p>
           <p>在绑定会话发 <code>/mp 陪伴 安静</code> 暂停主动发言与免点名接话，<code>/mp 陪伴 默认</code> 恢复。紧急避险一直由本地处理。</p>
-        </article><article class="card"><h2>怎样节省 Token</h2><p>跟随、护卫、吃饭和避险都在游戏引擎里执行。明确的 <code>/mp</code> 动作和内置蓝图可在本地执行。</p><p>角色对话可用轻量模型，建造和纠错可选更强的模型。绑定后发 <code>/mp 台词 开启</code>，一次生成六句人设台词，跟随和遇险时本地使用。发送 <code>/mp 台词 关闭</code> 即可清除。</p><p>预算统计只覆盖插件直接调用。AstrBot 自身的普通聊天和原生工具调用由宿主管理。</p></article></aside></div>
+        </article><article class="card"><h2>怎样节省 Token</h2><p>跟随、护卫、吃饭和避险都在游戏引擎里执行。明确的 <code>/mp</code> 动作和内置蓝图可在本地执行。</p><p>角色对话可用轻量模型，建造和纠错可选更强的模型。绑定后发 <code>/mp 台词 开启</code>，一次生成六句人设台词，跟随和遇险时本地使用。发送 <code>/mp 台词 关闭</code> 即可清除。</p><p>小时限额只管插件直调。「用量」还会单列使用游戏工具的 QQ 对话回合。</p></article></aside></div>
   </section>
   <section id="report" hidden>
     <div class="heading"><div><h1>Token 用量</h1><p id="period">按北京时间汇总所有服务器</p></div>
@@ -116,11 +116,11 @@
   <section id="build" hidden><h1>建筑蓝图</h1><p>坐标为图纸西北角的底层起点。生存模式先检查材料，遇到障碍会停下，保留已有方块。</p>
     <div class="split settings"><article class="card"><div class="row actions" id="templates"></div><div class="stage"><canvas id="preview" width="760" height="500" aria-label="建筑等距预览"></canvas></div><div class="row between"><span id="size"></span><button id="rotateView"><i data-icon="rotate"></i>旋转视角</button></div><div class="slice"><label for="layers" id="sliceTitle">显示全部楼层</label><input type="range" id="layers" min="1" max="4" value="4" step="1" aria-labelledby="sliceTitle"></div></article>
     <aside class="stack"><article class="card"><h2 id="templateName"></h2><div id="cost"></div><button id="prepare" type="button" disabled>用背包材料备料</button><form id="construct"><label>起点坐标 · X Y Z<input id="origin" placeholder="留空使用旅伴南侧 3 格" autocomplete="off"></label><button class="solid" id="startBuild">检查工地</button></form><button id="resumeBuild" type="button" hidden>继续施工</button></article>
-    <article class="card"><h2>定制建筑</h2><p>在已授权会话发送 <code>/mp design 建一个有窗户的木屋</code>。模型可设计 12 × 12 × 6 以内的分层图纸。</p><p>会话发起的施工中断后，由原发起人发送 <code>/mp resume</code>。从面板开工的项目可在这里原地续建。</p></article></aside></div>
+    <article class="card"><h2>定制建筑</h2><p>在已授权会话发送 <code>/mp design 建一个有窗户的木屋</code>。模型会按方块预算设计分层图纸。大工程请分段施工，给旅伴留足材料和落脚点。</p><p>会话发起的施工中断后，由原发起人发送 <code>/mp resume</code>。从面板开工的项目可在这里原地续建。</p></article></aside></div>
   </section>
   <section id="rules" hidden><h1>行动设置</h1><p>这些限制由插件与游戏引擎共同检查。更改引擎选项前请先离开游戏。</p>
     <div class="split settings"><article class="card"><h2><i data-icon="shield"></i>本地反应与权限</h2><form id="rulesForm" class="fields"></form></article>
-    <aside class="stack"><article class="card"><h2>遇到危险时</h2><p>急停会清空队列并暂停跟随与自动反应，新行动可恢复。需要留在原地并继续防御时用 <code>/mp stay</code>。</p><p>护卫优先保护身边的队友，避开苦力怕和监守者。队友挡住攻击路线时会停手。<code>/mp 脱战</code> 改为普通跟随，20 秒内不还击。</p><p>在转角走散时，旅伴会先去最后见面的位置找你。仍看不到你时会等待 90 秒。使用 <code>/mp recall 工作台</code> 查询见过的地点，旧位置会标注时间。</p></article><article class="card"><h2>管理员指令</h2><p>默认关闭。只开放你明确授权的指令类型，游戏账号仍需对应的服务器权限。不会向模型提供控制台或执行任意代码的能力。</p></article></aside></div>
+    <aside class="stack"><article class="card"><h2>遇到危险时</h2><p>急停会清空队列并暂停跟随与自动反应，新行动可恢复。需要留在原地并继续防御时用 <code>/mp stay</code>。</p><p>护卫优先保护身边的队友，避开苦力怕和监守者。队友挡住攻击路线时会停手。<code>/mp 脱战</code> 改为普通跟随，20 秒内不还击。</p><p>在转角走散时，旅伴会先去最后见面的位置找你。仍看不到你时默认等 90 秒，可以自定时长或设为 0 一直等。使用 <code>/mp recall 工作台</code> 查询见过的地点，旧位置会标注时间。</p></article><article class="card"><h2>管理员指令</h2><p>默认关闭。启用后按名单过滤，留空会放行所有指令。游戏账号仍需对应的服务器权限。不会向模型提供控制台或执行任意代码的能力。</p></article></aside></div>
   </section>
   <footer><span>方块旅伴　·　源码 <code>/mp source</code></span><span id="fresh"></span></footer>
 </main>

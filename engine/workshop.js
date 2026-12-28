@@ -41,7 +41,7 @@ function optionsFor (bot, name, stock = inventory(bot)) {
 // Generic planks may span several ordinary log species. Stick to a known one-log
 // recipe for each species, never spending stripped logs, wood blocks or rare stems.
 function plankPlan (bot, count) {
-  ensure(Number.isSafeInteger(count) && count > 0 && count <= 64, '木板数量应为1–64')
+  ensure(Number.isSafeInteger(count) && count > 0, '木板数量应为正整数')
   const stock = inventory(bot)
   const steps = []
   let batches = Math.ceil(count / 4)
@@ -76,7 +76,7 @@ function demand (bot, order, make = false, chain = true, initial = inventory(bot
     for (const recipe of options(name)) {
       const times = Math.ceil(n / recipe.result.count)
       const count = times * recipe.result.count
-      if (count > 64) continue
+      if (!Number.isSafeInteger(count)) continue
       const inputs = recipe.delta.filter(i => i.count < 0)
       if (!inputs.length) continue
       const next = { ...base }, costs = {}, path = []
@@ -110,7 +110,7 @@ function demand (bot, order, make = false, chain = true, initial = inventory(bot
   }
   for (const [key, val] of Object.entries(order)) {
     ensure(ITEM.test(key) && !FORBIDDEN.test(key) && Object.hasOwn(bot.registry.itemsByName, key) &&
-      Number.isSafeInteger(val) && val > 0 && val <= (make ? 64 : 512), '物品或数量无效')
+      Number.isSafeInteger(val) && val > 0, '物品或数量无效')
     reserved[key] = make ? 0 : Math.min(val, stock[key] || 0)
     stock[key] = (stock[key] || 0) - reserved[key]
   }

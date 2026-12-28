@@ -138,7 +138,7 @@ function query (bot, cfg, args) {
         blocks.push([block.name, ...tuple(pos)])
       }
     }
-    return { entities, blocks: blocks.slice(0, 8), remembered: recall(bot).filter(r => !r.visible).slice(0, 3) }
+    return { entities, blocks: blocks.slice(0, 8), equipment: query(bot, cfg, { op: 'equipment' }), remembered: recall(bot).filter(r => !r.visible).slice(0, 3) }
   }
   if (args.op === 'players') return Object.values(bot.players).slice(0, 80).map(p => p.username)
   if (args.op === 'locatePlayer') {
@@ -322,7 +322,7 @@ class Skills {
     const tree = s.item === 'logs'
     const names = tree ? treeLogs : [s.item]
     const ids = names.map(name => b.registry.blocksByName[name]?.id).filter(id => id > 0)
-    ensure(this.cfg.allow_dig && Number.isSafeInteger(s.count) && s.count > 0 && s.count <= 32, '采掘未授权或数量不在1–32之间')
+    ensure(this.cfg.allow_dig && Number.isSafeInteger(s.count) && s.count > 0, '采掘未授权或数量无效')
     ensure(ids.length, '请指定要采集的方块 ID')
     const skip = new Set()
     const gathered = new Map()
@@ -675,7 +675,7 @@ class Skills {
     this.check()
     const b = this.bot
     if (s.item != null) ensure(ITEM.test(s.item) && !Object.hasOwn(Object.prototype, s.item), '无效物品')
-    if (s.count != null) ensure(Number.isSafeInteger(s.count) && s.count > 0 && s.count <= 64, '数量越界')
+    if (s.count != null) ensure(Number.isSafeInteger(s.count) && s.count > 0 && (s.op !== 'smelt' || s.count <= 64), '数量越界')
     if (s.pos) checkPoint(b, this.cfg, s.pos)
     if (['contents', 'store', 'take', 'smelt', 'use', 'interact', 'activate'].includes(s.op)) ensure(this.cfg.allow_storage, '交互已关闭')
     switch (s.op) {
@@ -690,8 +690,14 @@ class Skills {
       }
       case 'face': await this.wait(b.lookAt(new Vec3(...s.pos).offset(0.5, 0.5, 0.5), false)); return '看向 ' + s.pos.join(' ')
       case 'wait':
-        ensure(Number.isInteger(s.seconds) && s.seconds > 0 && s.seconds <= 10, '等待时间限 1–10 秒')
-        await this.wait(sleep(s.seconds * 1000)); return '等待结束'
+        ensure(Number.isSafeInteger(s.seconds) && s.seconds > 0, '等待时间应为正整数秒')
+        for (let left = s.seconds; left > 0; left -= 60) {
+          this.check()
+          await require('node:timers/promises').setTimeout(Math.min(left, 60) * 1000, undefined, { signal: this.signal })
+          this.check()
+          this.owner.progress(s.seconds - Math.max(0, left - 60), s.seconds, '等待')
+        }
+        return '等待结束'
       case 'disengage':
         this.owner.peaceUntil = Date.now() + 20000
         if (this.owner.escort?.mode === 'guard') this.owner.escort.mode = 'follow'
@@ -780,7 +786,7 @@ class Skills {
         return '收竿了'
       }
       case 'retreat': return this.owner.retreat(this)
-      case 'attack': case 'clear': return this.owner.fight(this, s)
+      case 'attack': case 'clear': case 'hunt': return this.owner.fight(this, s)
       case 'dance': {
         for (let i = 0; i < 6; i++) {
           this.check()

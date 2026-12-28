@@ -34,7 +34,7 @@ SIMPLE = {
     "gear",
 }
 BUILDS = {"cabin", "bridge", "tower", "camp", "pavilion", "wall"}
-OPS = PLAYER | ITEMS | POINT | SIMPLE | {"command", "return", "prepare", "clear", "wait"}
+OPS = PLAYER | ITEMS | POINT | SIMPLE | {"command", "return", "prepare", "clear", "hunt", "wait"}
 MOBS = {
     "僵尸": "zombie",
     "骷髅": "skeleton",
@@ -50,6 +50,17 @@ MOBS = {
     "幻翼": "phantom",
     "苦力怕": "creeper",
     "监守者": "warden",
+}
+PREY = {
+    "猪": "pig",
+    "牛": "cow",
+    "羊": "sheep",
+    "鸡": "chicken",
+    "兔子": "rabbit",
+    "兔": "rabbit",
+    "哞菇": "mooshroom",
+    "蘑菇牛": "mooshroom",
+    "疣猪兽": "hoglin",
 }
 HOSTILES = set(
     (
@@ -287,23 +298,23 @@ def design(value: Any, limit: int) -> dict:
     palette, layers = value.get("palette"), value.get("layers")
     if (
         not isinstance(palette, dict)
-        or not 1 <= len(palette) <= 8
-        or not all(isinstance(k, str) and re.fullmatch("[A-H]", k) for k in palette)
+        or not palette
+        or not all(isinstance(k, str) and re.fullmatch("[A-Z]", k) for k in palette)
     ):
-        raise Refused("调色板仅支持 A 到 H。")
+        raise Refused("调色板请使用 A 到 Z 的单个大写字母。")
     palette = {k: material(v) for k, v in palette.items()}
-    if not isinstance(layers, list) or not 1 <= len(layers) <= 6:
-        raise Refused("蓝图需 1–6 层，从地面向上排列。")
+    if not isinstance(layers, list) or not layers:
+        raise Refused("蓝图至少要有一层，从地面向上排列。")
     count, width, depth = 0, None, None
     for layer in layers:
-        if not isinstance(layer, list) or not 1 <= len(layer) <= 12:
-            raise Refused("每层应含 1–12 行。")
+        if not isinstance(layer, list) or not layer:
+            raise Refused("每层至少要有一行。")
         depth = depth or len(layer)
         if len(layer) != depth:
             raise Refused("每层的行数应相同。")
         for row in layer:
-            if not isinstance(row, str) or not 1 <= len(row) <= 12 or set(row) - set(palette) - {"."}:
-                raise Refused("每行 1–12 格，仅使用调色板字符和英文句点。")
+            if not isinstance(row, str) or not row or set(row) - set(palette) - {"."}:
+                raise Refused("每行至少有一格，仅使用调色板字符和英文句点。")
             width = width or len(row)
             if len(row) != width:
                 raise Refused("每一行的宽度应相同。")
@@ -316,26 +327,31 @@ def design(value: Any, limit: int) -> dict:
 def command(text: Any, cfg: Settings, admin: bool) -> str:
     if not cfg.allow_commands or not admin:
         raise Refused("游戏指令需管理员启用且由 QQ 管理员明确发起。")
-    if not isinstance(text, str) or not text.strip() or len(text) > 220 or any(c in text for c in ("\r", "\n")):
+    if not isinstance(text, str) or len(text) > 220 or re.search(r"[\x00-\x1f\x7f]", text):
         raise Refused("指令格式无效。")
-    t = " ".join(text.lstrip("/").split())
-    parts = t.split()
-    if not parts:
-        raise Refused("指令不能为空。")
-    verb = parts[0].lower()
+    line = text.strip().lstrip("/").strip()
+    verb = line.split(maxsplit=1)[0].lower() if line else ""
+    if not re.fullmatch(r"(?:[a-z0-9_.-]+:)?[a-z0-9_.-]+", verb):
+        raise Refused("指令名无效。")
+    name = verb.rpartition(":")[2]
     entries = {c.lower() for c in cfg.commands}
     if entries:
-        if cfg.command_mode == "whitelist" and verb not in entries:
+        if cfg.command_mode == "whitelist" and not (
+            verb in entries or (verb.startswith("minecraft:") and name in entries)
+        ):
             raise Refused(f"指令 {verb} 不在白名单内。")
-        if cfg.command_mode == "blacklist" and verb in entries:
+        if cfg.command_mode == "blacklist" and (verb in entries or name in entries):
             raise Refused(f"指令 {verb} 已被黑名单禁止。")
-    return t
+    if name in ("setblock", "fill") and not cfg.allow_build:
+        raise Refused("已关闭建造。")
+    return line
+
 
 def validate(
     actions: Any, cfg: Settings, state: dict, me: str = "", admin: bool = False, marks: dict | None = None
 ) -> list[dict]:
-    if not isinstance(actions, list) or not 1 <= len(actions) <= 8:
-        raise Refused("一次可以安排 1–8 个动作。")
+    if not isinstance(actions, list) or not actions:
+        raise Refused("请安排至少一个动作。")
     out = []
     for a in actions:
         if not isinstance(a, dict) or not isinstance(a.get("op"), str) or a["op"] not in OPS:
@@ -360,10 +376,15 @@ def validate(
                 if not cfg.allow_build:
                     raise Refused("放置工作台需要建造权限。")
                 step["bench"] = True
-        if op == "clear":
-            step["count"] = integer(a.get("count", 3), 1, 5)
+        if op in ("clear", "hunt"):
+            step["count"] = integer(a.get("count", 1 if op == "hunt" else 3), 1, 999999999)
+        if op == "hunt":
+            mob = material(PREY.get(str(a.get("mob")), a.get("mob")))
+            if mob not in PREY.values():
+                raise Refused("请指定猎物，例如 hunt cow 2。")
+            step["mob"] = mob
         if op == "wait":
-            step["seconds"] = integer(a.get("seconds", 1), 1, 10)
+            step["seconds"] = integer(a.get("seconds", 1), 1, 999999999)
         if op in ("attack", "clear") and a.get("mob"):
             mob = material(MOBS.get(str(a["mob"]), a["mob"]))
             if mob not in HOSTILES:
@@ -380,7 +401,7 @@ def validate(
         if op in ITEMS:
             step["item"] = target_item(op, a.get("item"))
         if op in COUNT:
-            step["count"] = integer(a.get("count", 1), 1, 32 if op == "collect" else 64)
+            step["count"] = integer(a.get("count", 1), 1, 64 if op == "smelt" else 999999999)
         if op in POINT and (op not in ("build", "design") or a.get("pos") is not None):
             step["pos"] = position(a.get("pos"), cfg, state)
         if op in ("build", "prepare"):
@@ -401,8 +422,6 @@ def validate(
         if op == "command":
             step["text"] = command(a.get("text"), cfg, admin)
         out.append(step)
-    if sum(s["op"] in ("build", "design") for s in out) > 1:
-        raise Refused("一次只安排一座建筑。")
     return out
 
 
@@ -421,12 +440,12 @@ def local(text: str) -> dict | None:
         return {"op": "needs", "recent": True}
     if m := re.fullmatch(
         rf"(?:帮我看看|我想|咱们|我们)?(?:做|制作|合成|搭|建|盖|造)?\s*"
-        rf"(\d{{1,2}}|[一二两三四五六七八九十])?\s*(?:个|把|根|块|本|张|座|间)?\s*"
+        rf"(\d{{1,9}}|[一二两三四五六七八九十])?\s*(?:个|把|根|块|本|张|座|间)?\s*"
         rf"([\w]{{1,56}}?)[,，\s]*(?:{MISSING})",
         question,
     ):
         qty, item = m.groups()
-        count = integer(NUMBERS.get(qty, qty or 1), 1, 64)
+        count = integer(NUMBERS.get(qty, qty or 1), 1, 999999999)
         if item in STRUCTURES or item in BUILDS:
             if count == 1:
                 return {"op": "supplies", "item": STRUCTURES.get(item, item)}
@@ -434,7 +453,7 @@ def local(text: str) -> dict | None:
         if item in MATERIAL or ITEM.fullmatch(item):
             return {"op": "needs", "item": target_item("needs", item), "count": count}
     if m := re.fullmatch(
-        r"(?:帮我|给我)?(?:做|制作)\s*(\d{1,2}|[一二两三四五六七八九十])?\s*(?:个|把|本|根|块|张)?\s*([\w]{1,56})",
+        r"(?:帮我|给我)?(?:做|制作)\s*(\d{1,9}|[一二两三四五六七八九十])?\s*(?:个|把|本|根|块|张)?\s*([\w]{1,56})",
         text,
     ):
         qty, item = m.groups()
@@ -442,8 +461,17 @@ def local(text: str) -> dict | None:
             return {
                 "op": "make",
                 "item": target_item("make", item),
-                "count": integer(NUMBERS.get(qty, qty or 1), 1, 64),
+                "count": integer(NUMBERS.get(qty, qty or 1), 1, 999999999),
             }
+    if m := re.fullmatch(
+        r"(?:请|帮我|去)?(?:打猎|狩猎|猎杀|猎|打|杀)\s*(\d+|[一二两三四五六七八九十])?\s*(?:只|头)?\s*([\u4e00-\u9fff]+)",
+        text,
+    ):
+        qty, mob = m.groups()
+        if mob in PREY:
+            return {"op": "hunt", "mob": PREY[mob], "count": NUMBERS.get(qty, qty or 1)}
+        if mob in MOBS:
+            return {"op": "clear" if qty else "attack", "mob": MOBS[mob], "count": NUMBERS.get(qty, qty or 1)}
     text = ALIASES.get(text, text)
     if m := re.fullmatch(r"(跟随|跟着|保护|护卫|看向|去找)\s*([A-Za-z0-9_]{1,16})", text):
         op = {
@@ -462,7 +490,7 @@ def local(text: str) -> dict | None:
         if m[2] in MATERIAL or ITEM.fullmatch(m[2]):
             return {"op": op, "item": material(m[2])}
     match = re.fullmatch(
-        r"(?:帮我)?(挖|采集|砍|合成|给我|存入|取出|烧炼)\s*(\d{1,2}|[一二两三四五六七八九十])?\s*(?:个|块|根|份|颗|把)?\s*([a-zA-Z_]+|[\u4e00-\u9fff]{1,8})",
+        r"(?:帮我)?(挖|采集|砍|合成|给我|存入|取出|烧炼)\s*(\d{1,9}|[一二两三四五六七八九十])?\s*(?:个|块|根|份|颗|把)?\s*([a-zA-Z_]+|[\u4e00-\u9fff]{1,8})",
         text,
     )
     if match:
@@ -476,6 +504,8 @@ def local(text: str) -> dict | None:
     text = re.sub(r"^(?:去|前往|走到|到)\s*(?=-?\d)", "go ", text)
     op, *args = text.split()
     op = op.lower()
+    if op == "hunt" and len(args) in (1, 2):
+        return {"op": op, "mob": args[0], "count": args[1] if len(args) == 2 else 1}
     if op == "attack" and len(args) == 1:
         return {"op": op, "mob": args[0]}
     if op == "wait" and len(args) == 1:
@@ -486,7 +516,7 @@ def local(text: str) -> dict | None:
         return {
             "op": op,
             "item": target_item(op, args[0]),
-            "count": integer(args[1] if len(args) > 1 else 1, 1, 64),
+            "count": integer(args[1] if len(args) > 1 else 1, 1, 999999999),
         }
     if op == "block" and len(args) == 3:
         return {"op": op, "pos": args}
@@ -532,9 +562,7 @@ def local(text: str) -> dict | None:
 def local_plan(text: str) -> list[dict] | None:
     """Accept only complete sequences of literal actions. Never run a partial match."""
     body = text.strip()
-    if len(body) > 600:
-        return None
-    parts = re.split(r"\s*(?:->|→|[，,、]?\s*(?:然后再?|接着|最后|再))\s*", body)
+    parts = re.split(r"->|→|然后再?|接着|最后|再", body)
     if len(parts) < 2:
         return None
     parts[0] = parts[0].removeprefix("先").strip()
@@ -546,15 +574,11 @@ def local_plan(text: str) -> list[dict] | None:
         if step["op"] in QUERIES | {"command", "stop", "stay"}:
             raise Refused("查询、游戏指令或停止需要单独发送，未执行这组动作。")
         steps.append(step)
-    if len(steps) > 8:
-        raise Refused("最多连续安排 8 个动作。")
     return steps
 
 
 def decode(text: str) -> dict:
     text = re.sub(r"^\x60{3}(?:json)?\s*|\s*\x60{3}$", "", str(text).strip(), flags=re.IGNORECASE).strip()
-    if len(text) > 14000:
-        raise Refused("模型的计划过长。")
     try:
         data = json.loads(text)
     except (ValueError, RecursionError) as exc:

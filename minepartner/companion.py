@@ -38,6 +38,18 @@ QUIET = {"安静", "安静点", "先安静一会儿", "先别说话", "先别聊
 FINISH = {"先不聊了", "结束聊天", "回头聊", "不用回了", "先忙吧", "不用回复"}
 
 
+def addressed(text: str, *names: str) -> str | None:
+    for name in sorted(set(names) - {""}, key=len, reverse=True):
+        match = re.match(
+            r"^[@＠]?" + re.escape(name) + r"(?:[，,、：:\s!！?？。~～]+|(?=[\u4e00-\u9fff])|$)(.*)",
+            text,
+            re.IGNORECASE,
+        )
+        if match:
+            return match.group(1).strip() or "你好"
+    return None
+
+
 @dataclass(repr=False)
 class Voice:
     persona: tuple[str, str]
@@ -181,9 +193,12 @@ class Companion:
         if other or text.startswith(("/", "!", "#", "@", "＠")):
             self.windows.pop(peer.room, None)
             return None
-        w.left -= 1
-        if w.left <= 0:
+        if w.left > 0:
+            w.left -= 1
+        if w.left == 0:
             self.windows.pop(peer.room, None)
+        else:
+            w.until = time.monotonic() + self.s.cfg.followup_seconds
         self.stats["followup"] += 1
         return w
 
@@ -278,7 +293,11 @@ class Companion:
         if kind in EXTRA and not lively:
             return False
         key = (peer.room, kind)
-        if now - self.last_cue.get(key, -1e9) < (70 if local else 240 if lively else 480):
+        # A custom interval replaces both scene timers. No polling when it is zero.
+        scene_gap = repeat_gap = cfg.scene_interval
+        if scene_gap < 0:
+            scene_gap, repeat_gap = (50, 240) if lively else (105, 480)
+        if now - self.last_cue.get(key, -1e9) < (70 if local else repeat_gap):
             return False
         phrase = self._line(kind, data, voice)
         if local:
@@ -298,7 +317,7 @@ class Companion:
                 or "scene" in s.brain.busy
                 or self.pending
                 or not s.brain.can_call(scene=True)
-                or now - self.last_scene < (50 if lively else 105)
+                or now - self.last_scene < scene_gap
                 or now - self.last_alert < (10 if lively else 18)
                 or now - self.last_chat.get(peer.room, -1e9) < (7 if lively else 15)
             ):

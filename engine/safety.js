@@ -10,17 +10,6 @@ const HOSTILE = new Set(('zombie zombie_villager husk drowned skeleton bogged st
 const HUNTABLE = new Set(['pig', 'cow', 'sheep', 'chicken', 'rabbit', 'mooshroom', 'hoglin'])
 const FORBIDDEN = /(?:^|_)(?:tnt|fire|lava|water|command_block|bedrock|structure_block|jigsaw|barrier|portal|spawner|trial_spawner|end_crystal|spawn_egg|respawn_anchor|lightning_rod|sculk_shrieker|wither_skeleton_skull)(?:_|$)/
 const SENSITIVE = /(?:^|_)(?:chest|barrel|hopper|shulker_box|dispenser|dropper|crafter|beacon|furnace|brewing_stand|decorated_pot|vault|smoker|sign|bookshelf|spawner|bed|lectern|respawn_anchor|tnt|anvil|jukebox|lodestone|banner|budding_amethyst|end_portal_frame|bee_nest|beehive)(?:_|$)/
-const COMMANDS = {
-  time: /^time set (day|night|noon|midnight)$/,
-  weather: /^weather (clear|rain|thunder)$/,
-  tp: /^tp @s [A-Za-z0-9_]{1,16}$/,
-  give: /^give @s [a-z][a-z0-9_]{0,55} (?:[1-9]|[1-5][0-9]|6[0-4])$/,
-  gamemode: /^gamemode (creative|survival|adventure) @s$/,
-  skin: /^skin set [A-Za-z0-9_]{1,16}$/,
-  locate: /^locate (structure|biome) [a-z][a-z0-9_]{0,55}$/,
-  fill: /^fill(?: -?\d{1,8}){6} [a-z_]+ keep$/,
-  setblock: /^setblock(?: -?\d{1,8}){3} [a-z_]+ keep$/
-}
 
 function ensure (condition, reason) {
   if (!condition) throw new Error(reason)
@@ -30,7 +19,8 @@ function uuidOf (v) { return String(v || '').toLowerCase().replaceAll('-', '') }
 function clean (s, n = 180) {
   return String(s || '').replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/§./g, '').replace(/\s+/g, ' ').trim().slice(0, n)
 }
-function safeChat (bot, text, to, uuid) {
+function safeChat (bot, text, to, uuid, recipient) {
+  if (recipient) ensure(uuid && uuidOf(findPlayer(bot, recipient)?.uuid) === uuidOf(uuid), '对方已离线或身份不符')
   let body = clean(text, 180)
   ensure(body, '消息为空')
   if (to) {
@@ -69,15 +59,17 @@ function visible (bot, target) {
   return !!target?.isValid && clearRay(bot, target.position.offset(0, Math.min((target.height || 1.8) * 0.65, 1.45), 0))
 }
 function runCommand (bot, cfg, text, admin) {
-  const cleanText = String(text || '').replace(/^\/+/, '').trim()
-  const verb = cleanText.split(/\s+/)[0]?.toLowerCase() || ''
-  ensure(admin === true && cfg.allow_commands !== false && verb && !/[\r\n]/.test(cleanText), '指令未授权')
+  ensure(admin === true && cfg.allow_commands === true && typeof text === 'string' && text.length <= 220 && !/[\x00-\x1f\x7f]/.test(text), '指令未授权或格式无效')
+  const cleanText = text.trim().replace(/^\/+/, '').trim()
+  const verb = cleanText.split(/\s+/)[0].toLowerCase()
+  ensure(/^(?:[a-z0-9_.-]+:)?[a-z0-9_.-]+$/.test(verb), '指令名无效')
+  const name = verb.split(':').at(-1)
   const list = Array.isArray(cfg.commands) ? cfg.commands.map(c => String(c).trim().toLowerCase()).filter(Boolean) : []
-  const mode = cfg.command_mode === 'blacklist' ? 'blacklist' : 'whitelist'
-  if (list.length > 0) {
-    if (mode === 'whitelist') ensure(list.includes(verb), '指令不在白名单内')
-    if (mode === 'blacklist') ensure(!list.includes(verb), '指令已被黑名单禁止')
+  if (list.length) {
+    if (cfg.command_mode === 'blacklist') ensure(!list.includes(verb) && !list.includes(name), '指令已被黑名单禁止')
+    else ensure(list.includes(verb) || (verb.startsWith('minecraft:') && list.includes(name)), '指令不在白名单内')
   }
+  if (['fill', 'setblock'].includes(name)) ensure(cfg.allow_build, '已关闭建造')
   bot.chat('/' + cleanText)
 }
 

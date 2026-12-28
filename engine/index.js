@@ -87,9 +87,9 @@ function connect (args) {
 function say (args) {
   ensure(outbox.length < 14, '游戏消息队列已满')
   ensure(typeof args.text === 'string' && args.text.trim() && (args.to == null || validName(args.to)), '消息或目标无效')
-  if (args.to) {
+  if (args.to || args.recipient) {
     const { findPlayer, uuidOf } = require('./safety')
-    ensure(args.uuid && uuidOf(findPlayer(bot, args.to)?.uuid) === uuidOf(args.uuid), '私聊对象离线或 UUID 不匹配')
+    ensure(args.uuid && uuidOf(findPlayer(bot, args.to || args.recipient)?.uuid) === uuidOf(args.uuid), '对方离线或 UUID 不匹配')
   }
   outbox.push(args)
   flush()
@@ -98,7 +98,7 @@ function say (args) {
 function flush () {
   if (!controller?.ready || closing || !outbox.length || Date.now() - lastSend < 650) return
   const args = outbox.shift()
-  try { safeChat(bot, args.text, args.to, args.uuid); lastSend = Date.now() } catch (e) { emit('notice', { text: readable(e) }) }
+  try { safeChat(bot, args.text, args.to, args.uuid, args.recipient); lastSend = Date.now() } catch (e) { emit('notice', { text: readable(e) }) }
 }
 setInterval(flush, 150).unref()
 setInterval(() => { if (!closing) emit('ping', { t: Date.now() }) }, 20000).unref()
@@ -114,6 +114,10 @@ function handle (method, args) {
     return true
   }
   if (method === 'say') return say(args)
+  if (method === 'cancel_auto') {
+    if (controller.job?.autonomous && controller.job.id === args.id) { controller.cancel('已切换自主模式', false); controller.state() }
+    return true
+  }
   if (method === 'action') return controller.start(args)
   if (method === 'query') return require('./skills').query(bot, cfg, args)
   throw new Error('未知请求')

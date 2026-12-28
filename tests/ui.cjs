@@ -14,7 +14,9 @@ const reportRows = []
 for (let i = 6; i >= 0; i--) {
   const unit = [6, 3, 8, 2, 5, 7, 4][i]
   for (const [role, provider, model, count, per, cached] of [
-    ['game', '对话模型', 'Orchid-Chat', unit, 740, 310],
+    ['game', '对话模型', 'Orchid-Chat', unit - 2, 740, 310],
+    ['visitor', '对话模型', 'Orchid-Chat', 1, 740, 310],
+    ['autonomy', '任务模型', 'Forest-Plus', 1, 740, 310],
     ['native', 'QQ 主模型', 'Forest-Plus', 9 - unit, 1220, 470],
     ['plan', '任务模型', 'Forest-Plus', i % 3, 850, 150],
     ['scene', '轻量模型', 'Orchid-Mini', i % 2 + 1, 350, 180],
@@ -35,7 +37,7 @@ const mock = {
   state: {
     state: { online: false }, reason: '尚未连接', revision: 'abc', node: true, dependencies: true,
     rooms: [], pending: [], events: [], usage: { hour: 0, limit: 36, calls: {}, reported: 0, tokens: 0, today: {day: today.day, revision: 'empty', records: 0, reported: 0, total: 0} },
-    tools: ['query', 'action', 'combat', 'gather', 'craft', 'items', 'interact', 'build', 'say', 'propose'].map((name, i) => ({ name: 'minepartner_' + name, title: ['观察与配方', '同行与组合行动', '战斗与护卫', '采掘与农作', '合成', '装备与分享', '容器、熔炉与交互', '建造', '发言', '指令建议'][i], state: 'active', calls: 0 })),
+    tools: ['query', 'action', 'combat', 'gather', 'craft', 'items', 'interact', 'build', 'say', 'propose', 'session'].map((name, i) => ({ name: 'minepartner_' + name, title: ['观察与配方', '同行与组合行动', '战斗与护卫', '采掘与农作', '合成', '装备与分享', '容器、熔炉与交互', '建造', '发言', '指令建议', '进出游戏'][i], state: 'active', calls: 0 })),
     local: 0, thinking: 0, forwarded: 0, skipped: 0, login: {}
   },
   settings: { schema, templates, settings, revision: 'abc', profiles: {}, personas: ['示例人设'], providers: ['demo'] }
@@ -112,6 +114,8 @@ async function run () {
     await nav('report')
     await page.locator('[data-by="role"]').click()
     assert.match(await page.textContent('#tokenTable'), /主动发言判断/)
+    assert.match(await page.textContent('#tokenTable'), /自主决策/)
+    assert.match(await page.textContent('#tokenTable'), /MC 访客对话/)
     await page.locator('[data-by="day"]').click()
     assert.equal(await page.locator('#tokenTable tbody tr').count(), 7)
     await page.locator('[data-by="model"]').click()
@@ -161,8 +165,15 @@ async function run () {
     assert.equal(await page.isChecked('[name="native_snapshot"]'), false)
     assert.match(await page.textContent('#toolStatus'), /离线/)
     assert.match(await page.textContent('#tools'), /minepartner_action/)
-    assert.match(await page.textContent('#registered'), /10 \/ 10/)
+    assert.match(await page.textContent('#registered'), /11 \/ 11/)
     assert.match(await page.textContent('#tools'), /minepartner_craft/)
+    assert.match(await page.textContent('#tools'), /minepartner_session/)
+    assert.match(await page.textContent('[name="autonomy_provider"]'), /跟随任务规划/)
+    assert.equal(await page.isChecked('[name="visitor_chat"]'), true)
+    assert.equal(await page.getAttribute('[name="autonomy_interval"]', 'min'), '1')
+    await page.selectOption('[name="autonomy_provider"]', 'demo')
+    await page.fill('[name="autonomy_interval"]', '3')
+    await page.uncheck('[name="visitor_chat"]')
     assert.equal(await page.inputValue('[name="companion_mode"]'), 'natural')
     assert.match(await page.textContent('[name="scene_provider"]'), /跟随角色对话/)
     assert.equal(await page.inputValue('[name="followup_seconds"]'), '60')
@@ -173,6 +184,9 @@ async function run () {
     await page.fill('[name="scene_calls_hour"]', '6')
     await page.locator('#brainForm button[type="submit"]').click()
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.scene_calls_hour), 6)
+    assert.equal(await page.evaluate(() => window.actions.at(-1).settings.autonomy_interval), 3)
+    assert.equal(await page.evaluate(() => window.actions.at(-1).settings.visitor_chat), false)
+    assert.equal(await page.evaluate(() => window.actions.at(-1).settings.autonomy_provider), 'demo')
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.scene_provider), 'demo')
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.companion_mode), 'lively')
     await nav('server')

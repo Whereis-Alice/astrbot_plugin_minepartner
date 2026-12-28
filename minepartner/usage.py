@@ -15,7 +15,7 @@ from pathlib import Path
 BEIJING = timezone(timedelta(hours=8))
 DAYS = (1, 7, 30, 90)
 BUCKETS = 128
-ROLES = frozenset("scene lines command chat game plan build replan native".split())
+ROLES = frozenset("scene lines command chat game visitor autonomy plan build replan native".split())
 FIELDS = (
     "records reported total input cached output input_reports cache_reports output_reports "
     "total_only failed cancelled turns partial summaries"

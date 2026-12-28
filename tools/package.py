@@ -24,7 +24,7 @@ PLUGIN = """__init__.py main.py metadata.yaml requirements.txt _conf_schema.json
     .astrbot-plugin/i18n/zh-CN.json .astrbot-plugin/i18n/en-US.json
     minepartner/__init__.py minepartner/brain.py minepartner/companion.py minepartner/dashboard.py minepartner/engine.py
     minepartner/intent.py minepartner/native.py minepartner/rooms.py minepartner/service.py minepartner/settings.py
-    minepartner/usage.py
+    minepartner/usage.py minepartner/visitors.py
     pages/station/index.html pages/station/style.css pages/station/app.js pages/station/report.js pages/station/icon.png
     pages/station/scout.png pages/station/valley.png
     docs/deployment.md docs/commands.md docs/architecture.md docs/connector.md""".split()

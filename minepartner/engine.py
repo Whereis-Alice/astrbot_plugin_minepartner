@@ -153,7 +153,10 @@ class Engine:
         self.login = {}
         self.reason = clean(reason, 160) or "已断开"
         import logging
-        logging.getLogger("astrbot").warning(f"[minepartner] 引擎断开: {self.reason} (failures={self.failures})")
+
+        logging.getLogger("astrbot").warning(
+            f"[minepartner] 引擎断开: {self.reason} (failures={self.failures})"
+        )
         for fut in self.waiting.values():
             if not fut.done():
                 fut.set_exception(Refused("游戏连接已断开"))
@@ -318,6 +321,8 @@ class Engine:
             {"id": n, "method": method, "args": args}, ensure_ascii=False, separators=(",", ":")
         )
         try:
+            if len(payload.encode("utf-8")) >= 65000:
+                raise Refused("请求超出游戏连接器单条消息容量，请拆成几段执行。")
             async with asyncio.timeout(timeout):
                 async with self.write_lock:
                     if session != self.session or (

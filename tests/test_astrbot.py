@@ -157,8 +157,31 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         results = [r async for r in FunctionToolExecutor.execute(tool, context, **kwargs)]
         return results[0].content[0].text
 
+    async def test_session_mode_and_unlimited_tool_queries(self):
+        event = self.event("自己去生存吧，先看看背包")
+        self.approve(event)
+        svc = self.plugin.service
+        cfg = svc.cfg
+        req = self.request(event)
+        await self.plugin.extend_request(event, req)
+        self.assertIn(
+            "自由生存",
+            await self.invoke(req.func_tool.get_tool(self.m.SESSION), event, action="auto_survival"),
+        )
+        self.assertIs(svc.cfg, cfg)
+        self.assertEqual(cfg.autonomy_mode, "assist")
+        self.assertEqual(svc.autonomy_mode, "survival")
+        for _ in range(24):
+            self.assertIn("Scout", await self.plugin.minepartner_query(event, "status"))
+        self.assertIn(
+            "已安排", await self.invoke(req.func_tool.get_tool(self.m.COMBAT), event, action="hunt cow 2")
+        )
+        self.assertEqual(svc.job.actions, [{"op": "hunt", "mob": "cow", "count": 2}])
+        svc.reset({})
+        self.assertEqual(svc.autonomy_mode, "assist")
+
     async def test_registration_and_injection(self):
-        self.assertEqual(len(self.tools()), 10)
+        self.assertEqual(len(self.tools()), 11)
         self.assertEqual({t.name for t in self.tools()}, set(self.m.TOOLS))
         for tool in self.tools():
             self.assertEqual(len(tool.parameters["properties"]), 1)
@@ -179,15 +202,15 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("bread", req.system_prompt)
         self.assertNotIn("小方", req.system_prompt)
         self.assertIsNot(shared, req.func_tool)
-        self.assertEqual(len(shared.tools), 10)
-        self.assertEqual(len(req.func_tool.tools), 8)
+        self.assertEqual(len(shared.tools), 11)
+        self.assertEqual(len(req.func_tool.tools), 9)
         tool = req.func_tool.get_tool(self.m.QUERY)
         self.assertIs(tool, shared.get_tool(self.m.QUERY))
         self.assertIn("Scout", await self.invoke(tool, event, query="status"))
         self.assertIn("失效", await self.invoke(tool, self.event("伪造"), query="status"))
         await self.plugin.extend_request(event, req)
         self.assertEqual(req.system_prompt.count("[Minecraft Java]"), 1)
-        self.assertEqual(len(req.func_tool.tools), 8)
+        self.assertEqual(len(req.func_tool.tools), 9)
         self.assertIn(
             "已安排", await self.invoke(req.func_tool.get_tool(self.m.ACTION), event, action="come")
         )
@@ -430,7 +453,12 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(svc, "cfg", replace(svc.cfg, native_tool=False)):
             await hidden(event)
         with patch.object(svc.engine, "active", False):
-            await hidden(event)
+            offline = self.event("现在进游戏吧")
+            req = self.request(offline)
+            await self.plugin.extend_request(offline, req)
+            self.assertEqual([x.name for x in req.func_tool.tools], [self.m.SESSION])
+            self.assertIn("离线", await self.plugin.minepartner_session(offline, "status"))
+            self.assertIn("失效", await self.plugin.minepartner_action(offline, "follow"))
         missing = self.m.ProviderRequest(prompt="没有工具")
         await self.plugin.extend_request(event, missing)
         self.assertIsNone(missing.func_tool)
@@ -562,7 +590,7 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         tool = req.func_tool.get_tool(m.PROPOSE)
         for line in ["/", "////", "  ", "cmd time set day"]:
             answer = await self.invoke(tool, ev, command=line)
-            self.assertRegex(answer, "无效|为空|模板")
+            self.assertRegex(answer, "无效|为空|白名单")
             self.assertFalse(svc.proposals)
         self.assertIn("没有授权", await self.invoke(tool, ev, command="/fill 1 64 2 2 64 2 stone keep"))
         self.assertIn("尚未执行", await self.invoke(tool, ev, command="time set day"))

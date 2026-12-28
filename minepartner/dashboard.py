@@ -88,6 +88,8 @@ class Dashboard:
             ],
             "events": list(s.notes),
             "companion_mode": s.companion.mode(s.active_peer) if s.active_peer else s.cfg.companion_mode,
+            "autonomy_mode": s.autonomy_mode,
+            "autonomy_paused": s.auto_paused,
             "usage": {**s.brain.usage(), "social": dict(s.companion.stats), "today": s.ledger.overview()},
             "tools": [
                 {
@@ -178,7 +180,10 @@ class Dashboard:
             s.voices.clear()
         if old != cfg:
             s.companion.clear(forget=True)
+            s.visitors.clear()
         s.cfg = e.cfg = s.brain.cfg = cfg
+        if cfg.autonomy_mode != old.autonomy_mode or ("autonomy_mode" in raw and s.auto_override):
+            await s.change_autonomy(None)
         self.revision = secrets.token_hex(6)
         s.note("config", "已保存配置" + ("，已切换服务器的会话和地标" if changed_world else ""))
         return {"message": "配置已保存", "revision": self.revision}

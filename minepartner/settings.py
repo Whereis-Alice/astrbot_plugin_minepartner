@@ -54,10 +54,13 @@ class Settings:
     alias: str = ""
     persona: str = ""
     chat_provider: str = ""
+    visitor_chat: bool = True
+    autonomy_provider: str = ""
     scene_provider: str = ""
     companion_mode: str = "natural"
     autonomy_mode: str = "assist"
     autonomy_interval: int = 35
+    scene_interval: int = -1
     scene_calls_hour: int = 4
     followup_seconds: int = 60
     followup_turns: int = 3
@@ -83,6 +86,7 @@ class Settings:
     auto_eat: bool = True
     retreat_hp: int = 7
     follow_distance: int = 3
+    follow_memory: int = 90
     max_range: int = 160
     max_blocks: int = 160
     report_tasks: bool = True
@@ -96,7 +100,7 @@ class Settings:
             if type(val) is not type(default):
                 raise Refused(f"{k} 的类型不正确，请检查配置。")
             if isinstance(val, str):
-                if len(val) > 256 or any(ord(c) < 32 for c in val):
+                if (k != "command_types" and len(val) > 256) or any(ord(c) < 32 for c in val):
                     raise Refused(f"{k} 过长或包含控制字符。")
                 val = val.strip()
             fields[k] = val
@@ -113,23 +117,23 @@ class Settings:
             raise Refused("呼唤名可留空，或填写 1–32 个文字、数字、下划线、短横线或间隔号。")
         if cfg.autonomy_mode not in ("off", "assist", "survival"):
             raise Refused("自主决策模式请选择 off、assist 或 survival。")
-        if cfg.autonomy_interval < 15:
-            raise Refused("自主决策间隔至少为 15 秒。")
         if cfg.companion_mode not in ("quiet", "natural", "lively"):
             raise Refused("请选择安静、自然或活跃。")
         if cfg.view_distance not in ("tiny", "short", "normal"):
             raise Refused("请选择有效视距。")
         for key, minimum in MINIMUMS.items():
             if fields[key] < minimum:
+                if key == "scene_interval":
+                    raise Refused("主动搭话间隔可填 -1 跟随模式，0 不等待，或正整数秒数。")
                 if minimum == -1:
-                    raise Refused("每小时调用次数请填 -1（不限）、0（关闭）或正整数。")
+                    raise Refused("次数请填 -1（不限）、0（关闭）或正整数。")
                 raise Refused(f"{key} 须为不小于 {minimum} 的整数。")
         if cfg.port > 65535 or cfg.relay_port > 65535:
             raise Refused("网络端口不能超过 65535。")
         if cfg.command_mode not in ("whitelist", "blacklist"):
             raise Refused("指令过滤模式请选择 whitelist 或 blacklist。")
-        if any(not re.fullmatch(r"[a-zA-Z0-9_:-]{1,48}", c) for c in cfg.commands):
-            raise Refused("指令名单仅允许字母、数字、下划线、冒号和短横线，用逗号分隔。")
+        if any(not re.fullmatch(r"(?:[a-zA-Z0-9_.-]+:)?[a-zA-Z0-9_.-]+", c) for c in cfg.commands):
+            raise Refused("指令名单仅允许字母、数字、下划线、点、命名空间冒号和短横线，用逗号分隔。")
         return cfg
 
     @property
@@ -169,6 +173,7 @@ class Settings:
             "auto_eat",
             "retreat_hp",
             "follow_distance",
+            "follow_memory",
             "max_range",
             "max_blocks",
             "view_distance",
@@ -185,14 +190,17 @@ MINIMUMS = {
     "relay_port": 1024,
     "port": 1,
     "max_calls_hour": -1,
+    "scene_interval": -1,
     "scene_calls_hour": -1,
     "followup_seconds": 0,
-    "followup_turns": 0,
+    "followup_turns": -1,
     "max_reply_tokens": 1,
     "history_lines": 0,
     "memory_minutes": 1,
     "retreat_hp": 1,
     "follow_distance": 1,
+    "follow_memory": 0,
+    "autonomy_interval": 1,
     "max_range": 1,
     "max_blocks": 1,
 }

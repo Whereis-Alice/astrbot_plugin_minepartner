@@ -202,7 +202,7 @@ class MinePartner(Star):
 
     @filter.llm_tool(name=ACTION)
     async def minepartner_action(self, event: AstrMessageEvent, action: str = "") -> str:
-        """Minecraft 移动、表情或跨工具组合。例 come -> give bread 2 -> follow。每步都需对应工具授权，最多8步。
+        """Minecraft 移动、表情或跨工具组合。例 come -> give bread 2 -> follow。每步都需对应工具授权。
 
         Args:
             action(string): follow/come/look/wave [玩家]，默认本人。go/face x y z、return 地标、revisit 方块、wait 秒、jump/sleep/wake/ride/dismount/dance/stay/stop。
@@ -211,10 +211,10 @@ class MinePartner(Star):
 
     @filter.llm_tool(name=COMBAT)
     async def minepartner_combat(self, event: AstrMessageEvent, action: str = "") -> str:
-        """Minecraft 战斗与护卫，仅普通敌怪。遇苦力怕或监守者先避险。
+        """Minecraft 战斗、护卫与狩猎。普通战斗只攻击敌怪，明确要打猎时用 hunt。遇苦力怕或监守者先避险。
 
         Args:
-            action(string): guard [玩家]、attack [敌怪ID]、clear 数量1–5 [敌怪ID]、retreat 撤退、disengage 脱战。
+            action(string): guard [玩家]、attack [敌怪ID]、clear 数量 [敌怪ID]、hunt 猎物ID [数量]（如 hunt cow 2）、retreat 撤退、disengage 脱战。
         """
         return await self._tool(event, COMBAT, action)
 
@@ -232,7 +232,7 @@ class MinePartner(Star):
         """Minecraft 采掘与农作。
 
         Args:
-            action(string): collect 方块ID 数量1–32，未指定树种用 collect logs 3。dig x y z、tend 收割补种。
+            action(string): collect 方块ID 数量，未指定树种用 collect logs 3。dig x y z、tend 收割补种。
         """
         return await self._tool(event, GATHER, action)
 
@@ -277,7 +277,7 @@ class MinePartner(Star):
         """应管理员要求预览 Minecraft 指令。只生成建议，请原样告知本人确认方式，绝不代为确认。
 
         Args:
-            command(string): 一条已启用模板的指令，如 time set day 或 weather clear。
+            command(string): 一条符合指令名单的指令，如 time set day 或 weather clear。
         """
         return await self._tool(event, PROPOSE, command)
 
@@ -286,7 +286,7 @@ class MinePartner(Star):
         """控制自己加入或离开 Minecraft 服务器，或查看当前在线状态。
 
         Args:
-            action(string): connect（进游戏）、disconnect（退游戏）或 status（查看在线状态）。
+            action(string): connect（进游戏）、disconnect（退游戏）、status（查看在线状态）、auto_survival（自由生存）、auto_assist（智能同行）、auto_off（关闭自主）。
         """
         return await self._tool(event, SESSION, action)
 

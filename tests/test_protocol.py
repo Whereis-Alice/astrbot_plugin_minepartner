@@ -185,10 +185,8 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
                 await wait_for(lambda: any(k == "result" and d["id"] == "cabin" for k, d in self.events), 210)
                 finish = next(d for k, d in self.events if k == "result" and d["id"] == "cabin")
                 self.assertTrue(finish["ok"], finish["detail"])
+                self.assertFalse(any("dug" in p for p in self.packets), "construction must not dig shortcuts")
                 blocks = {p["pos"]: p["put"] for p in self.packets if "put" in p}
-                for p in self.packets:
-                    if "dug" in p:
-                        blocks.pop(p["dug"], None)
                 expected = {}
                 drawing = json.loads((ROOT / "blueprints.json").read_text("utf8"))["cabin"]
                 for y, layer in enumerate(drawing["layers"]):
@@ -588,6 +586,61 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
 
     def result_for(self, ident):
         return next((d for k, d in self.events if k == "result" and d["id"] == ident), None)
+
+    async def test_visitor_chat_vanilla_no_qq_12111(self):
+        await self._visitor_chat("1.21.11")
+
+    async def test_visitor_chat_vanilla_no_qq_1201(self):
+        await self._visitor_chat("1.20.1")
+
+    async def _visitor_chat(self, version):
+        server = self.server = await asyncio.create_subprocess_exec(
+            "node", "test/fixture.js", version, cwd=ROOT, stdin=-1, stdout=-1
+        )
+        self.addAsyncCleanup(self._finish, server)
+        reader = asyncio.create_task(self._reader(server))
+        self.addCleanup(reader.cancel)
+        await wait_for(lambda: self.packets, 20)
+        cfg = Settings(
+            host="127.0.0.1",
+            port=self.packets[0]["port"],
+            version=version,
+            reconnect=False,
+            username="Alice",
+            alias="爱丽丝",
+        )
+        replies = ["这边！", "我也觉得。", "私信收到。"]
+        model = AsyncMock(side_effect=[SimpleNamespace(role="assistant", completion_text=x) for x in replies])
+        ctx = SimpleNamespace(
+            llm_generate=model,
+            get_current_chat_provider_id=AsyncMock(return_value="actor"),
+            persona_manager=SimpleNamespace(
+                personas_v3=[],
+                get_default_persona_v3=AsyncMock(return_value={"name": "星光", "prompt": "test persona"}),
+            ),
+        )
+        send = AsyncMock()
+        svc = Service(ctx, cfg, self.home, send)
+        self.addAsyncCleanup(svc.shutdown)
+        await svc.initialize()
+        await svc.engine.start()
+        await wait_for(lambda: svc.engine.online, 20)
+        await self._inject("player", "无关对话")
+        await self._inject("player", "爱丽丝，听得到吗？")
+        await wait_for(lambda: any(x.get("public") == replies[0] for x in self.packets), 6)
+        await self._inject("player", "这里好漂亮")
+        await wait_for(lambda: any(x.get("public") == replies[1] for x in self.packets), 6)
+        await self._inject("dm", "不要跟别人说")
+        await wait_for(lambda: any(replies[2] in x.get("command", "") for x in self.packets), 6)
+        self.assertEqual([x["public"] for x in self.packets if "public" in x], replies[:2])
+        self.assertEqual(model.await_count, 3)
+        self.assertTrue(all(call.kwargs["chat_provider_id"] == "actor" for call in model.await_args_list))
+        self.assertTrue(all("test persona" in call.kwargs["system_prompt"] for call in model.await_args_list))
+        self.assertNotIn("无关对话", model.await_args_list[0].kwargs["prompt"])
+        self.assertNotIn("这里好漂亮", model.await_args_list[-1].kwargs["prompt"])
+        self.assertIn("这里好漂亮", model.await_args_list[1].kwargs["prompt"])
+        self.assertIsNone(svc.job)
+        send.assert_not_called()
 
     async def test_vanilla_without_bridge(self):
         e = await self.laboratory(version="1.21.1")

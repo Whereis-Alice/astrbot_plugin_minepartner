@@ -56,7 +56,7 @@ DOMAINS = {
         "wait",
         "face",
     },
-    COMBAT: {"guard", "attack", "clear", "retreat", "disengage"},
+    COMBAT: {"guard", "attack", "clear", "hunt", "retreat", "disengage"},
     ITEMS: {"pickup", "gear", "give", "equip", "eat", "fish"},
     INTERACT: {"store", "take", "smelt", "activate", "interact", "use", "contents"},
     GATHER: {"collect", "dig", "tend"},
@@ -65,10 +65,10 @@ DOMAINS = {
 }
 BY_OP = {op: tool for tool, ops in DOMAINS.items() for op in ops}
 HELP = {
-    ACTION: "follow/come/look/wave [玩家]，go/face x y z，return 地标，revisit 方块，wait 1–10秒，jump/dance/sleep/wake/ride/dismount/stay/stop。跨类用 -> 串联最多8步，每类须获授权。",
-    COMBAT: "guard [玩家] 守在身边，attack [敌怪ID] 限范围追击，clear 1–5 [敌怪ID]，disengage 脱战跟随，retreat 后撤。仅普通敌怪。",
+    ACTION: "follow/come/look/wave [玩家]，go/face x y z，return 地标，revisit 方块，wait 秒数，jump/dance/sleep/wake/ride/dismount/stay/stop。跨类用 -> 串联，每类须获授权。",
+    COMBAT: "guard [玩家] 守在身边，attack [敌怪ID] 限范围追击，clear 数量 [敌怪ID]，hunt 猎物ID [数量] 可选 pig/cow/sheep/chicken/rabbit/mooshroom/hoglin，disengage 脱战跟随，retreat 后撤。attack 和 clear 仅对敌怪。",
     CRAFT: "craft 物品 数量 直接做，make 物品 数量 自动做中间材料。先查 needs 物品 数量。planks 指任意普通原木做木板。数量指产物数。明确允许放工作台时可用 make wooden_pickaxe 1 bench，另需建造。",
-    GATHER: "collect 方块 数量（1–32），泛指木头请用 collect logs 3，只采带相应树冠的树干。dig x y z，tend 收割并补种（还需建造）。",
+    GATHER: "collect 方块 数量，泛指木头请用 collect logs 3，只采带相应树冠的树干。dig x y z，tend 收割并补种（还需建造）。",
     ITEMS: "give 物品 数量 [玩家]，equip 物品，gear 补齐护甲和盾，eat 吃饭，pickup 捡起，fish 钓鱼。",
     INTERACT: "contents 查看附近箱子，store/take/smelt 物品 数量，use 物品，activate x y z，interact 与附近村民等互动。",
     BUILD: "prepare（还需合成）/build 建筑名 [x y z]，place 方块 x y z，resume，自定义 design JSON。内置 cabin/bridge/tower/wall/camp/pavilion。",
@@ -137,7 +137,9 @@ def available(s: Service, peer: Peer | None, text: str) -> set[str]:
 def instructions(s: Service, peer: Peer, text: str, names: set[str]) -> str:
     link = s.rooms.link(peer)
     identity = f"本轮用户的游戏名是 {link.player}（me）" if link else "本轮用户未绑定，请勿猜测其游戏名"
-    state_hint = "当前已在线" if s.engine.online else "当前离线，可用 minepartner_session(connect) 自主加入游戏"
+    state_hint = (
+        "当前已在线" if s.engine.online else "当前离线，可用 minepartner_session(connect) 自主加入游戏"
+    )
     result = (
         f"\n[Minecraft Java] {identity}（{state_hint}）。沿用当前人设。根据本轮用户的游戏意图自主选工具，"
         "日常闲聊无需调用。你可以自主规划多步生存、采集、合成、烧炼、装备、战斗与通关流程；不确定先查再行动，每轮可先查询再提交动作，提交不等于完成。"
@@ -254,19 +256,22 @@ class Turn:
         async with self.lock:
             if not valid():
                 raise Refused(EXPIRED)
-            if self.calls >= 20:
-                raise Refused("已到本轮游戏工具次数上限，请汇报现状。")
             self.calls += 1
             s.native_calls[name] = s.native_calls.get(name, 0) + 1
-            limit = 14000 if name == BUILD else 600 if name == ACTION else 160
-            if not isinstance(arg, str) or not arg.strip() or len(arg) > limit or SECRET.search(arg):
+            limit = 220 if name == PROPOSE else 160 if name == SAY else None
+            if (
+                not isinstance(arg, str)
+                or not arg.strip()
+                or (limit and len(arg) > limit)
+                or SECRET.search(arg)
+            ):
                 raise Refused("工具参数为空、过长或含有敏感信息。")
             line = arg.strip()
             peer = self.peer
             if name == SESSION:
                 op = line.lower()
                 if op in ("status", "状态"):
-                    return f"状态：{'在线' if s.engine.online else '离线'}（{s.engine.reason}）"
+                    return f"状态：{'在线' if s.engine.online else '离线'}（{getattr(s.engine, 'reason', '')}），自主模式 {s.autonomy_mode}"
                 if op in ("connect", "join", "上线", "进游戏", "加入"):
                     if s.engine.online:
                         return "已经在游戏服务器里了。"
@@ -279,15 +284,16 @@ class Turn:
                     await s.engine.disconnect()
                     self.session = s.engine.session
                     return "已离开游戏服务器，自动重连已取消。"
+                paused = "已切换模式。当前仍在急停或待命，安排新的行动后恢复。" if s.auto_paused else ""
                 if op in ("auto_survival", "auto_on", "自由生存", "开启自主"):
-                    object.__setattr__(s.cfg, "autonomy_mode", "survival")
-                    return "已开启自由生存模式，空闲时我会自主采集、做装备并穿戴。"
+                    await s.change_autonomy("survival")
+                    return paused or "本次已开启自由生存模式，空闲时我会自主采集、做装备并穿戴。"
                 if op in ("auto_assist", "智能同行"):
-                    object.__setattr__(s.cfg, "autonomy_mode", "assist")
-                    return "已切换为智能同行模式，跟随/护卫时我会自主协同。"
+                    await s.change_autonomy("assist")
+                    return paused or "本次已切换为智能同行模式，跟随/护卫时我会自主协同。"
                 if op in ("auto_off", "关闭自主"):
-                    object.__setattr__(s.cfg, "autonomy_mode", "off")
-                    return "已关闭自主决策，现在只按你的指令行动。"
+                    await s.change_autonomy("off")
+                    return "本次已关闭自主决策，现在只按你的指令行动。"
                 raise Refused("请使用 connect、disconnect、status、auto_survival、auto_assist 或 auto_off。")
             if name == QUERY:
                 if line == "help" or line.startswith("help "):
@@ -327,7 +333,10 @@ class Turn:
             if self.committed:
                 raise Refused("本轮已有行动或建议，不能覆盖。请向玩家说明当前进度。")
             if name == PROPOSE:
-                if line.lstrip("/").strip().partition(" ")[0] in ("fill", "setblock"):
+                if line.lstrip("/").strip().partition(" ")[0].lower().rpartition(":")[2] in (
+                    "fill",
+                    "setblock",
+                ):
                     grants.add(BUILD)
                     await self.authorize(s, event, {BUILD})
                 if not valid():
