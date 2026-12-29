@@ -157,6 +157,72 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         results = [r async for r in FunctionToolExecutor.execute(tool, context, **kwargs)]
         return results[0].content[0].text
 
+    async def test_offline_qq_session_chooses_a_saved_world_and_starts_survival(self):
+        event = self.event("去生存服自己玩，先准备食物")
+        self.approve(event)
+        panel, svc = self.plugin.panel, self.plugin.service
+        await panel.control({"op": "bookmark", "revision": panel.revision, "name": "生存服"})
+        engine = svc.engine
+        engine.active = engine.desired = False
+
+        async def start(**kwargs):
+            engine.active = engine.desired = True
+            engine.reason = "模拟连接"
+            engine.session += 1
+
+        engine.start = AsyncMock(side_effect=start)
+        req = self.request(event)
+        await self.plugin.extend_request(event, req)
+        self.assertEqual([tool.name for tool in req.func_tool.tools], [self.m.SESSION])
+        tool = req.func_tool.get_tool(self.m.SESSION)
+        names = await self.invoke(tool, event, action="servers")
+        self.assertIn("生存服", names)
+        self.assertNotIn(svc.cfg.host, names)
+        # The host model may shorten the action to a mere connection request.
+        result = await self.invoke(tool, event, action="connect 生存服")
+        self.assertIn("自由生存", result)
+        self.assertEqual(svc.priority, "先准备食物")
+        self.assertEqual(svc.autonomy_mode, "survival")
+        engine.start.assert_awaited_once_with(manual=True)
+        followup = self.event("再上号帮忙发展一下吧")
+        req = self.request(followup)
+        await self.plugin.extend_request(followup, req)
+        result = await self.invoke(
+            req.func_tool.get_tool(self.m.SESSION), followup, action="play 生存服 做石镐"
+        )
+        self.assertIn("自由生存", result)
+        self.assertEqual(svc.priority, "做石镐")
+
+    async def test_real_qq_gather_tool_ties_demolition_to_the_original_message(self):
+        svc = self.plugin.service
+
+        async def tool(message, action):
+            event = self.event(message)
+            self.approve(event, bind=not svc.rooms.link(self.m.Peer.of(event)))
+            req = self.request(event)
+            await self.plugin.extend_request(event, req)
+            svc.engine.rpc.return_value = {"name": "glass", "pos": [3, 64, 1]}
+            return await self.invoke(req.func_tool.get_tool(self.m.GATHER), event, action=action)
+
+        self.assertIn("已安排", await tool("去找点木头", "dig 2 64 1"))
+        self.assertNotIn("ordered", svc.job.actions[0])
+        self.assertIn("已安排", await tool("帮我拆掉 2 64 1 这块玻璃", "dig 2 64 1"))
+        self.assertEqual(
+            svc.job.actions, [{"op": "dig", "pos": [2, 64, 1], "ordered": True, "item": "glass"}]
+        )
+        job = svc.job
+        self.assertIn("一致", await tool("别拆那块玻璃", "dig 2 64 1"))
+        self.assertIs(svc.job, job)
+        self.assertIn("已安排", await tool("拆掉我指着的这一块", "dig 9 64 5"))
+        self.assertEqual(
+            svc.job.actions, [{"op": "dig", "pos": [3, 64, 1], "ordered": True, "item": "glass"}]
+        )
+        self.assertIn(
+            "已安排", await tool("拆掉这块玻璃，然后帮我砍些木头", "collect glass 1 -> collect logs 2")
+        )
+        self.assertTrue(svc.job.actions[0]["ordered"])
+        self.assertNotIn("ordered", svc.job.actions[1])
+
     async def test_session_mode_and_unlimited_tool_queries(self):
         event = self.event("自己去生存吧，先看看背包")
         self.approve(event)
@@ -169,6 +235,7 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
             await self.invoke(req.func_tool.get_tool(self.m.SESSION), event, action="auto_survival"),
         )
         self.assertIs(svc.cfg, cfg)
+        self.assertEqual(svc.priority, "先看看背包")
         self.assertEqual(cfg.autonomy_mode, "assist")
         self.assertEqual(svc.autonomy_mode, "survival")
         for _ in range(24):

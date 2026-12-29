@@ -23,7 +23,7 @@ const groups = {
   server: 'transport auth host port username version view_distance relay_port paper_channel legacy_chat auto_connect reconnect',
   chat: 'private_public_mode',
   brain: 'alias persona worldtree_mode worldtree_visitors visitor_chat companion_mode autonomy_mode autonomy_interval followup_seconds followup_turns scene_interval scene_calls_hour max_calls_hour chat_provider scene_provider plan_provider autonomy_provider build_provider replan_provider model_timeout scene_timeout fallback_provider max_reply_tokens history_lines memory_minutes allow_replan native_tool native_snapshot official_push',
-  rules: 'follow_distance follow_memory retreat_hp max_range max_blocks auto_eat auto_defend allow_dig allow_build allow_storage allow_commands confirm_commands command_mode command_types report_tasks'
+  rules: 'follow_distance follow_memory retreat_hp max_range max_blocks auto_eat auto_defend allow_dig allow_build allow_path_dig allow_path_build allow_storage allow_commands confirm_commands command_mode command_types report_tasks'
 }
 const replies = {
   public: '在公屏喊旅伴的名字，再说「跟着我」，旅伴会跟上并在公屏回答。采用独立的游戏记录，不读取 QQ 私聊称呼、聊天或地标。',
@@ -37,6 +37,7 @@ const materials = { oak_log: ['橡木原木', '#93663f'], oak_planks: ['橡木�
 const roles = { visitor: 'MC 访客对话', autonomy: '自主决策', scene: '主动发言判断', lines: '角色台词', command: '指令建议', chat: '指定对话', game: '游戏对话', plan: '任务规划', build: '建筑设计', replan: '失败重规划' }
 let current = 'home', selected = 'cabin', rotation = 2, slice = 6, state, config, timer, roomCache, busy = false, pending = false, epoch = 0, stale = false
 const dirty = new Set()
+let editingProfile = null
 function el (tag, text, cls) {
   const x = document.createElement(tag)
   if (text != null) x.textContent = String(text)
@@ -110,22 +111,41 @@ function renderForm (id) {
   const keys = groups[id].split(' ')
   form.replaceChildren()
   const notice = el('small', '')
+  const preset = id === 'server' && editingProfile
+  if (id === 'server') {
+    $('serverHeading').textContent = preset ? (preset.name ? '编辑服务器' : '新增服务器') : '当前连接与账号'
+    if (preset) {
+      const label = el('label', '服务器名称', 'wide')
+      const name = el('input')
+      Object.assign(name, { id: 'profile', maxLength: 20, value: preset.name, placeholder: '如 家里的生存服', required: true })
+      label.append(name, el('small', '保存只会更新列表。可以先录入多个服务器，再从列表选择。'))
+      form.append(label)
+    }
+  }
   for (const k of keys) {
+    if (k === 'allow_dig') {
+      form.append(div('wide formHeading row between', el('span', '行动权限'), btn('全部开启', () => {
+        for (const name of ['allow_dig', 'allow_build', 'allow_path_dig', 'allow_path_build', 'allow_storage', 'allow_commands']) {
+          form.elements.namedItem(name).checked = true
+        }
+        form.oninput()
+      }, 'link')))
+    }
     const heading = { companion_mode: '同行时怎样聊天', chat_provider: '模型分工', model_timeout: '等待时间与备用模型', max_reply_tokens: '回复与记忆', native_tool: 'QQ 自然聊天' }[k]
     if (heading) form.append(el('h3', heading, 'wide formHeading'))
     if (k === 'scene_calls_hour') {
-      const limits = value => {
-        for (const name of ['scene_calls_hour', 'max_calls_hour']) {
+      const unlimited = () => {
+        for (const name of ['scene_calls_hour', 'max_calls_hour', 'max_reply_tokens']) {
           const field = form.elements.namedItem(name)
-          field.value = value ?? config.schema[name].default
+          field.value = config.schema[name].default
           field.dispatchEvent(new Event('input', { bubbles: true }))
         }
       }
-      form.append(div('wide formHeading row between', el('span', '近一小时调用次数'),
-        div('row', btn('两项均不限', () => limits(-1), 'link'), btn('恢复默认次数', () => limits(), 'link'))))
+      form.append(div('wide formHeading row between', el('span', '调用次数与输出'),
+        btn('恢复不限', unlimited, 'link')))
     }
     const spec = config.schema[k]
-    const value = config.settings[k]
+    const value = preset ? (preset.values[k] ?? config.settings[k]) : config.settings[k]
     let input
     if (spec.options) {
       input = select(Object.fromEntries(spec.options.map((v, i) => [v, options[v] || spec.labels?.[i] || v])), value)
@@ -154,7 +174,7 @@ function renderForm (id) {
       }
       if (k === 'alias') input.placeholder = '留空，沿用人设与游戏名'
       if (k === 'version') input.placeholder = '自动识别'
-      if (k === 'host') input.placeholder = 'mc.example.org'
+      if (k === 'host') { input.required = true; input.placeholder = 'mc.example.org' }
     }
     input.name = k
     if (k === 'auth') input.required = true
@@ -173,47 +193,110 @@ function renderForm (id) {
     }
     form.append(label)
   }
-  const save = el('button', '保存设置', 'solid')
+  const save = el('button', preset ? '保存到列表' : '保存设置', 'solid')
   save.type = 'submit'
-  form.append(div('row wide foot', notice, btn('还原', () => renderForm(id)), save))
+  const revert = btn(preset ? '取消编辑' : '还原', () => {
+    if (id === 'server') editingProfile = null
+    renderForm(id)
+  })
+  const foot = div('row wide foot', notice, revert, save)
+  if (id === 'server' && !preset) foot.insertBefore(btn('另存到列表', () => {
+    editProfile('', readForm(form, keys))
+  }), save)
+  form.append(foot)
   dirty.delete(id)
   form.oninput = () => { dirty.add(id); notice.textContent = '有未保存的更改' }
   form.onsubmit = async e => {
     e.preventDefault()
-    const settings = {}
-    for (const k of keys) {
-      const v = form.elements.namedItem(k)
-      settings[k] = v.type === 'checkbox' ? v.checked : v.type === 'number' ? v.valueAsNumber : v.value.trim()
+    const settings = readForm(form, keys)
+    if (preset) {
+      const name = $('profile').value.trim()
+      if (Object.hasOwn(config.profiles, name) && name !== preset.name && !await ask('覆盖同名服务器？', name)) return
+      if (await control('bookmark', { name, server: settings, previous: preset.name })) {
+        editingProfile = null
+        renderForm(id)
+        renderProfiles(name)
+        $('serverShelf').scrollIntoView({ block: 'center' })
+      }
+      return
     }
     if (settings.allow_commands && !config.settings.allow_commands && !await ask('启用游戏指令？', '启用后 AstrBot 管理员可以让角色发送指令。名单留空会放行所有指令，请确认符合服规。')) return
     if (settings.legacy_chat && !config.settings.legacy_chat && !await ask('开启旧服聊天识别？', '格式化消息无法验证发信人。请确认该服务器的公屏格式不会混入私信或其他敏感内容。')) return
     if (await control('save', { settings })) renderForm(id)
   }
 }
-function serverTitle () {
-  const s = config.settings
+function readForm (form, keys) {
+  const values = {}
+  for (const k of keys) {
+    const v = form.elements.namedItem(k)
+    values[k] = v.type === 'checkbox' ? v.checked : v.type === 'number' ? v.valueAsNumber : v.value.trim()
+  }
+  return values
+}
+function serverTitle (s = config.settings) {
   return (s.host.includes(':') ? '[' + s.host + ']' : s.host) + ':' + s.port
 }
-function renderProfiles () {
-  const items = Object.entries(config.profiles).map(([name, preset]) => {
-    const load = btn('填入', () => {
-      const form = $('serverForm')
-      for (const [key, value] of Object.entries(preset)) {
-        const node = form.elements.namedItem(key)
-        if (!node) continue
-        if (node.type === 'checkbox') node.checked = value
-        else node.value = value
-        node.dispatchEvent(new Event('input', { bubbles: true }))
-      }
-      form.oninput()
-      toast('已填入连接信息，保存后切换')
-    })
-    const remove = btn('移除', async () => {
-      if (await ask('移除收藏？', name + ' 的会话绑定与地标将保留。')) await control('remove_bookmark', { name })
-    }, 'link')
-    return line(div('', el('strong', name), el('small', preset.host + ':' + preset.port)), div('row', load, remove))
+function editProfile (name, values) {
+  editingProfile = { name, values }
+  renderForm('server')
+  $('serverForm').oninput()
+  $('profile').focus()
+}
+async function discardDraft () {
+  return !dirty.has('server') || await ask('放弃未保存的连接设置？', '已保存的服务器列表不会丢失。')
+}
+async function chooseProfile (name, join) {
+  if (!await discardDraft()) return
+  const preset = config.profiles[name]
+  const live = state.desired || state.connecting || state.state.online
+  const changing = config.active_profile !== name
+  if ((live && changing) || join) {
+    const effect = live && changing ? '会离开当前世界并停止原任务。' : ''
+    const login = preset.legacy_chat ? '该档案已开启旧版公屏识别。' : ''
+    if (!await ask(join ? '加入「' + name + '」？' : '切换到「' + name + '」？',
+      effect + preset.username + ' · ' + serverTitle(preset) + '。' + login, join ? '加入游戏' : '切换')) return
+  }
+  if (await control('select_profile', { name, join })) {
+    editingProfile = null
+    renderForm('server')
+    if (join) nav('home')
+  }
+}
+function renderProfiles (selected = '') {
+  const profiles = config.profiles
+  const current = config.active_profile
+  const names = Object.keys(profiles)
+  $('currentServer').textContent = '当前使用　' + (current ? current + ' · ' : '') + serverTitle() + ' · ' + config.settings.username
+  if (!names.length) {
+    $('profiles').replaceChildren(blank('添加常用服务器，或将下方的连接设置另存到列表。'))
+    return
+  }
+  const picker = select(Object.fromEntries(names.map(n => [n, n === current ? n + ' · 当前' : n])), selected || current || names[0])
+  picker.id = 'serverSelect'
+  picker.setAttribute('aria-label', '选择服务器')
+  const info = el('small')
+  const set = btn('设为当前', () => chooseProfile(picker.value, false))
+  const join = btn('切换并加入', () => chooseProfile(picker.value, true), 'solid')
+  const edit = btn('编辑', async () => {
+    if (await discardDraft()) editProfile(picker.value, profiles[picker.value])
   })
-  $('profiles').replaceChildren(...(items.length ? items : [blank('保存连接设置后，可将服务器收藏到这里。')]))
+  const remove = btn('移除', async () => {
+    const name = picker.value
+    if (await ask('移除「' + name + '」？', '仅移除列表记录，当前连接、会话绑定与地标保留。')) {
+      if (await control('remove_bookmark', { name }) && editingProfile?.name === name) {
+        editingProfile = null
+        renderForm('server')
+      }
+    }
+  })
+  picker.onchange = () => {
+    const p = profiles[picker.value]
+    info.textContent = [serverTitle(p), p.username, p.version || '自动版本', options[p.transport]].join(' · ')
+    set.disabled = picker.value === current
+    join.textContent = set.disabled ? '加入游戏' : '切换并加入'
+  }
+  picker.onchange()
+  $('profiles').replaceChildren(div('profileInfo', picker, info), div('row actions', edit, remove, set, join))
 }
 function renderRuntime () {
   const local = config.settings.transport === 'local'
@@ -375,7 +458,7 @@ function render () {
   $('connection').classList.toggle('online', !!online)
   $('edition').textContent = 'JAVA ' + (b.version || cfg.version || 'EDITION')
   $('hello').textContent = online ? nickname + ' 正在冒险' : active ? nickname + ' 正准备出发' : nickname + ' 在营地待命'
-  $('reason').textContent = serverTitle() + '　·　' + (online ? (b.name + '　' + b.time + (b.rain ? '，下雨' : '')) : state.login_error ? '请检查登录设置' : state.reason + (state.retry ? '（' + state.retry + ' 秒）' : ''))
+  $('reason').textContent = (config.active_profile ? config.active_profile + ' · ' : '') + serverTitle() + '　·　' + (online ? (b.name + '　' + b.time + (b.rain ? '，下雨' : '')) : state.login_error ? '请检查登录设置' : state.reason + (state.retry ? '（' + state.retry + ' 秒）' : ''))
   $('connect').querySelector('span').textContent = active ? '离开游戏' : '加入游戏'
   $('connect').querySelector('i').replaceChildren(icon(active ? 'square' : 'play'))
   $('connect').disabled = !active && (state.login_error || state.installing || (cfg.transport === 'local' ? !state.node || !state.dependencies : !state.paired))
@@ -425,6 +508,7 @@ function render () {
   const auto = options[state.autonomy_mode || cfg.autonomy_mode] || '关闭'
   $('social').replaceChildren(line('当前陪伴模式', chatMode),
     line('自主模式', auto + (state.autonomy_paused ? ' · 已暂停' : state.autonomy_mode && state.autonomy_mode !== cfg.autonomy_mode ? ' · 临时' : '')),
+    ...(state.autonomy_priority ? [line('本次生存重点', state.autonomy_priority)] : []),
     line('收到游戏聊天', (social.heard || 0) + ' 条'), line('绑定玩家回复', (social.replies || 0) + ' 次'),
     line('重生后接话', (social.respawn_replies || 0) + ' 次'),
     line('MC 访客对话', cfg.visitor_chat ? (social.visitors || 0) + ' 次回复' : '关闭'), line('近一小时主动判断', sceneUsage),
@@ -538,7 +622,9 @@ async function control (op, fields = {}) {
     const result = await api.apiPost('control', { op, revision: config?.revision, ...fields })
     if (result?.revision) {
       config.revision = result.revision
-      Object.assign(config.settings, fields.settings)
+      Object.assign(config.settings, result.settings || fields.settings)
+      if (Object.hasOwn(result, 'active_profile')) config.active_profile = result.active_profile
+      if (fields.settings?.host) renderProfiles()
     }
     if (result?.profiles) { config.profiles = result.profiles; renderProfiles() }
     if (result?.message && !result.token) toast(result.message)
@@ -563,12 +649,8 @@ async function init () {
     if (dirty.has('server')) { nav('server'); toast('请先保存或还原服务器设置。', true); return }
     if (await ask('加入 ' + serverTitle() + '？', '将使用 ' + config.settings.username + ' 发起连接。请确认服主允许机器人，并遵守服务器规则。', '加入游戏')) await control('connect')
   }
-  $('bookmark').onsubmit = async e => {
-    e.preventDefault()
-    if (dirty.has('server')) { toast('请先保存连接设置。', true); return }
-    const name = $('profile').value.trim()
-    if (Object.hasOwn(config.profiles, name) && !await ask('更新同名收藏？', name)) return
-    if (await control('bookmark', { name })) $('profile').value = ''
+  $('addProfile').onclick = async () => {
+    if (await discardDraft()) editProfile('', { host: '', port: 25565, version: '', legacy_chat: false, paper_channel: false })
   }
   for (const [op, name] of Object.entries({ stay: '原地待命', eat: '吃饭', gear: '整备', pickup: '拾取', sleep: '睡觉', dance: '跳舞' })) {
     $('quick').append(btn(name, () => control('action', { action: op })))

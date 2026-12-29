@@ -1,6 +1,7 @@
 'use strict'
 
 const { Vec3 } = require('vec3')
+const { openGround, terrainAt, intersects, nearStructure } = require('./terrain')
 const { ensure, ITEM, FORBIDDEN, AIR, checkPoint } = require('./safety')
 
 // Rows run west to east, the first row faces north. Layers are bottom-up.
@@ -101,9 +102,50 @@ function buildOrder (cells, height, name) {
   }
   return cells
 }
+// Probe open sites in a stable order. A manual origin (including resume)
+// remains exact. Never silently move an explicitly positioned player build.
+function selectSite (bot, cfg, step, width, depth, height) {
+  const center = bot.entity.position.floored()
+  const left = -Math.floor(width / 2), back = -Math.floor(depth / 2)
+  const at = terrainAt(bot)
+  function fits (p) {
+    if (p.distanceTo(center) > cfg.max_range ||
+        p.offset(width - 1, height - 1, depth - 1).distanceTo(center) > cfg.max_range) return false
+    for (let x = 0; x < width; ++x) {
+      for (let z = 0; z < depth; ++z) {
+        const foot = p.offset(x, 0, z)
+        const overWater = step.name === 'bridge' && at(foot.x, foot.y - 1, foot.z)?.name === 'water'
+        if (overWater ? nearStructure(bot, foot, at) : !openGround(bot, foot, at)) return false
+        for (let y = 0; y < Math.max(2, height); ++y) {
+          const pos = foot.offset(0, y, 0)
+          if (!AIR.has(at(pos.x, pos.y, pos.z)?.name) || intersects(bot, pos)) return false
+        }
+      }
+    }
+    return true
+  }
+  if (step.pos) {
+    const p = new Vec3(...step.pos)
+    ensure(!step.autonomous || fits(p), '未找到能避开建筑和通道的空地')
+    return p
+  }
+  for (const gap of [3, 5, 7, 9]) {
+    for (const offset of [0, -3, 3]) {
+      for (const [x, z] of [[left + offset, gap], [gap, back + offset],
+        [left + offset, 1 - depth - gap], [1 - width - gap, back + offset]]) {
+        for (const dy of [0, 1, -1]) {
+          const p = center.offset(x, dy, z)
+          if (fits(p)) return p
+        }
+      }
+    }
+  }
+  throw new Error('未找到能避开建筑和通道的空地，请指定工地或换个位置')
+}
+
 function survey (bot, cfg, step) {
   const { cells, totals, width, depth, height } = blueprint(step, cfg.max_blocks)
-  const origin = step.pos ? new Vec3(...step.pos) : bot.entity.position.floored().offset(-Math.floor(width / 2), 0, 3)
+  const origin = selectSite(bot, cfg, step, width, depth, height)
   const missing = {}
   const todo = []
   let descend = false

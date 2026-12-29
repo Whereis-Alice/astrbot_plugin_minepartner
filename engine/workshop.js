@@ -2,6 +2,7 @@
 
 const { findSeen, recall, inspect } = require('./perception')
 const { blueprint } = require('./blueprints')
+const { openGround } = require('./terrain')
 const { ensure, AIR, DANGER, SENSITIVE, FORBIDDEN, ITEM } = require('./safety')
 const treeLogs = 'oak birch spruce jungle acacia dark_oak cherry mangrove pale_oak'.split(' ').map(n => n + '_log')
 
@@ -146,7 +147,7 @@ function freeBenchSite (bot, pos) {
     return d.y < 1 && d.y + (e.height || 1.8) > 0 && Math.abs(d.x - 0.5) < radius + 0.5 && Math.abs(d.z - 0.5) < radius + 0.5
   })
 }
-function planBench (bot, item, count) {
+function planBench (bot, item, count, autonomous = false) {
   const carried = (inventory(bot).crafting_table || 0) > 0
   const bench = carried ? null : demand(bot, { crafting_table: 1 }, true).estimate
   if (!carried && (!bench || bench.steps.some(s => s.recipe.requiresTable))) return null
@@ -158,10 +159,10 @@ function planBench (bot, item, count) {
   for (const [k, v] of Object.entries(result.costs)) missing[k] = (missing[k] || 0) + v
   const base = bot.entity.position.floored()
   const site = [[2, 0], [-2, 0], [0, 2], [0, -2], [1, 1], [-1, 1], [1, -1], [-1, -1]]
-    .map(([x, z]) => base.offset(x, 0, z)).find(p => freeBenchSite(bot, p))
+    .map(([x, z]) => base.offset(x, 0, z)).find(p => freeBenchSite(bot, p) && (!autonomous || openGround(bot, p)))
   return { carried, missing, site, before: bench?.steps || [], after: result.steps }
 }
-function craftPlan (bot, item, count, chain = true, allowBuild = false) {
+function craftPlan (bot, item, count, chain = true, allowBuild = false, autonomous = false) {
   if (item === 'planks') {
     const { steps, missing } = plankPlan(bot, count)
     return { item, count, table: false, station: null, missing, ready: !missing.logs,
@@ -175,7 +176,7 @@ function craftPlan (bot, item, count, chain = true, allowBuild = false) {
     const block = findSeen(bot, ['crafting_table'], 16)
     if (block) station = [block.position.x, block.position.y, block.position.z]
   }
-  const option = table && !station && chain && allowBuild ? planBench(bot, item, count) : null
+  const option = table && !station && chain && allowBuild ? planBench(bot, item, count, autonomous) : null
   const bench = option ? { carried: option.carried, missing: option.missing,
     site: option.site && [option.site.x, option.site.y, option.site.z] } : undefined
   return { item, count, table, station, bench, previous: table && !station ? recall(bot, 'crafting_table')[0] : undefined, missing: estimate.costs,

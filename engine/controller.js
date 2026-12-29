@@ -5,6 +5,7 @@ const { SafeMovements, watchRoute } = require('./navigation')
 const { Vec3 } = require('vec3')
 const { DANGER, HOSTILE, HUNTABLE, SENSITIVE, ensure, findPlayer, readable, uuidOf, visible } = require('./safety')
 const { resetSight, glance } = require('./perception')
+const { watchConstruction } = require('./terrain')
 const { Skills, food, inventory, tuple } = require('./skills')
 
 function safeExit (bot, enemy, distance = 8, dead = null) {
@@ -81,6 +82,7 @@ class Controller {
     this.escapedAt = 0
     this.attacker = null
     this.pursuit = null
+    watchConstruction(bot)
     bot.on('entityHurt', (victim, source) => this.onHurt(victim, source))
     bot.on('entityDead', entity => { if (entity) this.dead.add(entity) })
   }
@@ -103,18 +105,12 @@ class Controller {
     const bot = this.bot
     resetSight(bot)
     const moves = new SafeMovements(bot)
-    moves.canDig = !!this.cfg.allow_dig
-    moves.allow1by1towers = !!this.cfg.allow_build
+    moves.canDig = this.cfg.allow_path_dig ?? !!this.cfg.allow_dig
+    moves.allow1by1towers = this.cfg.allow_path_build ?? !!this.cfg.allow_build
     moves.allowParkour = true
     moves.canSwim = true
     moves.maxDropDown = 4
-    moves.scafoldingBlocks = []
-    if (moves.allow1by1towers) {
-      for (const name of ['dirt', 'cobblestone', 'cobbled_deepslate', 'netherrack', 'oak_planks', 'spruce_planks', 'birch_planks']) {
-        const item = bot.registry.itemsByName[name]
-        if (item) moves.scafoldingBlocks.push(item.id)
-      }
-    }
+    if (!moves.allow1by1towers) moves.scafoldingBlocks = []
     if (moves.blocksCantBreak) {
       for (const [name, block] of Object.entries(bot.registry.blocksByName || {})) {
         if (block && (name === 'bedrock' || name === 'obsidian' || name === 'crying_obsidian' || SENSITIVE.test(name))) {

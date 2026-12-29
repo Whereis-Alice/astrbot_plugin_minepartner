@@ -9,6 +9,7 @@ const Move = require('mineflayer-pathfinder/lib/move')
 const { SafeMovements, watchRoute } = require('../navigation')
 const { DANGER, SENSITIVE } = require('../safety')
 const { Skills } = require('../skills')
+const { canClear, canScaffold, recordPlacement, resource, watchConstruction } = require('../terrain')
 
 function room (version = '1.20.1') {
   const registry = require('prismarine-registry')(version)
@@ -46,6 +47,92 @@ function room (version = '1.20.1') {
 }
 
 for (const version of ['1.20.1', '1.21.11']) {
+  test(version + ' fully enabled routes spare thin walls, decoration and tree trunks', () => {
+    const { bot, moves, put, plan } = room(version)
+    moves.canDig = moves.allow1by1towers = true
+    bot.inventory.items = () => [{ type: bot.registry.itemsByName.dirt.id, count: 8 }]
+    for (const name of ['stone', 'dirt', 'oak_log', 'oak_planks', 'glass', 'stone_bricks', 'white_wool', 'oak_leaves']) {
+      for (let z = -2; z <= 2; z++) for (const y of [64, 65, 66]) {
+        for (const x of [1, 2]) put(x, y, z, name, name === 'oak_leaves' ? { persistent: true } : undefined)
+      }
+      const block = bot.blockAt(new Vec3(1, 64, 0))
+      assert.ok(!moves.safeToBreak(block), name)
+      assert.ok(!resource(bot, block, { loose: true, canopy: true }), name)
+      const route = plan(4, 0)
+      assert.equal(route.status, 'success')
+      assert.ok(route.path.every(n => !n.toBreak.length && !n.toPlace.length), name)
+    }
+  })
+
+  test(version + ' witnessed player edits protect even a plain ore block, in either packet order', () => {
+    for (const first of ['change', 'swing']) {
+      const { bot, put } = room(version)
+      watchConstruction(bot)
+      const p = new Vec3(3, 64, 0)
+      const air = bot.blockAt(p)
+      put(3, 64, 0, 'redstone_ore')
+      const ore = bot.blockAt(p)
+      assert.ok(resource(bot, ore))
+      const swing = () => bot.emit('entitySwingArm', { type: 'player', position: p.offset(1, 0, 0) })
+      const change = () => bot.emit('blockUpdate', air, ore)
+      if (first === 'change') { change(); swing() } else { swing(); change() }
+      assert.ok(!resource(bot, ore))
+      bot.game.dimension = 'the_nether'
+      assert.ok(resource(bot, ore))
+    }
+  })
+
+  test(version + ' a natural bank can be opened, unless the live site now has a structure', () => {
+    const { bot, moves, put } = room(version)
+    moves.canDig = true
+    for (const x of [1, 2, 3, 4]) for (const z of [-1, 0, 1]) for (const y of [64, 65, 66]) put(x, y, z, 'dirt')
+    const lower = bot.blockAt(new Vec3(1, 64, 0))
+    assert.ok(moves.safeToBreak(bot.blockAt(new Vec3(1, 65, 0))))
+    put(1, 65, 0, 'air')
+    assert.ok(moves.safeToBreak(lower))
+    assert.ok(resource(bot, lower))
+    for (const name of ['farmland', 'torch', 'redstone_wire', 'oak_door', 'furnace', 'rail', 'oak_planks', 'glass']) {
+      put(1, 64, 2, name)
+      assert.ok(!moves.safeToBreak(lower), name)
+      assert.ok(!resource(bot, lower), name)
+    }
+    put(1, 64, 2, 'air')
+    recordPlacement(bot, lower.position, lower.name)
+    assert.ok(!resource(bot, lower))
+    assert.ok(!canClear(bot, lower))
+  })
+
+  test(version + ' scaffolding uses ordinary stacks on empty, unoccupied wilderness cells', () => {
+    const { bot, moves, put } = room(version)
+    const item = name => ({ type: bot.registry.itemsByName[name].id, count: 3 })
+    const plain = item('cobblestone')
+    bot.inventory.items = () => [item('diamond_block'), item('oak_planks'), { ...item('dirt'), nbt: {} },
+      { ...item('dirt'), components: [{ type: 'custom_name' }] }, plain]
+    assert.equal(moves.getScaffoldingItem(), plain)
+    assert.equal(moves.countScaffoldingItems(), 3)
+    const ref = bot.blockAt(new Vec3(1, 63, 0))
+    const p = new Vec3(2, 63, 0)
+    const possible = () => canScaffold(bot, ref, bot.blockAt(p))
+    put(2, 63, 0, 'air')
+    assert.ok(possible())
+    for (const name of ['rail', 'torch', 'oak_door', 'redstone_wire', 'farmland', 'lava', 'water']) {
+      put(2, 64, 0, name)
+      assert.ok(!possible(), name)
+    }
+    put(2, 64, 0, 'air')
+    bot.entities[1] = { position: p.offset(0.5, 0, 0.5), name: 'player' }
+    assert.ok(!possible())
+    delete bot.entities[1]
+    put(2, 63, 0, 'cobblestone')
+    assert.ok(!possible())
+    recordPlacement(bot, p, 'cobblestone', true)
+    put(3, 63, 0, 'air')
+    assert.ok(canScaffold(bot, bot.blockAt(p), bot.blockAt(p.offset(1, 0, 0))))
+    moves.scafoldingBlocks = []
+    assert.equal(moves.countScaffoldingItems(), 0)
+    assert.equal(moves.getScaffoldingItem(), null)
+  })
+
   test(version + ' A* prefers the doorway in either direction with no mining or scaffolding', () => {
     const { moves, door, put, plan, start } = room(version)
     for (const facing of ['east', 'west', 'north', 'south']) {

@@ -26,7 +26,7 @@ async function setup () {
     const token = (await rl.question('')).trim()
     muted = false
     stdout.write('\n')
-    const config = validate({ url, host, port, username, auth, token, allow_commands: false, allow_storage: false })
+    const config = validate({ url, host, port, username, auth, token, allow_commands: false, allow_storage: false, targets: [] })
     fs.writeFileSync(target, JSON.stringify(config, null, 2) + '\n', { mode: 0o600, flag: 'wx' })
     console.log('已保存到本机 connector.json。请妥善保管，启动命令为 node connector.js。')
   } finally { rl.close() }

@@ -19,16 +19,17 @@ from .usage import Tokens, Usage, field, label, response_model
 from .worldtree import LoreTurn, WorldTree
 
 ACTIONS = """只输出 JSON 对象，如 {"say":"我跟着你。","actions":[{"op":"follow","player":"me"}]}。每步必须用 op 表示动作名，参数与 op 平级，如 {"op":"collect","item":"logs","count":3}。闲聊、问候或不需要动作时 actions 必须为空。stay 是中断任务并暂停自主行动，stop 是急停，仅在玩家明确要求时使用。优先规划能根据现状完成的步骤。
-follow/guard/come/look/wave 的 player 用 me 指当前发言人或在线玩家名。go/dig/activate 需 pos:[x,y,z]。
-collect(采掘方块)/craft(直接合成)/make(用背包自动补中间材料)/give/store/take/smelt 用 item 英文ID 和 count 整数，give 加 player。泛指砍木头用 collect 的 logs，任意原木做木板用 craft 的 planks。equip/use 用 item，place 加 pos。只有玩家明确允许放工作台时，make 可加 bench:true，优先用附近工作台。
+follow/guard/come/look/wave 的 player 用 me 指当前发言人或在线玩家名。go/dig/activate 需 pos:[x,y,z]。只在当前玩家明确要求拆除建筑时用 dig 拆指定方块，可选 item 限定材料；玩家给出两个角时可加 end:[x,y,z] 从上到下拆。玩家说拆我指的方块用 {"op":"dig","pos":"target"}，不要猜坐标。泛指采资源用 collect，不能拆房子凑材料。
+collect(采掘方块)/craft(直接合成)/make(用背包自动补中间材料)/give/store/take/smelt 用 item 英文ID 和 count 整数，give 加 player。泛指砍木头用 collect 的 logs，任意原木做木板用 craft 的 planks。equip/use 用 item，place 加 pos。优先使用附近工作台。玩家允许就地放置或自主生存需要时，make 可加 bench:true。
 build 用 name=cabin/bridge/camp/tower/wall/pavilion，pos 可选。prepare 用 name 仅用背包物品备齐该建筑材料。return 用 name 地标。gear 按空位穿戴护甲和盾。无参数有 gear/stop/stay/eat/sleep/wake/attack/pickup/ride/dismount/fish/tend/dance/interact。
 revisit 用 item 指回到曾亲眼见过的方块附近并重新核实，如 crafting_table。
 attack 可加 mob 指定普通敌怪英文 ID，clear 用 count 清理附近敌怪，mob 可选。hunt 必须指定 mob=pig/cow/sheep/chicken/rabbit/mooshroom/hoglin 和数量 count，狩猎后尝试拾取掉落物。retreat 撤退，disengage 停止追击。jump 跳一下，face 用 pos 注视，wait 用 seconds 正整数，contents 查看附近箱子。不得攻击玩家、苦力怕或监守者。仅在明确打猎或自由生存需要食物时用 hunt。
-不要生成代码、指令或未列出的动作。缺材料、位置不明时先问。只说计划，不虚报完成。"""
+附近可见样本中 resources 为可采候选，blocks 仅表示看见，不代表可以采掘。伐木用 logs 或具体原木，挖圆石采 stone，获取粗铁采 iron_ore 或 deepslate_iron_ore。
+先确认能采到、拿到材料，再使用。能自行补齐就先备料，位置不明才追问。无坐标建造会自动找空地。不要生成代码、指令或未列出的动作。只说计划，不虚报完成。"""
 DESIGN = """可用 design 动作，字段 design={"palette":{"A":"oak_planks"},"layers":[["AAA","A.A","AAA"],["A.A","...","A.A"]]}。
 每层是从北到南等宽行，字符从西到东，层自下而上。A-Z 对应调色板方块，点为留空。按材料和方块预算定尺寸，保证有支撑、入口和可达的落脚点。"""
 GAME_WORDS = re.compile(
-    r"我的世界|minecraft|\bmc\b|游戏里|挖|砍树|盖|建造|跟随|护卫|保护我|采集|合成|地标|背包|方块|队友|坐标|打怪|狩猎|打猎|造桥|一起玩|种田|装备|钓鱼|矿|营地|木头|木板|村民|房子|回来|回家|跟我|放置|搭建|传送|\b(?:go|follow|guard|build)\b",
+    r"我的世界|minecraft|\bmc\b|游戏里|挖|砍树|拆|自己玩|生存|盖|建造|跟随|护卫|保护我|采集|合成|地标|背包|方块|队友|坐标|打怪|狩猎|打猎|造桥|一起玩|种田|装备|钓鱼|矿|营地|木头|木板|村民|房子|回来|回家|跟我|放置|搭建|传送|\b(?:go|follow|guard|build)\b",
     re.IGNORECASE,
 )
 BUILD_WORDS = re.compile(r"建筑|盖|建造|搭建|小屋|造个|房子|造一|灯塔|城堡|图纸|像素画|桥梁|雕塑|蓝图")
@@ -66,7 +67,7 @@ def compact(state: dict, marks: dict) -> dict:
     if data.get("escort"):
         data["escort"] = {k: v for k, v in data["escort"].items() if k != "uuid"}
     data["players"] = state.get("players", [])[:10]
-    data["items"] = dict(list(state.get("inventory", {}).items())[:18])
+    data["items"] = dict(state.get("inventory", {}))
     data["marks"] = {
         k: v["pos"] for k, v in list(marks.items())[:10] if v["dimension"] == state.get("dimension")
     }
@@ -331,6 +332,8 @@ class Brain:
                         "游戏快照": compact(state, {}),
                         "当前目标": text,
                         "最近行动": state.get("outcomes", []),
+                        "本次生存重点": state.get("priority", ""),
+                        "内置图纸用料": template_costs() if cfg.allow_build else {},
                     }
                     system += (
                         "\n你正在自主决策（像真实玩家一样自己玩或智能协同队友）。"
@@ -338,7 +341,17 @@ class Brain:
                         "1) 优先保命、进食、装备武器护甲（有护甲/盾牌立刻用 gear 穿上）；"
                         "2) 缺木头先 collect logs，缺工具/武器/护甲就 make（可自动补材料），有矿就挖/烧炼并升级铁/钻套；"
                         "3) 如果正在跟随/护卫队友，顺手帮队友清怪、砍树、挖矿或打猎，做完后引擎会自动跟回去，不用另发跟随动作；"
-                        "4) 若当前无需额外动作，返回空 actions。say 字段留空，主动交谈由同行场景处理。"
+                        "4) 本次生存重点是玩家交代的目标，不是权限。按可采资源和下次升级的真实配方推进，每轮核实背包再接着做。"
+                        "只在 resources 显示可采矿石、工具等级足够时采矿。缺资源时回访已见地点，或从探索候选里选一处可见立足点移动后再观察。"
+                        "已有工作台直接用；自主模式可在合适空地自行制作并放置工作台，考虑额外用料。"
+                        "夜晚避险，只有看见床且在主世界时尝试睡觉。explore 是探索候选，needsTool 表示背包暂时缺合适工具，nextTool 是下一把镐的真实缺料，withWorkbench 是连工作台一起准备的额外方案。不要分解或拆除现成设施、房屋、农田及其支撑来取材。"
+                        "同行以队友为中心，不远行；独自生存应主动推进。不要重复空转或盲目重试被拒绝的动作。"
+                        "5) 若当前无需额外动作，返回空 actions。say 字段留空，主动交谈由同行场景处理。"
+                    )
+                if role in ("game", "plan", "build"):
+                    system += (
+                        '\n玩家明确希望你自己玩、持续自主生存或切换同行方式时，单独返回 {"actions":[{"op":"autonomy","mode":"survival","goal":"优先做石镐"}]}。'
+                        "mode 可选 survival/assist/off，goal 可省略。一次性帮忙请直接安排具体动作，询问能力或闲聊不切换模式。"
                     )
                 if role == "build":
                     system += "\n" + DESIGN + f" 最多{self.cfg.max_blocks}块。"
@@ -445,7 +458,7 @@ class Brain:
                     chat_provider_id=provider,
                     prompt=prompt,
                     system_prompt=system,
-                    max_tokens=cfg.max_reply_tokens,
+                    **({"max_tokens": cfg.max_reply_tokens} if cfg.max_reply_tokens else {}),
                     **opts,
                 )
             if timer.expired():

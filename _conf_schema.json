@@ -205,16 +205,16 @@
   "scene_calls_hour": {
     "description": "每小时主动发言模型调用上限",
     "type": "int",
-    "default": 4,
-    "hint": "-1 不限次数，0 只保留本地提醒，正整数自定次数。主动判断也计入插件直调总数，模型选择沉默也算一次。",
+    "default": -1,
+    "hint": "默认 -1 不限次数，0 只保留本地提醒，正整数自定次数。主动判断也计入插件直调总数，模型选择沉默也算一次。",
     "obvious_hint": true,
     "min": -1
   },
   "max_calls_hour": {
     "description": "每小时插件直调总上限",
     "type": "int",
-    "default": 36,
-    "hint": "-1 不限次数，0 关闭插件直调，正整数自定次数。包含主动判断、游戏对话和任务规划等。两项都填 -1 可取消全部小时限额。QQ 日常聊天另计。",
+    "default": -1,
+    "hint": "默认 -1 不限次数，0 关闭插件直调，正整数自定次数。包含主动判断、游戏对话和任务规划等。两项都填 -1 可取消全部小时限额。QQ 日常聊天另计。",
     "obvious_hint": true,
     "min": -1
   },
@@ -256,9 +256,9 @@
   "max_reply_tokens": {
     "description": "单次最大输出 Token",
     "type": "int",
-    "default": 360,
-    "min": 1,
-    "hint": "默认 360。对话、主动判断和规划等插件直调都使用这个值。实际可用长度取决于所选模型。"
+    "default": 0,
+    "min": 0,
+    "hint": "默认 0，插件不额外限制输出，沿用供应商设置。正整数自定每次直调的最大输出 Token。"
   },
   "history_lines": {
     "description": "携带近期聊天条数",
@@ -304,14 +304,28 @@
     "hint": "仅适用于确认无隐私风险的服，仅展示，不接受该来源的控制请求。"
   },
   "allow_dig": {
-    "description": "允许采掘与收割",
+    "description": "主动采集与拆除",
     "type": "bool",
-    "default": true
+    "default": true,
+    "hint": "采集优先找天然资源，收割后补种。收到明确的拆除请求时可拆指定位置的建筑方块。"
   },
   "allow_build": {
-    "description": "允许放置与施工",
+    "description": "主动放置与施工",
     "type": "bool",
-    "default": true
+    "default": true,
+    "hint": "支持工作台、蓝图、单格放置及补种。施工前检查工地，保留已有建筑。"
+  },
+  "allow_path_dig": {
+    "description": "寻路破障",
+    "type": "bool",
+    "default": true,
+    "hint": "走路、跟随和接近任务目标时优先绕行，必要时可清理野生枝叶或开凿天然地层。不会借用拆除授权。"
+  },
+  "allow_path_build": {
+    "description": "寻路垫脚",
+    "type": "bool",
+    "default": true,
+    "hint": "遇到断路或高差时，可在野外用普通泥土、圆石等搭路。避开门窗、农田、设备和建筑。"
   },
   "allow_storage": {
     "description": "允许容器与物品交互",

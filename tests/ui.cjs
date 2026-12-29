@@ -36,7 +36,7 @@ const mock = {
   reportRows, today,
   state: {
     state: { online: false }, reason: '尚未连接', revision: 'abc', node: true, dependencies: true,
-    rooms: [], pending: [], events: [], usage: { hour: 0, limit: 36, calls: {}, reported: 0, tokens: 0, today: {day: today.day, revision: 'empty', records: 0, reported: 0, total: 0} },
+    rooms: [], pending: [], events: [], usage: { hour: 0, limit: -1, calls: {}, reported: 0, tokens: 0, today: {day: today.day, revision: 'empty', records: 0, reported: 0, total: 0} },
     tools: ['query', 'action', 'combat', 'gather', 'craft', 'items', 'interact', 'build', 'say', 'propose', 'session'].map((name, i) => ({ name: 'minepartner_' + name, title: ['观察与配方', '同行与组合行动', '战斗与护卫', '采掘与农作', '合成', '装备与分享', '容器、熔炉与交互', '建造', '发言', '指令建议', '进出游戏'][i], state: 'active', calls: 0 })),
     worldtree: { state: 'ready', version: 'v1.8.0', turns: 9, injected: 7, overrides: 3, reused: 1, errors: 0 },
     local: 0, thinking: 0, forwarded: 0, skipped: 0, login: {}
@@ -76,6 +76,17 @@ async function run () {
           window.actions.push(payload)
           if (payload.op === 'site') return { site: { origin: [6, 64, 8], dimension: 'overworld', total: 71, remaining: 71, missing: {}, grounded: 15 } }
           if (payload.op === 'save') Object.assign(data.settings.settings, payload.settings)
+          const { profiles, settings } = data.settings
+          if (['bookmark', 'remove_bookmark', 'select_profile'].includes(payload.op)) {
+            if (payload.op === 'bookmark') {
+              if (payload.previous) delete profiles[payload.previous]
+              profiles[payload.name] = payload.server
+            } else if (payload.op === 'remove_bookmark') delete profiles[payload.name]
+            else Object.assign(settings, profiles[payload.name])
+            data.settings.active_profile = Object.keys(profiles).find(n => profiles[n].host === settings.host) || ''
+            data.state.revision = data.settings.revision += '1'
+            return { profiles, settings, revision: data.state.revision, active_profile: data.settings.active_profile }
+          }
           return { message: '已收到' }
         }
       }
@@ -200,9 +211,17 @@ async function run () {
     assert.match(await page.textContent('[name="scene_provider"]'), /跟随角色对话/)
     assert.equal(await page.inputValue('[name="followup_seconds"]'), '60')
     assert.equal(await page.inputValue('[name="followup_turns"]'), '3')
-    assert.equal(await page.inputValue('[name="scene_calls_hour"]'), '4')
+    assert.equal(await page.inputValue('[name="scene_calls_hour"]'), '-1')
+    assert.equal(await page.inputValue('[name="max_calls_hour"]'), '-1')
     await page.selectOption('[name="companion_mode"]', 'lively')
     await page.selectOption('[name="scene_provider"]', 'demo')
+    await page.fill('[name="scene_calls_hour"]', '4')
+    await page.fill('[name="max_calls_hour"]', '36')
+    await page.fill('[name="max_reply_tokens"]', '360')
+    await page.getByRole('button', { name: '恢复不限', exact: true }).click()
+    assert.equal(await page.inputValue('[name="scene_calls_hour"]'), '-1')
+    assert.equal(await page.inputValue('[name="max_calls_hour"]'), '-1')
+    assert.equal(await page.inputValue('[name="max_reply_tokens"]'), '0')
     await page.fill('[name="scene_calls_hour"]', '6')
     await page.locator('#brainForm button[type="submit"]').click()
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.scene_calls_hour), 6)
@@ -218,6 +237,15 @@ async function run () {
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.worldtree_visitors), false)
     await nav('rules')
     assert.equal(await page.isChecked('[name="confirm_commands"]'), false)
+    for (const key of ['allow_dig', 'allow_build', 'allow_path_dig', 'allow_path_build']) {
+      assert.ok(await page.isChecked('[name="' + key + '"]'))
+      await page.uncheck('[name="' + key + '"]')
+    }
+    await page.getByRole('button', { name: '全部开启', exact: true }).click()
+    for (const key of ['allow_dig', 'allow_build', 'allow_path_dig', 'allow_path_build', 'allow_commands', 'allow_storage']) {
+      assert.ok(await page.isChecked('[name="' + key + '"]'))
+    }
+    await page.uncheck('[name="allow_commands"]')
     await page.check('[name="confirm_commands"]')
     await page.locator('#rulesForm button[type="submit"]').click()
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.confirm_commands), true)
@@ -225,6 +253,42 @@ async function run () {
     await page.fill('input[name="host"]', 'mc.example.org')
     await page.locator('#serverForm button[type="submit"]').click()
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.host), 'mc.example.org')
+    await page.getByRole('button', { name: '另存到列表' }).click()
+    await page.fill('#profile', '生存服')
+    await page.locator('#serverForm button[type="submit"]').click()
+    await page.locator('#serverSelect').waitFor()
+    await page.click('#addProfile')
+    await page.fill('#profile', '测试服')
+    await page.fill('[name="host"]', 'test.example.org')
+    await page.fill('[name="port"]', '25569')
+    await page.locator('#serverForm button[type="submit"]').click()
+    await page.locator('#serverSelect option[value="测试服"]').waitFor({ state: 'attached' })
+    assert.equal(await page.inputValue('[name="host"]'), 'mc.example.org')
+    await page.locator('#profiles').getByRole('button', { name: '设为当前' }).click()
+    await page.waitForFunction(() => document.querySelector('[name="host"]').value === 'test.example.org')
+    assert.equal(await page.inputValue('[name="port"]'), '25569')
+    await page.locator('#profiles').getByRole('button', { name: '编辑' }).click()
+    await page.fill('#profile', '建筑服')
+    await page.locator('#serverForm button[type="submit"]').click()
+    await page.locator('#serverSelect option[value="建筑服"]').waitFor({ state: 'attached' })
+    assert.equal(await page.locator('#serverSelect option').count(), 2)
+    await page.selectOption('#serverSelect', '生存服')
+    await page.locator('#profiles').getByRole('button', { name: '切换并加入' }).click()
+    await page.click('#confirm')
+    await page.locator('#home').waitFor({ state: 'visible' })
+    assert.equal(await page.evaluate(() => window.actions.at(-1).join), true)
+    assert.equal(await page.inputValue('[name="host"]'), 'mc.example.org')
+    await nav('server')
+    await page.evaluate(() => { document.getElementById('toast').hidden = true })
+    await shot('servers-list')
+    await page.setViewportSize({ width: 1280, height: 930 })
+    await page.selectOption('#serverSelect', '建筑服')
+    await shot('profiles1280')
+    await page.locator('#profiles').getByRole('button', { name: '移除' }).click()
+    await page.click('#confirm')
+    await page.locator('#serverSelect option[value="建筑服"]').waitFor({ state: 'detached' })
+    assert.equal(await page.locator('#serverSelect option').count(), 1)
+    assert.equal(await page.inputValue('[name="host"]'), 'mc.example.org')
     await page.evaluate(() => {
       document.documentElement.dataset.theme = 'dark'
       document.getElementById('toast').hidden = true

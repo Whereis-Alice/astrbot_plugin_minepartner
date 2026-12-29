@@ -362,7 +362,9 @@ class Companion:
                 if not current() or not self.fresh(peer.room, reply, time.monotonic()):
                     silent()
                     return
-                delivered = await s.game_reply(peer, reply, guard=current)
+                delivered = await s.game_reply(
+                    peer, reply, guard=current, receipt=bool(on_silent and cfg.report_tasks)
+                )
                 if delivered:
                     self.stats["instant" if local else "spoken"] += 1
                     self.repeat.append((peer.room, time.monotonic(), re.sub(r"[\W_]+", "", reply.casefold())))
@@ -386,8 +388,15 @@ class Companion:
             # A player can interrupt before speak() even starts. A completed build still
             # deserves one factual receipt, without speaking over the new conversation.
             def finish(_task):
-                if not delivered and valid() and self.epochs.get(peer.room) is epoch:
-                    on_silent(may_speak and together())
+                if (
+                    not delivered
+                    and s.alive
+                    and s.generation == generation
+                    and s.engine.session == session
+                    and s.rooms.link(peer) is link
+                    and s.routes.get(peer.room) == scope
+                ):
+                    on_silent(may_speak and valid() and together())
 
             task.add_done_callback(finish)
         return bool(task)

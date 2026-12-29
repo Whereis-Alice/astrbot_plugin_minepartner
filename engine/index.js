@@ -38,7 +38,7 @@ function connect (args) {
   cfg = args.config
   ensure(validName(cfg.username) && ['offline', 'microsoft'].includes(cfg.auth), '登录配置错误')
   const mineflayer = require('mineflayer')
-  const { pathfinder } = require('mineflayer-pathfinder')
+  const { travelPlugin } = require('./navigation')
   const { Controller } = require('./controller')
   const { attachChat } = require('./senses')
   const dir = path.resolve(process.env.MINEPARTNER_DATA || process.cwd(), 'auth')
@@ -51,7 +51,7 @@ function connect (args) {
     defaultChatPatterns: false, respawn: true,
     onMsaCode: data => emit('login', { code: clean(data.user_code, 20), expires: Math.min(data.expires_in || 900, 900) })
   })
-  bot.loadPlugin(pathfinder)
+  bot.loadPlugin(travelPlugin)
   controller = new Controller(bot, cfg, emit)
   attachChat(bot, cfg, emit)
   bot.on('spawn', () => {
@@ -114,6 +114,15 @@ function handle (method, args) {
     return true
   }
   if (method === 'say') return say(args)
+  if (method === 'resume_auto') {
+    if (args.solo && controller.escort) {
+      controller.escort = controller.scene = controller.battle = controller.attacker = null
+      if (!controller.job && !controller.reflex) controller.clearMotion()
+    }
+    controller.suspended = false
+    controller.state()
+    return true
+  }
   if (method === 'cancel_auto') {
     if (controller.job?.autonomous && controller.job.id === args.id) { controller.cancel('已切换自主模式', false); controller.state() }
     return true

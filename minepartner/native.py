@@ -7,7 +7,17 @@ import time
 from dataclasses import dataclass, field
 
 from .brain import GAME_WORDS, dump
-from .intent import QUERIES, command, decode, local, local_plan, model_actions, validate
+from .intent import (
+    QUERIES,
+    autonomy_order,
+    command,
+    decode,
+    local,
+    local_plan,
+    model_actions,
+    play_order,
+    validate,
+)
 from .rooms import Peer
 from .service import COMMAND, ECHO, SECRET, Service
 from .settings import Refused, Settings, clean
@@ -68,14 +78,14 @@ HELP = {
     ACTION: "follow/come/look/wave [玩家]，go/face x y z，return 地标，revisit 方块，wait 秒数，jump/dance/sleep/wake/ride/dismount/stay/stop。跨类用 -> 串联，每类须获授权。",
     COMBAT: "guard [玩家] 守在身边，attack [敌怪ID] 限范围追击，clear 数量 [敌怪ID]，hunt 猎物ID [数量] 可选 pig/cow/sheep/chicken/rabbit/mooshroom/hoglin，disengage 脱战跟随，retreat 后撤。attack 和 clear 仅对敌怪。",
     CRAFT: "craft 物品 数量 直接做，make 物品 数量 自动做中间材料。先查 needs 物品 数量。planks 指任意普通原木做木板。数量指产物数。明确允许放工作台时可用 make wooden_pickaxe 1 bench，另需建造。",
-    GATHER: "collect 方块 数量，泛指木头请用 collect logs 3，只采带相应树冠的树干。dig x y z，tend 收割并补种（还需建造）。",
+    GATHER: "collect 方块 数量，泛指木头请用 collect logs 3，只采带相应树冠的树干。dig target 拆玩家指着的一块，dig x y z，dig x1 y1 z1 x2 y2 z2 [方块] 拆指定区域，tend 收割并补种（还需建造）。",
     ITEMS: "give 物品 数量 [玩家]，equip 物品，gear 补齐护甲和盾，eat 吃饭，pickup 捡起，fish 钓鱼。",
     INTERACT: "contents 查看附近箱子，store/take/smelt 物品 数量，use 物品，activate x y z，interact 与附近村民等互动。",
     BUILD: "prepare（还需合成）/build 建筑名 [x y z]，place 方块 x y z，resume，自定义 design JSON。内置 cabin/bridge/tower/wall/camp/pavilion。",
-    QUERY: "status/inventory/equipment/players/nearby/scan/marks/chat/threats，block x y z，find/recall 方块，search 英文名片段，recipe 物品，needs 物品 数量，preview/supplies/site 建筑名。",
+    QUERY: "status/inventory/equipment/players/nearby/scan/focus/marks/chat/threats，block x y z，find/recall 方块，search 英文名片段，recipe 物品，needs 物品 数量，preview/supplies/site 建筑名。",
     SAY: "有明确要求时发一句游戏聊天。",
     PROPOSE: "仅按管理员本轮明确要求执行游戏指令。只查看时传 preview=true。",
-    SESSION: "connect 进游戏，disconnect 退游戏，status 查状态，auto_survival 开启自由生存，auto_assist 开启智能同行，auto_off 关闭自主决策。",
+    SESSION: "servers 查可选服，connect [名称] 加入或换服，switch 名称 只选服，play 名称 [生存重点] 换服上号并自由生存，disconnect 退游戏，status 查状态，auto_survival [生存重点] 开启自由生存，auto_assist 开启智能同行，auto_off 关闭自主决策。",
 }
 
 
@@ -144,6 +154,13 @@ def instructions(s: Service, peer: Peer, text: str, names: set[str]) -> str:
         f"\n[Minecraft Java] {identity}（{state_hint}）。沿用当前人设。根据本轮用户的游戏意图自主选工具，"
         "日常闲聊无需调用。你可以自主规划多步生存、采集、合成、烧炼、装备、战斗与通关流程；不确定先查再行动，每轮可先查询再提交动作，提交不等于完成。"
     )
+    if SESSION in names:
+        result += "指定服务器时可先 servers 查名字，connect 名称 会切服并上号，switch 名称 只更改选择。指定服并让你自己生存时一次调用 play 名称 [生存重点]。换世界后要重新核实绑定，不能沿用原世界的动作。"
+        result += "持续自己玩或独立发展用 auto_survival [生存重点]，例如 auto_survival 优先做石镐，离线会尝试上号。临时帮忙请直接查询并安排动作。"
+    if GATHER in names:
+        result += (
+            "找资源先 scan，看可采候选；只有玩家本轮明确要拆除时才用 dig 指定位置，玩家指着时用 dig target。"
+        )
     if SAY in names:
         room = s.rooms.active(peer.room)
         result += "发言仅给绑定角色。" if peer.private else "游戏发言会公开。"
@@ -208,6 +225,7 @@ class Turn:
     """One host event, one connection, one identity. Only our own submission advances ticket."""
 
     event_id: int
+    request: str
     peer: Peer
     names: set[str]
     session: int
@@ -244,7 +262,15 @@ class Turn:
     @classmethod
     def open(cls, s: Service, event, peer: Peer, names: set[str]) -> Turn:
         return cls(
-            id(event), peer, names, s.engine.session, s.route(peer.room), s.ticket, s.cfg, s.rooms.link(peer)
+            id(event),
+            (event.get_message_str() or "").strip(),
+            peer,
+            names,
+            s.engine.session,
+            s.route(peer.room),
+            s.ticket,
+            s.cfg,
+            s.rooms.link(peer),
         )
 
     def current(self, s: Service, event, name: str) -> bool:
@@ -286,6 +312,31 @@ class Turn:
                 op = line.lower()
                 if op in ("status", "状态"):
                     return f"状态：{'在线' if s.engine.online else '离线'}（{getattr(s.engine, 'reason', '')}），自主模式 {s.autonomy_mode}"
+                verb, _, target = line.partition(" ")
+                # A server change invalidates this turn. Carry an unambiguous
+                # player goal through the same call, even for shorthand connect.
+                choice = play_order(self.request)
+                if (
+                    s.servers
+                    and choice
+                    and verb.lower()
+                    in ("connect", "join", "切服", "换服", "加入", "auto_survival", "auto_on", "play")
+                    and choice[0] in s.servers.profiles
+                ):
+                    return await s.servers.travel(peer, choice[0], join=True, goal=choice[1], guard=valid)
+                if verb.lower() == "play" and s.servers:
+                    profile, _, goal = target.strip().partition(" ")
+                    if not profile:
+                        raise Refused("请先用 servers 查询已保存的服务器名。")
+                    return await s.servers.travel(peer, profile, join=True, goal=goal.strip(), guard=valid)
+                if op in ("servers", "服务器列表") or (
+                    target and verb.lower() in ("switch", "connect", "join", "切服", "换服", "加入")
+                ):
+                    if not s.servers:
+                        raise Refused("请先打开服务器管理页。")
+                    return await s.servers.travel(
+                        peer, target.strip(), join=verb.lower() != "switch", guard=valid
+                    )
                 if op in ("connect", "join", "上线", "进游戏", "加入"):
                     if s.engine.online:
                         return "已经在游戏服务器里了。"
@@ -298,17 +349,27 @@ class Turn:
                     await s.engine.disconnect()
                     self.session = s.engine.session
                     return "已离开游戏服务器，自动重连已取消。"
-                paused = "已切换模式。当前仍在急停或待命，安排新的行动后恢复。" if s.auto_paused else ""
-                if op in ("auto_survival", "auto_on", "自由生存", "开启自主"):
-                    await s.change_autonomy("survival")
-                    return paused or "本次已开启自由生存模式，空闲时我会自主采集、做装备并穿戴。"
-                if op in ("auto_assist", "智能同行"):
-                    await s.change_autonomy("assist")
-                    return paused or "本次已切换为智能同行模式，跟随/护卫时我会自主协同。"
-                if op in ("auto_off", "关闭自主"):
-                    await s.change_autonomy("off")
-                    return "本次已关闭自主决策，现在只按你的指令行动。"
-                raise Refused("请使用 connect、disconnect、status、auto_survival、auto_assist 或 auto_off。")
+                verb, _, goal = line.partition(" ")
+                mode = {
+                    "auto_survival": "survival",
+                    "auto_on": "survival",
+                    "自由生存": "survival",
+                    "自主生存": "survival",
+                    "开启自主": "survival",
+                    "auto_assist": "assist",
+                    "智能同行": "assist",
+                    "auto_off": "off",
+                    "关闭自主": "off",
+                }.get(verb.lower())
+                if mode:
+                    if not goal and (order := autonomy_order(self.request)) and order[0] == mode:
+                        goal = order[1]
+                    result = await s.request_mode(peer, mode, goal)
+                    self.ticket, self.session = s.ticket, s.engine.session
+                    return result
+                raise Refused(
+                    "请使用 servers、switch、connect、play、disconnect、status、auto_survival、auto_assist 或 auto_off。"
+                )
             if name == QUERY:
                 if line == "help" or line.startswith("help "):
                     topic = line[4:].strip().removeprefix("minepartner_")
@@ -397,4 +458,6 @@ class Turn:
                 return await s.stop(checked[0]["op"] == "stop")
             self.ticket = s.reserve(peer)
             self.committed = True
-            return await s.execute(peer, steps, line, self.ticket, guard=valid)
+            # Tool arguments describe the target. Only the player's original
+            # message can grant an exception to the natural-resource filter.
+            return await s.execute(peer, steps, self.request, self.ticket, guard=valid)

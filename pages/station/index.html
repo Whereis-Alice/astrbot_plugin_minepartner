@@ -56,12 +56,18 @@
     </div>
   </section>
   <section id="server" hidden>
-    <h1>服务器</h1><p>可加入自己搭建或获准使用的 Java 服务器。一次连接一个世界，切换后会话、角色和地标独立保存。</p>
+    <h1>服务器</h1><p>一次连接一个 Java 世界。切换后会恢复该服务器的会话、角色绑定和地标。</p>
+    <article class="card" id="serverShelf">
+      <div class="heading"><h2><i data-icon="pin"></i>服务器列表</h2><button id="addProfile" class="compact">＋ 新增服务器</button></div>
+      <div id="profiles"></div>
+      <small id="currentServer"></small>
+    </article>
     <div class="split settings">
-      <article class="card"><h2><i data-icon="server"></i>连接与账号</h2><form id="serverForm" class="fields"></form></article>
-      <aside class="stack"><article class="card"><h2><i data-icon="pin"></i>常用服务器</h2><div id="profiles"></div><form class="row" id="bookmark"><input id="profile" maxlength="20" placeholder="如 家里的生存服" aria-label="收藏名" required><button>收藏当前</button></form></article>
+      <article class="card"><h2><i data-icon="server"></i><span id="serverHeading">连接与账号</span></h2><form id="serverForm" class="fields"></form></article>
+      <aside class="stack">
         <article class="card"><h2><i data-icon="box"></i>引擎环境</h2><div id="runtime"></div></article>
         <article class="card"><h2><i data-icon="compass"></i>如何选择</h2><p><b>公网服</b>　选本地引擎。域名和端口单独填写，正版服请选择微软登录。</p><p><b>电脑或内网服</b>　选内网连接器，在电脑上运行配套程序，面板和连接器需填写相同目标。跨网络使用 WSS 或 SSH 隧道。</p><p><b>插件服与 Mod 服</b>　只要允许原版客户端加入，先直接连接。游戏动作不依赖聊天桥。</p></article>
+        <article class="card"><h2>怎么快速换服？</h2><p>新增档案或把现在的连接「另存到列表」。选择「设为当前」保存选择，需要上线时点「切换并加入」。已接入的 QQ 会话可以发 <code>/mp servers</code> 查名字，用 <code>/mp 切服 生存服</code> 换服。</p></article>
         <article class="card"><h2>需要装聊天桥吗？</h2><p>通常不用。先试公屏和 <code>/tell</code> 私信。若服务端改写聊天导致身份丢失，或需要 <code>/mpchat</code> 和 <code>/mpwhisper</code>，请服主按服端类型选装 Paper / Spigot 或 Fabric 1.21.1 桥，再打开「启用可选聊天桥」。</p><p>配对仍需旅伴能发送私信。聊天桥无法替代服务端要求的客户端 Mod。</p></article>
       </aside>
     </div>
@@ -96,7 +102,7 @@
           <p>自然模式会在重逢、战斗平息、脱险、钻石增加、完工和入夜时考虑开口。活跃模式还会留意天亮、下雨和长途同行。角色可以选择沉默。</p>
           <p>公屏点名后可以接着聊。角色主动搭话后，直接接话只聊天。要安排动作，再喊一次人设名或游戏名。</p>
           <p>在绑定会话发 <code>/mp 陪伴 安静</code> 暂停主动发言与免点名接话，<code>/mp 陪伴 默认</code> 恢复。紧急避险一直由本地处理。</p>
-        </article><article class="card"><h2>怎样节省 Token</h2><p>跟随、护卫、吃饭和避险都在游戏引擎里执行。明确的 <code>/mp</code> 动作和内置蓝图可在本地执行。</p><p>角色对话可用轻量模型，建造和纠错可选更强的模型。绑定后发 <code>/mp 台词 开启</code>，一次生成六句人设台词，跟随和遇险时本地使用。发送 <code>/mp 台词 关闭</code> 即可清除。</p><p>小时限额只管插件直调。「用量」还会单列使用游戏工具的 QQ 对话回合。</p></article></aside></div>
+        </article><article class="card"><h2>怎样交代生存目标</h2><p>试试“自己玩吧，先找木头做石镐”。旅伴会在接下来的几轮核对资源、工具和上次结果。想一起走就说“回来跟着我”，需要临时帮忙可以直接安排任务。</p><p>想让旅伴换服再开始，在服务器列表存好档案后说“去生存服自己玩，优先找食物”。</p><p>角色对话可用轻量模型，建造和纠错可选更强的模型。绑定后发 <code>/mp 台词 开启</code>，一次生成六句人设台词，跟随和遇险时本地使用。发送 <code>/mp 台词 关闭</code> 即可清除。</p><p>默认不限制直调次数或输出 Token。旧设置可点「恢复不限」再保存。小时限额只管插件直调。「用量」还会单列使用游戏工具的 QQ 对话回合。</p></article></aside></div>
   </section>
   <section id="report" hidden>
     <div class="heading"><div><h1>Token 用量</h1><p id="period">按北京时间汇总所有服务器</p></div>
@@ -135,12 +141,12 @@
   </section>
   <section id="build" hidden><h1>建筑蓝图</h1><p>坐标为图纸西北角的底层起点。生存模式先检查材料，遇到障碍会停下，保留已有方块。</p>
     <div class="split settings"><article class="card"><div class="row actions" id="templates"></div><div class="stage"><canvas id="preview" width="760" height="500" aria-label="建筑等距预览"></canvas></div><div class="row between"><span id="size"></span><button id="rotateView"><i data-icon="rotate"></i>旋转视角</button></div><div class="slice"><label for="layers" id="sliceTitle">显示全部楼层</label><input type="range" id="layers" min="1" max="4" value="4" step="1" aria-labelledby="sliceTitle"></div></article>
-    <aside class="stack"><article class="card"><h2 id="templateName"></h2><div id="cost"></div><button id="prepare" type="button" disabled>用背包材料备料</button><form id="construct"><label>起点坐标 · X Y Z<input id="origin" placeholder="留空使用旅伴南侧 3 格" autocomplete="off"></label><button class="solid" id="startBuild">检查工地</button></form><button id="resumeBuild" type="button" hidden>继续施工</button></article>
+    <aside class="stack"><article class="card"><h2 id="templateName"></h2><div id="cost"></div><button id="prepare" type="button" disabled>用背包材料备料</button><form id="construct"><label>起点坐标 · X Y Z<input id="origin" placeholder="留空自动寻找附近合适的空地" autocomplete="off"></label><button class="solid" id="startBuild">检查工地</button></form><button id="resumeBuild" type="button" hidden>继续施工</button></article>
     <article class="card"><h2>定制建筑</h2><p>在已授权会话发送 <code>/mp design 建一个有窗户的木屋</code>。模型会按方块预算设计分层图纸。大工程请分段施工，给旅伴留足材料和落脚点。</p><p>会话发起的施工中断后，由原发起人发送 <code>/mp resume</code>。从面板开工的项目可在这里原地续建。</p></article></aside></div>
   </section>
-  <section id="rules" hidden><h1>行动设置</h1><p>这些限制由插件与游戏引擎共同检查。更改引擎选项前请先离开游戏。</p>
+  <section id="rules" hidden><h1>行动设置</h1><p>采集、施工、破障和垫脚默认都能用。修改引擎选项前请先离开游戏。</p>
     <div class="split settings"><article class="card"><h2><i data-icon="shield"></i>本地反应与权限</h2><form id="rulesForm" class="fields"></form></article>
-    <aside class="stack"><article class="card"><h2>遇到危险时</h2><p>急停会清空队列并暂停跟随与自动反应，新行动可恢复。需要留在原地并继续防御时用 <code>/mp stay</code>。</p><p>护卫优先保护身边的队友，避开苦力怕和监守者。队友挡住攻击路线时会停手。<code>/mp 脱战</code> 改为普通跟随，20 秒内不还击。</p><p>在转角走散时，旅伴会先去最后见面的位置找你。仍看不到你时默认等 90 秒，可以自定时长或设为 0 一直等。使用 <code>/mp recall 工作台</code> 查询见过的地点，旧位置会标注时间。</p></article><article class="card"><h2>管理员指令</h2><p>游戏指令默认关闭。启用后，获授权的 QQ 管理员可以直接让旅伴执行。指令名单留空会放行所有指令名，游戏账号仍需对应的服务器权限。</p><p>二次确认默认关闭。开启后，本人须在原会话发送 <code>/mp approve 确认码</code>。想先看内容，也可以明确说「只预览」。</p></article></aside></div>
+    <aside class="stack"><article class="card"><h2>怎样让旅伴帮忙</h2><p>“跟我走”会优先绕路、开门。周围像建筑、农田或设备时，会避开破障和垫脚。</p><p>“去砍三根木头”会找带自然树冠的树干。“把我指的这块拆掉”会按你的视线定位。普通客户端无法确定方块归属，相似地形可能判断有误。</p><p>“你自己去生存吧，优先做石镐”会把目标留给接下来的自主决策。</p></article><article class="card"><h2>遇到危险时</h2><p>急停会清空队列并暂停跟随与自动反应，新行动可恢复。需要留在原地并继续防御时用 <code>/mp stay</code>。</p><p>护卫优先保护身边的队友，避开苦力怕和监守者。队友挡住攻击路线时会停手。<code>/mp 脱战</code> 改为普通跟随，20 秒内不还击。</p><p>在转角走散时，旅伴会先去最后见面的位置找你。仍看不到你时默认等 90 秒，可以自定时长或设为 0 一直等。使用 <code>/mp recall 工作台</code> 查询见过的地点，旧位置会标注时间。</p></article><article class="card"><h2>管理员指令</h2><p>游戏指令默认关闭。启用后，获授权的 QQ 管理员可以直接让旅伴执行。指令名单留空会放行所有指令名，游戏账号仍需对应的服务器权限。</p><p>二次确认默认关闭。开启后，本人须在原会话发送 <code>/mp approve 确认码</code>。想先看内容，也可以明确说「只预览」。</p></article></aside></div>
   </section>
   <footer><span>方块旅伴　·　源码 <code>/mp source</code></span><span id="fresh"></span></footer>
 </main>

@@ -74,6 +74,79 @@ function forest () {
   return { bot, c, skills, put, blocks, dug }
 }
 
+test('autonomy cannot borrow a demolition order, and a changed target is rechecked after equipping', async () => {
+  const { bot, c, skills, put, dug } = forest()
+  const p = point(2)
+  const wall = put(p, 'glass')
+  bot.registry.blocksByName.glass = { id: 7 }
+  c.job.autonomous = true
+  await assert.rejects(skills.excavate({ pos: [2, 64, 0], ordered: true }), /建筑/)
+  await assert.rejects(skills.collect({ item: 'glass', count: 1, ordered: true }), /建筑/)
+  await assert.rejects(skills.dig(wall, { ordered: true }), /建筑/)
+  c.job.autonomous = false
+  bot.pathfinder.bestHarvestTool = () => ({})
+  bot.equip = async () => put(p, 'oak_planks')
+  await assert.rejects(skills.dig(wall, { ordered: true }), /已变化/)
+  assert.deepEqual(dug, [])
+})
+
+test('explicit dismantling honors the material and never expands its initial selection', async () => {
+  const { bot, skills, put, dug } = forest()
+  bot.registry.blocksByName.glass = { id: 7 }
+  put(point(2), 'glass')
+  put(point(3), 'oak_planks')
+  const dig = bot.dig
+  bot.dig = async block => { await dig(block); put(point(4), 'glass') }
+  await assert.rejects(skills.collect({ item: 'glass', count: 2, ordered: true }), /1\/2/)
+  assert.deepEqual(dug, ['glass'])
+  assert.equal(bot.blockAt(point(4)).name, 'glass')
+  await skills.excavate({ pos: [3, 64, 0], end: [4, 64, 0], ordered: true, item: 'oak_planks' })
+  assert.deepEqual(dug, ['glass', 'oak_planks'])
+})
+
+test('active harvesting prefers a suitable pick over a faster tool that yields no drop', async () => {
+  const { bot, skills, put, dug } = forest()
+  const ore = put(point(3), 'iron_ore')
+  ore.canHarvest = type => type === 2
+  bot.inventory.items = () => [{ type: 1, name: 'golden_pickaxe' }, { type: 2, name: 'stone_pickaxe' }]
+  bot.pathfinder.bestHarvestTool = () => bot.inventory.items()[0]
+  bot.equip = async tool => { bot.heldItem = tool }
+  await skills.dig(ore)
+  assert.equal(bot.heldItem.name, 'stone_pickaxe')
+  assert.deepEqual(dug, ['iron_ore'])
+})
+
+test('collecting cobblestone only mines natural stone and ore drops include deepslate', async () => {
+  const { bot, c, skills, put, dug } = forest()
+  Object.assign(bot.registry.blocksByName, { stone: { id: 4 }, cobblestone: { id: 5 }, deepslate_iron_ore: { id: 6 } })
+  c.job.autonomous = true
+  put(point(-1), 'cobblestone')
+  for (let x = 3; x <= 5; x++) for (const z of [-1, 0, 1]) {
+    put(point(x, z), 'stone')
+    put(point(x, z).offset(0, -1, 0), 'stone')
+  }
+  put(point(7), 'deepslate_iron_ore')
+  await skills.collect({ item: 'cobblestone', count: 1 })
+  await skills.collect({ item: 'raw_iron', count: 1 })
+  assert.deepEqual(dug, ['stone', 'deepslate_iron_ore'])
+})
+
+test('connector applies only the selected server permissions', () => {
+  const second = { ...cfg, host: 'second.local', username: 'ScoutTwo', allow_commands: false, allow_storage: true }
+  const config = validate({ ...cfg, url: 'ws://127.0.0.1:12345', token: 'a'.repeat(45), targets: [second] })
+  const request = { ...second, allow_commands: true, commands: ['give'] }
+  checkTarget(request, config)
+  assert.deepEqual(request.commands, [])
+  assert.equal(request.allow_commands, false)
+  assert.equal(request.allow_storage, true)
+  const first = { ...cfg, allow_storage: true }
+  checkTarget(first, config)
+  assert.equal(first.allow_commands, true)
+  assert.equal(first.allow_storage, false)
+  assert.throws(() => checkTarget({ ...cfg, host: second.host }, config), /目标不一致/)
+  assert.throws(() => validate({ ...config, targets: [{}] }), /固定/)
+})
+
 test('generic timber skips walls, beams and decorative leaves, and reports inventory separately', async () => {
   const { bot, c, skills, put, dug } = forest()
   put(point(1), 'oak_log')

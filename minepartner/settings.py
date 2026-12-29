@@ -67,14 +67,14 @@ class Settings:
     autonomy_mode: str = "assist"
     autonomy_interval: int = 35
     scene_interval: int = -1
-    scene_calls_hour: int = 4
+    scene_calls_hour: int = -1
     followup_seconds: int = 60
     followup_turns: int = 3
     plan_provider: str = ""
     build_provider: str = ""
     replan_provider: str = ""
-    max_calls_hour: int = 36
-    max_reply_tokens: int = 360
+    max_calls_hour: int = -1
+    max_reply_tokens: int = 0
     history_lines: int = 8
     memory_minutes: int = 180
     allow_replan: bool = True
@@ -84,6 +84,8 @@ class Settings:
     legacy_chat: bool = False
     allow_dig: bool = True
     allow_build: bool = True
+    allow_path_dig: bool = True
+    allow_path_build: bool = True
     allow_storage: bool = False
     allow_commands: bool = False
     confirm_commands: bool = False
@@ -179,6 +181,8 @@ class Settings:
             "paper_channel",
             "allow_dig",
             "allow_build",
+            "allow_path_dig",
+            "allow_path_build",
             "allow_storage",
             "auto_defend",
             "auto_eat",
@@ -207,7 +211,7 @@ MINIMUMS = {
     "scene_calls_hour": -1,
     "followup_seconds": 0,
     "followup_turns": -1,
-    "max_reply_tokens": 1,
+    "max_reply_tokens": 0,
     "history_lines": 0,
     "memory_minutes": 1,
     "retreat_hp": 1,

@@ -89,8 +89,12 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         if connector:
             secret = await e.rotate()
             path = self.home / "connector.json"
+            target = cfg.engine()
+            if autodetect:
+                # Serve the selected world from a secondary saved target.
+                target = {**target, "host": "different.example.org", "targets": [cfg.engine()]}
             path.write_text(
-                json.dumps({**cfg.engine(), "token": secret, "url": f"ws://127.0.0.1:{relay}/minepartner"}),
+                json.dumps({**target, "token": secret, "url": f"ws://127.0.0.1:{relay}/minepartner"}),
                 "utf-8",
             )
             connector_root = Path(os.environ.get("MINEPARTNER_TEST_CONNECTOR", ROOT)).resolve()
@@ -819,6 +823,144 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
     async def test_follow_avoids_lava_12111(self):
         await self._avoid_hazard("1.21.11", "lava")
 
+    async def test_follow_preserves_glass_and_wood_when_fully_equipped(self):
+        for version, material in (("1.20.1", "glass"), ("1.21.11", "oak_planks")):
+            with self.subTest(version=version, wall=material):
+                self.events.clear()
+                self.packets.clear()
+                engine = await self.laboratory(version)
+                await self._inject("route", "")
+                for z in range(11):
+                    for y in (64, 65, 66):
+                        await self._inject("resource", f"{material} 10 {y} {z}")
+                await self._inject("supply", "")
+                await wait_for(lambda engine=engine: engine.state.get("inventory", {}).get("iron_axe"))
+                await engine.rpc("action", id="follow", actions=[{"op": "follow", "player": "Alex"}])
+                await wait_for(lambda: any(p.get("moved", 0) > 11.2 for p in self.packets), 15)
+                crossing = [p["step"] for p in self.packets if "step" in p and 10 < p["step"][0] < 11]
+                self.assertTrue(crossing and all(z >= 11 for x, y, z in crossing), crossing)
+                self.assertFalse(any({"attemptedDig", "dug", "put"} & p.keys() for p in self.packets))
+                await engine.shutdown()
+                await self._finish(self.server)
+
+    async def test_path_clears_wild_leaves_when_no_detour_exists(self):
+        engine = await self.laboratory("1.20.4", allow_dig=False, allow_path_dig=True, allow_path_build=False)
+        await self._inject("route", "")
+        for z in range(16):
+            for y in (64, 65, 66):
+                await self._inject("resource", f"oak_leaves 10 {y} {z}")
+        await asyncio.sleep(0.25)
+        await engine.rpc("action", id="brush", actions=[{"op": "go", "pos": [13, 64, 5]}])
+        result = await wait_for(lambda: self.result_for("brush"), 20)
+        self.assertTrue(result["ok"], (result, self.packets[-6:]))
+        self.assertTrue(any("dug" in p for p in self.packets))
+        self.assertFalse(any("put" in p for p in self.packets))
+
+    async def test_path_bridges_a_ravine_with_ordinary_material(self):
+        engine = await self.laboratory(
+            "1.20.4", allow_build=False, allow_path_build=True, allow_path_dig=False
+        )
+        await self._inject("route", "")
+        for z in range(16):
+            for x in range(10, 15):
+                await self._inject("resource", f"air {x} 63 {z}")
+        await self._inject("supply", "")
+        await wait_for(lambda: engine.state.get("inventory", {}).get("cobblestone"))
+        await engine.rpc("action", id="gap", actions=[{"op": "go", "pos": [15, 64, 5]}])
+        result = await wait_for(lambda: self.result_for("gap"), 28)
+        self.assertTrue(result["ok"], (result, self.events[-6:], self.packets[-8:]))
+        self.assertEqual({p["put"] for p in self.packets if "put" in p}, {"cobblestone"})
+        self.assertFalse(any("dug" in p for p in self.packets))
+
+    async def test_autonomy_declines_glass_then_explicit_range_only_removes_glass(self):
+        engine = await self.laboratory("1.20.4")
+        await self._inject("route", "")
+        for piece in ["glass 8 64 7", "glass 8 65 7", "oak_planks 9 64 7", "glass 7 64 7"]:
+            await self._inject("resource", piece)
+        await asyncio.sleep(0.25)
+        for step in [
+            {"op": "collect", "item": "glass", "count": 1},
+            {"op": "dig", "pos": [8, 64, 7], "ordered": True},
+        ]:
+            await engine.rpc("action", id=step["op"], autonomous=True, actions=[step])
+            self.assertFalse((await wait_for(lambda step=step: self.result_for(step["op"])))["ok"])
+        self.assertFalse(any("attemptedDig" in p for p in self.packets))
+        await engine.rpc(
+            "action",
+            id="renovate",
+            actions=[{"op": "dig", "pos": [8, 64, 7], "end": [9, 65, 7], "item": "glass", "ordered": True}],
+        )
+        result = await wait_for(lambda: self.result_for("renovate"), 15)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([p["dug"] for p in self.packets if "dug" in p], ["(8, 65, 7)", "(8, 64, 7)"])
+
+    async def test_zero_pitch_player_focus_resolves_exact_block(self):
+        engine = await self.laboratory()
+        await self._inject("resource", "glass 14 65 8")
+        await self._inject("resource", "oak_planks 14 65 9")
+        await asyncio.sleep(0.2)
+        alex = await engine.rpc("query", op="locatePlayer", player="Alex")
+        target = await engine.rpc("query", op="focus", player="Alex", uuid=alex["uuid"])
+        self.assertEqual(target, {"name": "glass", "pos": [14, 65, 8]})
+        with self.assertRaises(Refused):
+            await engine.rpc("query", op="focus", player="Alex", uuid="a" * 32)
+        self.assertFalse(any("dug" in p for p in self.packets))
+
+    async def test_path_steps_into_a_natural_bank(self):
+        engine = await self.laboratory(allow_dig=False, allow_path_dig=True, allow_path_build=False)
+        await self._inject("route", "")
+        for z in range(16):
+            for x in range(10, 16):
+                for y in (64, 65):
+                    await self._inject("resource", f"dirt {x} {y} {z}")
+        await asyncio.sleep(0.4)
+        await engine.rpc("action", id="bank", actions=[{"op": "go", "pos": [13, 66, 5]}])
+        result = await wait_for(lambda: self.result_for("bank"), 20)
+        self.assertTrue(result["ok"], (result, self.packets[-6:]))
+        self.assertEqual([p["dug"] for p in self.packets if "dug" in p], ["(10, 65, 5)"])
+        self.assertFalse(any("put" in p for p in self.packets))
+
+    async def test_autonomous_survey_and_construction_skip_adjacent_house(self):
+        engine = await self.laboratory()
+        await self._inject("route", "")
+        await self._inject("resource", "glass 8 64 8")
+        await self._inject("supply", "")
+        await wait_for(lambda: engine.state.get("inventory", {}).get("oak_planks"))
+        view = await engine.rpc("query", op="observe")
+        self.assertTrue(view["explore"])
+        design = {"palette": {"A": "oak_planks"}, "layers": [["AA", "AA"]]}
+        await engine.rpc(
+            "action", id="shelter", autonomous=True, actions=[{"op": "design", "design": design}]
+        )
+        result = await wait_for(lambda: self.result_for("shelter"), 25)
+        self.assertTrue(result["ok"], (result, self.packets[-6:]))
+        placed = [
+            list(map(int, p["pos"].strip("()").split(", ")))
+            for p in self.packets
+            if p.get("put") == "oak_planks"
+        ]
+        self.assertEqual(len(placed), 4)
+        self.assertTrue(all(max(abs(x - 8), abs(z - 8)) > 2 for x, y, z in placed))
+        self.assertFalse(any("attemptedDig" in p for p in self.packets))
+
+    async def test_autonomy_can_make_its_first_bench_and_pickaxe(self):
+        engine = await self.laboratory("1.20.4")
+        await self._inject("logs", "3")
+        await wait_for(lambda: engine.state.get("inventory", {}).get("oak_log") == 3)
+        view = await engine.rpc("query", op="observe")
+        self.assertEqual(view["nextTool"]["item"], "wooden_pickaxe")
+        self.assertEqual(view["nextTool"]["withWorkbench"]["missing"], {})
+        await engine.rpc(
+            "action",
+            id="upgrade",
+            autonomous=True,
+            actions=[{"op": "make", "item": "wooden_pickaxe", "count": 1}],
+        )
+        result = await wait_for(lambda: self.result_for("upgrade"), 35)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([p["put"] for p in self.packets if "put" in p], ["crafting_table"])
+        self.assertEqual((await engine.rpc("query", op="inventory")).get("wooden_pickaxe"), 1)
+
     async def test_melee_behind_cover_and_death(self):
         e = await self.laboratory(auto_defend=False)
         await self._inject("resource", "stone 9 65 5")
@@ -837,6 +979,87 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         result = await wait_for(lambda: self.result_for("defend"), 4)
         self.assertTrue(result["ok"], result)
         self.assertIn("确认死亡 1", result["detail"])
+
+    async def test_switch_between_live_servers_restores_bindings_and_stops_old_jobs(self):
+        from minepartner.dashboard import Dashboard
+
+        config = {}
+
+        class HostConfig(dict):
+            async def save_config_async(self, replace_config):
+                config.update(replace_config)
+                return True
+
+        async def fixture(version):
+            proc = await asyncio.create_subprocess_exec(
+                "node", "test/fixture.js", version, cwd=ROOT, stdin=-1, stdout=-1
+            )
+            self.addAsyncCleanup(self._finish, proc)
+            port = json.loads(await asyncio.wait_for(proc.stdout.readline(), 12))["port"]
+            reader = asyncio.create_task(self._reader(proc))
+            self.addCleanup(reader.cancel)
+            return port
+
+        first, second = await asyncio.gather(fixture("1.20.4"), fixture("1.21.11"))
+        cfg = Settings(host="127.0.0.1", port=first, version="1.20.4", max_calls_hour=0)
+        send = AsyncMock(return_value=True)
+        svc = Service(SimpleNamespace(llm_generate=AsyncMock()), cfg, self.home, send)
+        self.addAsyncCleanup(svc.shutdown)
+        panel = Dashboard(svc, HostConfig())
+        await svc.initialize()
+        peer = Peer(
+            '["test","group","travel"]', "test:GroupMessage:travel", "aiocqhttp", "one", "橡果", False, True
+        )
+        await panel.control({"op": "bookmark", "revision": panel.revision, "name": "营地"})
+        await panel.control(
+            {
+                "op": "bookmark",
+                "revision": panel.revision,
+                "name": "新服",
+                "server": {"host": cfg.host, "port": second, "version": "1.21.11", "username": "OtherBot"},
+            }
+        )
+        await svc.engine.start()
+        await wait_for(lambda: svc.engine.online)
+        await svc.handle(peer, "apply")
+        code = svc.rooms.issue(peer, "Alex", "00000001222233334444555555555555")
+        await svc.handle(peer, "confirm " + code)
+        await svc.handle(peer, "mark 北门")
+        await svc.handle(peer, "wait 120")
+        pending = svc.job.id
+        _, result, _ = await svc.qq(peer, "/mp 切服 新服", "travel1")
+        self.assertIn("新服", result)
+        self.assertIn("/mp apply", result)
+        await wait_for(lambda: svc.engine.online)
+        self.assertEqual(svc.engine.state["name"], "OtherBot")
+        self.assertEqual(svc.engine.state["version"], "1.21.11")
+        self.assertEqual(config["port"], second)
+        self.assertIsNone(svc.job)
+        self.assertIsNone(svc.rooms.link(peer))
+        self.assertNotIn("北门", svc.rooms.landmarks(peer.room))
+        await svc.handle(peer, "apply")
+        await svc.handle(peer, "mark 营火")
+        await svc.on_engine("result", {"id": pending, "index": 0, "ok": True, "detail": "别服回执"})
+        self.assertFalse(any("别服回执" in str(c) for c in send.await_args_list))
+        self.assertNotIn("别服回执", str(svc.journal.lines))
+        _, result, _ = await svc.qq(peer, "/mp 去营地自己生存，优先做石镐", "travel2")
+        self.assertIn("自由生存", result)
+        await wait_for(lambda: svc.engine.online)
+        self.assertEqual(svc.autonomy_mode, "survival")
+        self.assertEqual(svc.priority, "优先做石镐")
+        self.assertEqual(svc.engine.state["version"], "1.20.4")
+        self.assertEqual(svc.engine.state["name"], cfg.username)
+        self.assertEqual(svc.rooms.link(peer).player, "Alex")
+        self.assertEqual(set(svc.rooms.landmarks(peer.room)), {"北门"})
+        self.assertEqual(config["port"], first)
+        self.assertEqual(panel.state()["active_profile"], "营地")
+        await svc.handle(peer, "跟着我")
+        await wait_for(lambda: svc.engine.state.get("escort"))
+        await svc.handle(peer, "自己去生存吧，优先找煤")
+        await wait_for(lambda: not svc.engine.state.get("escort"))
+        self.assertEqual(svc.priority, "优先找煤")
+        await svc.engine.disconnect()
+        self.assertEqual(svc.priority, "")
 
     async def test_local_protocol(self):
         await self._exercise("1.20.4")

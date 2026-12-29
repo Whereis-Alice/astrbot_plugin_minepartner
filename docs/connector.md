@@ -4,13 +4,40 @@
 
 ## 首次配对
 
-1. 将 [连接器 ZIP](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/latest) 完整解压到一个有写入权限的目录，安装 [Node.js](https://nodejs.org/) 22 或更高版本，包含 npm。首装需要联网下载依赖，请预留 1 GB。
+1. 将与插件匹配的电脑连接器 ZIP 完整解压到一个有写入权限的目录，或使用[本项目源码](https://github.com/Whereis-Alice/astrbot_plugin_minepartner)里的 `engine/` 目录，安装 [Node.js](https://nodejs.org/) 22 或更高版本，包含 npm。首装需要联网下载依赖，请预留 1 GB。
 2. 在 AstrBot 的「方块旅伴 → 服务器」里选择「内网连接器」，回环端口默认 `28746`。设定**从电脑看过去**的游戏地址。游戏也在这台电脑上时，可填 `127.0.0.1` 和实际游戏端口。保存后点「生成连接器密钥」，仅显示一次。
 3. 用下面两种方式之一连通面板。连接器地址中不能放口令、参数或片段。面板和游戏服在同一台电脑上时可直接使用默认回环地址。
 4. Windows 双击 `start-connector.cmd`，Linux 或 macOS 在解压目录运行 `sh start-connector.sh`。首次自动安装依赖并启动配对向导。依次填写连接器地址、游戏地址、游戏端口、游戏名或账号标记、登录方式和连接器密钥。密钥输入时隐藏。
 5. 看到「已连接 AstrBot，等待面板指令」后，保持终端和隧道开启。在营地点「加入游戏」。微软设备登录码仅在这台电脑的终端显示。用旅伴自己的账号授权，勿转发设备码。
 
 **四项必须逐字一致**　面板和 `connector.json` 的 `host`、`port`、`username`、`auth`。例如 `localhost` 与 `127.0.0.1` 指向同一台机器时，字符串也需要一致。配对不会自动改变服务端配置。
+
+## 多个服务器
+
+连接器仍支持只写一个服务器的旧配置。要给同一台电脑增加目标，保留原文件里的连接器地址、配对密钥和第一台服务器，在 `connector.json` 最外层加入 `targets` 数组。下面是数组的值，按实际情况替换每个目标。
+
+```json
+[
+  {
+    "host": "build.example.org",
+    "port": 25567,
+    "username": "MinePartner",
+    "auth": "offline",
+    "allow_storage": true,
+    "allow_commands": false
+  },
+  {
+    "host": "survival.example.org",
+    "port": 25565,
+    "username": "PartnerJava",
+    "auth": "microsoft",
+    "allow_storage": true,
+    "allow_commands": true
+  }
+]
+```
+
+保存后重启连接器。在管理页把这些目标分别存成档案，连接方式选「内网连接器」，同一条隧道使用相同的回环端口。以后选服无需反复改文件。一次连接一个目标，按地址、端口、账号标记和登录方式匹配第一条完整记录。每台服务器分别决定容器和指令权限，省略时两项都关闭，面板也需要开启。第一台服务器的权限不会自动传给其他服。只用本地引擎时无需配置此文件。
 
 ## 方案 A　SSH 本地端口转发
 
@@ -42,7 +69,7 @@ location = /minepartner {
 
 ## 手动运行与更新
 
-**升级到 v1.3.2 时，使用连接器的玩家需要同时更新电脑端，才能用上新的开门和避险逻辑。** 原连接器即使能配对，也仍会用它自己目录里的旧寻路代码。保留原有的私有配置、账号缓存和隧道设置，无需重新绑定玩家。连接器显示已连接表示电脑已就绪，旅伴是否已进服请看「营地」。
+**升级到 v1.4.0 时，请同步更新电脑端。** 连接器使用本机的寻路代码。老版本缺少地形识别能力，插件会拒绝连接并提示升级。保留原有的私有配置、账号缓存和隧道设置，无需重新绑定玩家。连接器显示已连接表示电脑已就绪，旅伴是否已进服请看「营地」。
 
 ```sh
 npm run setup
@@ -53,7 +80,7 @@ node connector.js
 已有 `connector.json` 时跳过配对。向导不会覆盖已有文件。可指定配置路径，如 `node connector.js /home/operator/minepartner/connector.json`。
 
 1. 先在「营地」离开游戏，用 Ctrl+C 结束旧连接器，保留旧目录作为备份。
-2. 下载[同版本连接器](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/releases/download/v1.3.2/MinePartner-Connector-v1.3.2.zip)，解压到新目录。确认有 `navigation.js`，在新目录执行 `npm run setup`。
+2. 将 `MinePartner-Connector-v1.4.0.zip` 解压到新目录，也可使用同版本源码中的 `engine/`。从源码构建独立 ZIP 时，在仓库根目录执行 `python tools/package.py --out dist`。确认新目录有 `navigation.js` 和 `terrain.js`，在其中执行 `npm run setup`。
 3. 复制自己的 `connector.json` 和 `.minepartner/` 到新目录，或指定原配置文件路径。启动新目录里的 `node connector.js`。如果使用快捷方式或开机启动脚本，记得更新它的工作目录。回「营地」加入游戏。
 
 不要将个人配置或登录目录打包发给别人。

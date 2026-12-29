@@ -1,8 +1,9 @@
 'use strict'
 
-const { Movements } = require('mineflayer-pathfinder')
+const { Movements, pathfinder } = require('mineflayer-pathfinder')
 const { Vec3 } = require('vec3')
-const { DANGER, SENSITIVE, clearRay, eyeOf } = require('./safety')
+const { AIR, DANGER, SENSITIVE, clearRay, eyeOf, ensure } = require('./safety')
+const { canClear, canScaffold, cheap, isOrdinary, recordPlacement, terrainAt } = require('./terrain')
 
 const entrance = /(?:^|_)(?:door|fence_gate)$/
 const protectedDoor = /(?:^|_)(?:door|trapdoor|fence_gate)$/
@@ -22,11 +23,28 @@ class SafeMovements extends Movements {
     super(bot)
     this.blockedDoors = new Map()
     this.hazards = new Set()
+    this.scafoldingBlocks = cheap.map(n => bot.registry.itemsByName[n]?.id).filter(Boolean)
+    this.digCost = 3
+    this.placeCost = 8
     this.canOpenDoors = false // never queue the native useOne placement
     for (const block of bot.registry.blocksArray) {
       if (DANGER.has(block.name)) this.blocksToAvoid.add(block.id)
       if (protectedDoor.test(block.name) || DANGER.has(block.name)) this.blocksCantBreak.add(block.id)
     }
+  }
+
+  countScaffoldingItems () {
+    return this.bot.inventory.items().reduce((sum, i) =>
+      sum + (this.scafoldingBlocks.includes(i.type) && isOrdinary(i) ? i.count : 0), 0)
+  }
+
+  getScaffoldingItem () {
+    const items = this.bot.inventory.items()
+    for (const id of this.scafoldingBlocks) {
+      const stack = items.find(i => i.type === id && isOrdinary(i))
+      if (stack) return stack
+    }
+    return null
   }
 
   clearCollisionIndex () {
@@ -50,6 +68,7 @@ class SafeMovements extends Movements {
 
   safeToBreak (block) {
     if (!this.canDig || !block?.position || this.blocksCantBreak.has(block.type)) return false
+    if (!canClear(this.bot, block, this.at)) return false
     const above = this.bot.blockAt(block.position.offset(0, 1, 0), false)
     if (!above || SENSITIVE.test(above.name) || DANGER.has(above.name)) return false
     return super.safeToBreak(block)
@@ -57,13 +76,10 @@ class SafeMovements extends Movements {
 
   getNeighbors (node) {
     // Only cache during this expansion. A door or lava flow can change on the next tick.
-    const tiles = new Map()
-    const at = (x, y, z) => {
-      const k = x + ',' + y + ',' + z
-      if (!tiles.has(k)) tiles.set(k, this.bot.blockAt(new Vec3(x, y, z), false))
-      return tiles.get(k)
-    }
-    return super.getNeighbors(node).filter(move => this.permitted(node, move, at))
+    const at = this.at = terrainAt(this.bot)
+    try {
+      return super.getNeighbors(node).filter(move => this.permitted(node, move, at))
+    } finally { this.at = undefined }
   }
 
   permitted (from, to, at) {
@@ -112,13 +128,47 @@ class SafeMovements extends Movements {
         }
       }
     }
+    if (to.toPlace.length && !this.scafoldingBlocks.length) return false
     for (const p of to.toPlace) {
-      for (const b of [at(p.x, p.y, p.z), at(p.x + p.dx, p.y + p.dy, p.z + p.dz)]) {
-        if (!b || DANGER.has(b.name) || protectedDoor.test(b.name)) return false
-      }
+      const ref = at(p.x, p.y, p.z)
+      const dest = at(p.x + p.dx, p.y + p.dy, p.z + p.dz)
+      // A* also evaluates the second step of a bridge before the first exists.
+      if (!canScaffold(this.bot, ref, dest, at, AIR.has(ref?.name))) return false
     }
+    // Bias towards a walkable detour even for instant breaks in creative mode.
+    to.cost += to.toBreak.length * 5
     return true
   }
+}
+
+// Mineflayer-pathfinder can equip a tool asynchronously after A* finishes.
+// Re-read the live tile here. Install these guards only on the pathfinder's
+// view of the bot, so an explicit dig/placement never changes route privileges.
+function travelPlugin (bot) {
+  const edits = {
+    async dig (block, ...args) {
+      const pf = bot.pathfinder
+      const live = bot.blockAt(block.position, false)
+      ensure(pf.goal && pf.isMining() && live && live.stateId === block.stateId &&
+        pf.movements instanceof SafeMovements && pf.movements.safeToBreak(live), '目标方块已变化')
+      return bot.dig(live, ...args)
+    },
+    async placeBlock (ref, face, ...args) {
+      const pf = bot.pathfinder
+      const stack = bot.heldItem
+      const dest = ref.position.plus(face)
+      const live = bot.blockAt(ref.position, false)
+      ensure(pf.goal && pf.isBuilding() && pf.movements instanceof SafeMovements &&
+        isOrdinary(stack) && pf.movements.scafoldingBlocks.includes(stack.type) &&
+        live?.stateId === ref.stateId && canScaffold(bot, live, bot.blockAt(dest, false)), '放置前目标已变化')
+      await bot.placeBlock(live, face, ...args)
+      ensure(bot.blockAt(dest, false)?.name === stack.name, '服务端没有确认放置')
+      recordPlacement(bot, dest, stack.name, true)
+    }
+  }
+  pathfinder(new Proxy(bot, {
+    get: (target, prop) => Object.hasOwn(edits, prop) ? edits[prop] : Reflect.get(target, prop)
+  }))
 }
 
 // Aim at the broad face that is actually visible from this side of the door.
@@ -234,4 +284,4 @@ function watchRoute (bot, notice) {
   }
 }
 
-module.exports = { SafeMovements, watchRoute }
+module.exports = { SafeMovements, travelPlugin, watchRoute }

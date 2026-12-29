@@ -16,7 +16,17 @@ from minepartner.brain import Brain
 from minepartner.dashboard import Dashboard
 from minepartner.diagnostics import Diagnostics, describe, engine_detail, tracing
 from minepartner.engine import Engine
-from minepartner.intent import command, decode, design, local, local_plan, model_actions, validate
+from minepartner.intent import (
+    autonomy_order,
+    command,
+    decode,
+    design,
+    local,
+    local_plan,
+    model_actions,
+    scope_edits,
+    validate,
+)
 from minepartner.native import (
     ACTION,
     BUILD,
@@ -177,6 +187,44 @@ class ConfigTests(unittest.TestCase):
         for cfg in (Settings(allow_dig=False), Settings(allow_build=False)):
             with self.assertRaises(Refused):
                 validate(plan, cfg, STATE, "Alex")
+
+    def test_demolition_order_applies_only_to_the_requested_work(self):
+        def checked(order, line):
+            steps = validate(local_plan(line) or [local(line)], Settings(), STATE, "Alex")
+            scope_edits(order, steps)
+            return steps
+
+        for text in ("跟着我", "帮我收集点材料", "帮我砍掉几根原木", "自己生存，别碰房子"):
+            self.assertNotIn("ordered", checked(text, "collect oak_log 3")[0])
+        self.assertNotIn("ordered", checked("跟着我", "dig 2 64 1")[0])
+        for text in ("别把这块玻璃拆了", "你会拆房子吗？", "如果拆掉这块会怎样", "怎么拆房子", "不用拆"):
+            with self.subTest(text), self.assertRaises(Refused):
+                checked(text, "dig 2 64 1")
+        order = "帮我把 1，64，1 到 3，65，1 的玻璃拆掉，然后砍两根原木"
+        steps = checked(order, "dig 3 65 1 1 64 1 -> collect logs 2")
+        self.assertTrue(steps[0]["ordered"])
+        self.assertEqual(steps[0]["item"], "glass")
+        self.assertNotIn("ordered", steps[1])
+        for wrong in ("dig 3 65 2 1 64 1", "dig 3 65 1 1 64 1 oak_planks", "dig 7 64 1"):
+            with self.assertRaises(Refused):
+                checked(order, wrong)
+        with self.assertRaises(Refused):
+            checked("帮我拆掉这块", "dig 1 64 1 -> dig 2 64 1")
+        self.assertTrue(checked("拆掉两块玻璃", "collect glass 2")[0]["ordered"])
+        paired = checked("先去砍一根木头，然后拆掉我指着的那块", "collect logs 1 -> dig target")
+        self.assertNotIn("ordered", paired[0])
+        self.assertTrue(paired[1]["ordered"])
+        self.assertEqual(local("帮我拆掉 1，64，2 到 3，64，2 的玻璃")["item"], "glass")
+        self.assertEqual(local("挖3块粗铁")["item"], "raw_iron")
+        with self.assertRaises(Refused):
+            checked("拆掉两块玻璃", "collect glass 3")
+        self.assertEqual(checked("把我指着的这块拆掉", "dig 7 64 1")[0]["pos"], "target")
+        with self.assertRaises(Refused):
+            model_actions({"actions": [{"op": "dig", "pos": [3, 65, 1], "ordered": True}]})
+        with self.assertRaises(Refused):
+            checked("dig 1 64 1 12 80 12", "dig 1 64 1 12 80 12")
+        self.assertIsNone(autonomy_order("你会自己生存吗？"))
+        self.assertEqual(autonomy_order("自己去生存吧，先做石镐"), ("survival", "先做石镐"))
 
     def test_ambiguous_model_plans_are_rejected_without_echo(self):
         for bad in (
@@ -741,7 +789,9 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
     async def test_scene_model_can_decline_and_never_runs_actions(self):
         c = self.s.companion
         self.accompany()
-        self.s.cfg = self.s.brain.cfg = replace(self.s.cfg, scene_provider="a-scene-model")
+        self.s.cfg = self.s.brain.cfg = replace(
+            self.s.cfg, scene_provider="a-scene-model", scene_calls_hour=4
+        )
         self.ctx.respond("SKIP")
         self.assertFalse(self.cue("rain"))
         self.assertTrue(self.cue("dusk"))
@@ -750,7 +800,7 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.spoken())
         req = self.ctx.llm_generate.await_args.kwargs
         self.assertEqual(req["chat_provider_id"], "a-scene-model")
-        self.assertEqual(req["max_tokens"], self.cfg.max_reply_tokens)
+        self.assertNotIn("max_tokens", req)  # inherit provider defaults unless explicitly set
         self.assertNotIn("actions", req["system_prompt"])
         self.assertIn(self.ctx.prompt, req["system_prompt"])
         self.assertEqual(self.s.brain.usage()["scene_hour"], 1)
@@ -803,7 +853,8 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         now = time.monotonic()
         brain.calls.extend([now] * 601)
         brain.scenes.extend([now] * 31)
-        self.assertFalse(self.cue("dusk"))
+        self.assertEqual((self.cfg.max_calls_hour, self.cfg.scene_calls_hour), (-1, -1))
+        self.assertTrue(brain.can_call(scene=True))
 
         async def limits(total, active):
             await panel.control(
@@ -814,6 +865,8 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
                 }
             )
 
+        await limits(36, 4)
+        self.assertFalse(self.cue("dusk"))
         await limits(-1, -1)
         self.assertTrue(self.cue("dusk"))
         await self.drain()
@@ -1421,6 +1474,171 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         await self.drain()
         self.assertFalse(self.spoken())
         self.assertFalse(self.s.visitors.history.lines)
+
+    async def test_survival_uses_the_requested_goal_and_live_feedback(self):
+        self.s.auto_paused = True
+        self.s.engine.state["suspended"] = True
+        self.assertIn("自由生存", await self.s.handle(GROUP, "自己去生存吧，优先做石镐"))
+        self.assertEqual(self.s.engine.sent[-1], ("resume_auto", {"solo": True}))
+        self.s.engine.state["suspended"] = False
+        self.s.engine.rpc = AsyncMock(
+            return_value={"resources": [["stone", 2, 64, 4]], "needsTool": ["stone"]}
+        )
+        self.ctx.respond('{"actions":[{"op":"collect","item":"logs","count":3}]}')
+        await self.s.autonomy_once()
+        first = self.ctx.llm_generate.await_args.kwargs
+        self.assertIn("优先做石镐", first["prompt"])
+        self.assertIn("needsTool", first["prompt"])
+        self.assertNotIn("max_tokens", first)
+        self.assertTrue(self.s.job.autonomous)
+        await self.s.on_engine("result", {"id": self.s.job.id, "ok": False, "index": 0, "detail": "树冠消失"})
+        self.s.last_autonomy = 0
+        self.ctx.respond('{"actions":[{"op":"go","pos":[5,64,5]}]}')
+        await self.s.autonomy_once()
+        second = self.ctx.llm_generate.await_args.kwargs
+        self.assertIn("树冠消失", second["prompt"])
+        self.assertIn("logs", second["prompt"])
+        self.assertEqual(self.s.job.actions, [{"op": "go", "pos": [5, 64, 5]}])
+        await self.s.stop()
+        self.assertEqual(self.s.priority, "")
+        self.assertTrue(self.s.auto_paused)
+
+    async def test_model_can_start_focused_autonomy_but_cannot_borrow_a_dig_order(self):
+        self.ctx.respond('{"actions":[{"op":"autonomy","mode":"survival","goal":"优先准备食物"}]}')
+        self.assertIn("自由生存", await self.s.handle(GROUP, "接下来你自己在这里生活，先找吃的", game=True))
+        self.assertEqual(self.s.priority, "优先准备食物")
+        self.ctx.respond('{"actions":[{"op":"dig","pos":[2,64,1],"ordered":true}]}')
+        with self.assertRaises(Refused):
+            await self.s.autonomy_once()
+        self.assertIsNone(self.s.job)
+
+    async def test_receipts_survive_planning_rejections_and_an_early_result(self):
+        for reason in ("empty", "invalid", "denied", "early"):
+            self.send.reset_mock()
+            self.s.engine.submit_action = AsyncMock(return_value=True)
+            if reason == "early":
+
+                async def immediate(ticket, **kw):
+                    for _ in range(2):
+                        await self.s.on_engine("result", {"id": kw["id"], "ok": True, "detail": "木板完工"})
+
+                self.s.engine.submit_action.side_effect = immediate
+            await self.s.handle(GROUP, "craft planks 4")
+            if reason != "early":
+                job = self.s.job
+                if reason == "empty":
+                    self.ctx.respond('{"say":"好呀","actions":[]}')
+                    await self.s.handle(GROUP, "plan 有什么建议")
+                elif reason == "invalid":
+                    with self.assertRaises(Refused):
+                        await self.s.handle(GROUP, "go 800 64 0")
+                else:
+                    self.s.engine.submit_action.side_effect = Refused("正在进食")
+                    with self.assertRaises(Refused):
+                        await self.s.handle(GROUP, "collect logs 2")
+                self.assertIs(self.s.job, job)
+                for _ in range(2):
+                    await self.s.on_engine("result", {"id": job.id, "ok": True, "detail": "木板完工"})
+            await self.drain()
+            self.send.assert_awaited_once_with(GROUP.umo, "[旅伴] 木板完工")
+            self.assertIsNone(self.s.job)
+
+    async def test_wait_and_come_report_completion_once_even_without_detail(self):
+        for line in ("wait 60", "come"):
+            self.send.reset_mock()
+            await self.s.handle(GROUP, line)
+            job = self.s.job
+            for _ in range(2):
+                await self.s.on_engine("result", {"id": job.id, "ok": True})
+            await self.drain()
+            self.send.assert_awaited_once()
+            self.assertIn("已完成", self.send.await_args.args[1])
+
+    async def test_engine_never_evicts_results_for_notices_and_reactions(self):
+        engine = Engine(self.cfg, self.home, self.s.on_engine)
+        engine.enqueue("result", {"id": "first"})
+        for _ in range(300):
+            for kind in ("notice", "chat", "reaction"):
+                engine.enqueue(kind, {})
+        engine.enqueue("result", {"id": "last"})
+        self.assertLessEqual(engine._queue.qsize(), 91)
+        results = [engine._queue.get_nowait() for _ in range(engine._queue.qsize())]
+        self.assertEqual([data["id"] for _, event, data in results if event == "result"], ["first", "last"])
+
+    async def test_spoken_build_completion_is_also_prioritized_on_qq(self):
+        self.accompany()
+        self.ctx.respond("房子建好啦！")
+        for _ in range(8):
+            self.s.journal.allow(("push", GROUP.room), 8, 12)
+        await self.s.handle(GROUP, "build cabin", game=True)
+        await self.s.on_engine("result", {"id": self.s.job.id, "ok": True, "detail": "完成"})
+        async with asyncio.timeout(2):
+            while not self.spoken():
+                await asyncio.sleep(0.01)
+        self.s.journal.rates.clear()
+        await self.drain()
+        self.send.assert_awaited_once_with(GROUP.umo, "[旅伴] 房子建好啦！")
+
+    async def test_receipts_queue_ahead_of_busy_relay_and_revoke_on_world_change(self):
+        room = self.s.rooms.active(GROUP.room)
+        rates = self.s.journal
+        for _ in range(8):
+            self.assertTrue(rates.allow(("push", GROUP.room), 8, 12))
+        await self.s.handle(GROUP, "craft planks 4")
+        await self.s.on_engine("result", {"id": self.s.job.id, "ok": True, "detail": "排队回执"})
+        await asyncio.sleep(0)
+        self.send.assert_not_awaited()
+        rates.rates.clear()
+        await self.s.publish(room, "[MC] 普通群聊")
+        await self.drain()
+        self.send.assert_awaited_once_with(GROUP.umo, "[旅伴] 排队回执")
+        rates.rates.clear()
+        for _ in range(8):
+            rates.allow(("push", GROUP.room), 8, 12)
+        await self.s.handle(GROUP, "craft planks 4")
+        await self.s.on_engine("result", {"id": self.s.job.id, "ok": True, "detail": "旧会话"})
+        await asyncio.sleep(0)
+        await self.s.unlink(GROUP.room, GROUP.uid)
+        await asyncio.gather(*self.s.tasks, return_exceptions=True)
+        self.send.assert_awaited_once()
+
+    async def test_server_profiles_are_persistent_and_scoped_to_the_player(self):
+        cfg = FakeConfig()
+        panel = Dashboard(self.s, cfg)
+
+        async def command(op, **kw):
+            return await panel.control({"op": op, "revision": panel.revision, **kw})
+
+        await self.s.rooms.save()
+        await command("bookmark", name="旧服")
+        await command(
+            "bookmark",
+            name="旅行",
+            server={"host": "second.local", "port": 25571, "username": "Birch", "view_distance": "short"},
+        )
+        await command("bookmark", name="旅行服", previous="旅行", server=panel.profiles["旅行"])
+        self.assertEqual(panel.active_profile, "旧服")
+        self.assertNotIn("旅行服", await self.s.handle(GROUP, "servers"))
+        self.assertIn("旅行服", await self.s.handle(ADMIN, "servers"))
+        self.assertNotIn("second.local", await self.s.handle(ADMIN, "servers"))
+        with self.assertRaises(Refused):
+            await self.s.handle(GROUP, "server 旅行服")
+        with self.assertRaises(Refused):
+            await command("bookmark", name="错", server={"host": "x", "allow_commands": True})
+        self.assertTrue(self.s.engine.online)
+        await self.s.handle(ADMIN, "server 旅行服")
+        self.assertFalse(self.s.engine.desired)
+        self.assertFalse(self.s.rooms.link(GROUP))
+        self.assertEqual(cfg["view_distance"], "short")
+        bind(self.s.rooms)
+        await self.s.rooms.save()
+        self.assertIn("旧服", await self.s.handle(GROUP, "servers"))
+        await self.s.handle(GROUP, "server 旧服")
+        self.assertEqual(self.s.cfg, self.cfg)
+        self.assertEqual(self.s.rooms.link(GROUP).player, "Alex")
+        self.assertEqual(panel.profiles, Dashboard(self.s, cfg).profiles)
+        await command("remove_bookmark", name="旅行服")
+        self.assertEqual(set(Dashboard(self.s, cfg).profiles), {"旧服"})
 
     async def test_autonomy_has_no_owner_or_qq_and_yields_to_actions(self):
         self.s.rooms.forget(GROUP.room)
@@ -2245,6 +2463,7 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
             await panel.control({**request, "op": "action", "action": "cmd time set day"})
         await panel.control({**request, "op": "bookmark", "name": "原服"})
         self.assertEqual(panel.profiles["原服"]["host"], "localhost")
+        request["revision"] = panel.revision
         save = {**request, "op": "save", "settings": {"host": "other.example"}}
         with self.assertRaises(Refused):
             await panel.control(save)

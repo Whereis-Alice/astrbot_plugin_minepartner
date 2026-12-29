@@ -16,12 +16,19 @@ function validate (config) {
   ensure(url.protocol === 'wss:' || (url.protocol === 'ws:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)), '公网连接器必须使用 wss://')
   ensure(!url.username && !url.password && !url.search && !url.hash, 'URL 不能含凭据、参数或片段')
   ensure(typeof config.token === 'string' && /^[a-zA-Z0-9_-]{40,90}$/.test(config.token), '请从 AstrBot 面板生成连接器密钥')
-  ensure(typeof config.host === 'string' && config.host && Number.isSafeInteger(config.port) && config.port > 0 && config.port <= 65535 && validName(config.username), '请设置固定的目标服务器、端口和账号标记')
-  ensure(['offline', 'microsoft'].includes(config.auth), '登录方式无效')
+  ensure(!Object.hasOwn(config, 'targets') || Array.isArray(config.targets), 'targets 应为服务器列表')
+  const targets = [config, ...(config.targets || [])]
+  for (const entry of targets) {
+    ensure(entry && typeof entry.host === 'string' && entry.host && Number.isSafeInteger(entry.port) &&
+      entry.port > 0 && entry.port <= 65535 && validName(entry.username), '请设置固定的目标服务器、端口和账号标记')
+    ensure(['offline', 'microsoft'].includes(entry.auth), '登录方式无效')
+  }
   return config
 }
-function checkTarget (cfg, target) {
-  for (const key of ['host', 'port', 'username', 'auth']) ensure(cfg[key] === target[key], '面板与连接器的目标不一致，请核对地址、端口、账号和登录方式')
+function checkTarget (cfg, config) {
+  const target = [config, ...(config.targets || [])].find(entry =>
+    ['host', 'port', 'username', 'auth'].every(key => cfg[key] === entry[key]))
+  ensure(target, '面板与连接器的目标不一致，请核对地址、端口、账号和登录方式')
   if (target.allow_commands !== true) { cfg.allow_commands = false; cfg.commands = [] }
   if (target.allow_storage !== true) cfg.allow_storage = false
 }
@@ -40,7 +47,7 @@ function serve (config, home) {
     }
     function send (data) { if (ws.readyState === 1) ws.send(JSON.stringify(data)) }
     ws.addEventListener('open', () => {
-      send({ token: config.token, protocol: 1 })
+      send({ token: config.token, protocol: 1, terrain: 1 })
       timer = setInterval(() => {
         if (Date.now() - last > 35000) { stop(); ws.close() } else send({ heartbeat: Date.now() })
       }, 10000)

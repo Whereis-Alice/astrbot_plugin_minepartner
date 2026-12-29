@@ -48,7 +48,7 @@ class Engine:
         self.ready = False
         self.last_frame = 0.0
         self.started = 0.0
-        self._queue = asyncio.Queue(maxsize=128)
+        self._queue = asyncio.Queue()
         self.action_fence = 0
         self.action_latest = 0
 
@@ -134,11 +134,10 @@ class Engine:
                         self.on_event("error", self.reason)
 
     def enqueue(self, event: str, data: dict) -> None:
-        # Keep a reserve for job results even under sustained player chat.
-        if event == "chat" and self._queue.qsize() >= 90:
+        # Bound ambient traffic at admission. Never evict an earlier result
+        # to admit a notice or reaction in the middle of a chat burst.
+        if event in ("chat", "notice", "reaction") and self._queue.qsize() >= 90:
             return
-        if self._queue.full():
-            self._queue.get_nowait()
         self._queue.put_nowait((self.session, event, data))
 
     async def watch(self) -> None:
@@ -457,6 +456,15 @@ class Engine:
                 )
             ):
                 await socket.close(code=4003)
+                return socket
+            if hello.get("terrain") != 1:
+                # Older connectors run their own unguarded pathfinder. They
+                # cannot safely interpret independent travel/work permissions.
+                self.reason = "请将电脑连接器更新至 v1.4.0 或以上，旧版寻路可能误拆建筑"
+                if self.on_event:
+                    self.on_event("warning", self.reason)
+                self.desired = False
+                await socket.close(code=4003, message=b"Update MinePartner Connector to v1.4.0+")
                 return socket
             self.socket = socket
             await socket.send_json({"ready": True})

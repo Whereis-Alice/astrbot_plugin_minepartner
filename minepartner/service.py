@@ -26,7 +26,19 @@ from .diagnostics import (
     tracing,
 )
 from .engine import Engine
-from .intent import ALIASES, MARK, QUERIES, command, local, local_plan, position, validate
+from .intent import (
+    ALIASES,
+    MARK,
+    QUERIES,
+    autonomy_order,
+    command,
+    local,
+    local_plan,
+    play_order,
+    position,
+    scope_edits,
+    validate,
+)
 from .rooms import Journal, Link, Peer, Room, Rooms
 from .settings import NAME, Refused, Settings, clean, player_id
 from .usage import Usage
@@ -40,6 +52,9 @@ HELP = """方块旅伴 · /mp 帮助
 角色 /mp 台词 开启（调用一次对话模型），/mp 台词 关闭。源码 /mp source
 行动 /mp 跟着我、保护我、来我这、停下、急停、挥手、睡觉、钓鱼、收庄稼
 战斗 /mp threats、attack zombie、hunt cow 2、清怪、撤退。制作前可问 /mp needs 木镐 1
+服务器 /mp servers、/mp server 生存服、/mp 切服 生存服、/mp play 生存服 优先做石镐
+生存 /mp 自己去生存吧，先做石镐、/mp 智能同行、/mp 关闭自主
+拆除 /mp focus、/mp dig target、/mp dig 12 64 8 14 66 8 glass
 探索 /mp status、inventory、players、nearby、scan、find oak_log、recipe stick、go 12 64 8
 制作 /mp collect oak_log 3、craft oak_planks 4、give bread 2、装备铁镐、整备
 建造 /mp preview cabin、supplies cabin、prepare cabin、build cabin、mark 家、return 家
@@ -158,6 +173,7 @@ def result_line(step: dict, ok: bool, detail: str, size: int) -> str:
         "design": "搭好了，你过来看看？",
         "prepare": "材料齐了，准备在哪儿搭？",
         "go": "我到啦。",
+        "come": "我到你身边啦。",
         "eat": "吃好了。",
         "disengage": "我收手了，先不追了。",
         "revisit": "我回去看过了，还在原来的位置。",
@@ -183,13 +199,20 @@ class Service:
         # Model turns and queued engine writes have different lifetimes.
         self.action_serial = 0
         self.auto_override: str | None = None
+        self.priority = ""
         self.auto_revision = 0
         self.auto_paused = False
         self.player_plans = 0
         self.auto_results: deque[dict] = deque(maxlen=4)
         self.job: Job | None = None
+        # A planning ticket can expire without an engine handover. Only an
+        # accepted action may supersede the current job and its receipt.
+        self.accepted_id = ""
+        self.submitting: Job | None = None
+        self.early_result: dict | None = None
         self.owner: Peer | None = None
         self.active_peer: Peer | None = None
+        self.servers = None
         self.routes: dict[str, str] = {}
         self.outbound: dict[asyncio.Task, str] = {}
         self.generation = 0
@@ -202,6 +225,7 @@ class Service:
         self.last_autonomy = 0.0
         self.lease = 0.0
         self.jobs_lock = asyncio.Lock()
+        self.receipt_locks: dict[str, asyncio.Lock] = {}
         self.tasks: set[asyncio.Task] = set()
         self.alive = True
         self.resume: dict[str, tuple[str, list, str]] = {}
@@ -248,6 +272,7 @@ class Service:
 
     async def change_autonomy(self, mode: str | None) -> None:
         self.auto_override = mode
+        self.priority = ""
         self.auto_revision += 1
         job = self.job
         if job and job.autonomous and self.engine.online:
@@ -256,6 +281,58 @@ class Service:
                 await self.engine.rpc("cancel_auto", id=job.id, _guard=lambda: self.job is job)
         self.note("config", "当前自主模式 · " + self.autonomy_mode)
 
+    async def request_mode(self, peer: Peer, mode: str, goal: str = "") -> str:
+        """An explicit play request may release standby or an existing escort."""
+        self.ensure_control(peer)
+        if mode not in ("survival", "assist", "off") or not isinstance(goal, str) or SECRET.search(goal):
+            raise Refused("请选择自由生存、智能同行或关闭自主。")
+        if mode == "off":
+            await self.change_autonomy("off")
+            return "本次已关闭自主决策，保留本地反应。"
+        if not self.engine.online and not self.engine.desired:
+            if mode != "survival":
+                raise Refused("请先让我加入游戏，再开始同行。")
+            cfg, ticket, link = self.cfg, self.ticket, self.rooms.link(peer)
+            await self.engine.start(manual=True)
+            if self.cfg is not cfg or self.ticket != ticket or self.rooms.link(peer) is not link:
+                raise Refused("会话或配置已变更，请重新交代生存目标。")
+            self.ensure_control(peer)
+        ticket = self.reserve(peer) if self.engine.online else self.ticket
+        session, generation = self.engine.session, self.generation
+
+        def current():
+            return (
+                self.alive
+                and self.ticket == ticket
+                and self.engine.session == session
+                and self.generation == generation
+                and self.rooms.can_control(peer)
+            )
+
+        await self.change_autonomy(mode)
+        if not current():
+            raise Refused("请求已过期，请检查当前模式。")
+        if self.engine.online and (
+            self.auto_paused
+            or self.engine.state.get("suspended")
+            or (mode == "survival" and self.engine.state.get("escort"))
+        ):
+            await self.engine.rpc("resume_auto", solo=mode == "survival", _guard=current)
+        if not current():
+            raise Refused("请求已过期，请检查当前模式。")
+        self.priority = clean(goal, 200)
+        self.auto_paused = False
+        self.auto_results.clear()
+        self.last_autonomy = self.last_user_action = 0
+        message = (
+            "本次已开启自由生存，我会自己观察、找资源和做装备。"
+            if mode == "survival"
+            else "本次已切换为智能同行，跟随或护卫时我会主动帮忙。"
+        )
+        if not self.engine.online:
+            message = "已安排上线后开始自由生存。" if mode == "survival" else "已安排上线后开启智能同行。"
+        return message + ("我会记着「" + self.priority + "」。" if self.priority else "")
+
     def auto_goal(self, pending: Job | None = None) -> tuple | None:
         state = self.engine.state
         if (
@@ -263,6 +340,7 @@ class Service:
             or self.autonomy_mode == "off"
             or not self.engine.online
             or self.job is not pending
+            or self.submitting is not None
             or self.auto_paused
             or self.emergency_running
             or self.player_plans
@@ -323,7 +401,12 @@ class Service:
         observed = await self.engine.rpc("query", op="observe", timeout=3, _guard=valid)
         if not valid():
             return
-        state = {**self.engine.state, "observed": observed, "outcomes": list(self.auto_results)}
+        state = {
+            **self.engine.state,
+            "observed": observed,
+            "outcomes": list(self.auto_results),
+            "priority": self.priority,
+        }
         _, raw = await self.brain.think(
             peer, state, prompt, "autonomy", guard=valid, spoken="智能同行" if following else "自主生存"
         )
@@ -392,6 +475,7 @@ class Service:
 
     def revoke(self, key: str) -> str:
         self.interrupted.pop(key, None)
+        self.receipt_locks.pop(key, None)
         self.companion.clear(key, forget=True)
         for task, room in list(self.outbound.items()):
             if room == key and task is not asyncio.current_task():
@@ -470,9 +554,33 @@ class Service:
             return  # The game channel has no QQ address. Mirror only what was actually said publicly.
         if room.platform.startswith("qq_official") and not self.cfg.official_push:
             return
-        if not self.journal.allow(("push", room.key), 8 if room.platform == "aiocqhttp" else 2, 12):
-            self.skipped += 1
+        # Give queued receipts first use of an adapter window as it reopens.
+        # User messages can keep arriving while a completed task is waiting.
+        key = ("push", room.key)
+        limit = 8 if room.platform == "aiocqhttp" else 2
+        lock = self.receipt_locks.setdefault(room.key, asyncio.Lock())
+        if not force:
+            if lock.locked() or not self.journal.allow(key, limit, 12):
+                self.skipped += 1
+                return
+            await self._deliver(room, text)
             return
+        generation, journal = self.generation, self.journal
+        async with lock:
+            while (
+                self.alive
+                and self.generation == generation
+                and self.journal is journal
+                and self.rooms.active(room.key) is room
+                and self.cfg.report_tasks
+                and (not room.platform.startswith("qq_official") or self.cfg.official_push)
+            ):
+                if journal.allow(key, limit, 12):
+                    await self._deliver(room, text)
+                    return
+                await asyncio.sleep(0.5)
+
+    async def _deliver(self, room: Room, text: str) -> None:
         try:
             async with asyncio.timeout(10):
                 delivered = await self.send(room.umo, clean(text, 360))
@@ -538,6 +646,15 @@ class Service:
             )
         return None
 
+    async def focus(self, peer: Peer) -> dict:
+        link = self.rooms.link(peer)
+        if not link:
+            raise Refused("请先绑定角色，再对着目标方块告诉我。")
+        result = await self.engine.rpc("query", op="focus", player=link.player, uuid=link.uuid)
+        if self.rooms.link(peer) is not link:
+            raise Refused("身份已变化，请重新指向目标。")
+        return result
+
     async def site(self, query: dict) -> dict:
         step = validate([{**query, "op": "build"}], self.cfg, self.engine.state)[0]
         return await self.engine.rpc("query", op="site", name=step["name"], pos=step.get("pos"))
@@ -558,6 +675,10 @@ class Service:
             if result:
                 self.companion.remember_recipe(peer, query, order)
 
+        if query["op"] == "focus":
+            target = await self.focus(peer)
+            finish(target)
+            return f"你指着 {target['name']} · {' '.join(map(str, target['pos']))}"
         if query["op"] == "site":
             result = await self.site(query)
             finish(result)
@@ -568,10 +689,23 @@ class Service:
             )
         if query["op"] == "scan":
             observed = await self.engine.rpc("query", op="observe")
-            return "\n".join(
-                title + " · " + ("、".join(" ".join(map(str, row)) for row in observed[key]) or "未发现")
-                for key, title in (("entities", "可见实体"), ("blocks", "可见资源"))
+            summary = "\n".join(
+                title
+                + " · "
+                + ("、".join(" ".join(map(str, row)) for row in observed.get(key, [])) or "未发现")
+                for key, title in (
+                    ("entities", "可见实体"),
+                    ("blocks", "可见资源"),
+                    ("resources", "可采候选"),
+                    ("explore", "探索候选"),
+                )
+                if key in observed
             ) + "".join("\n" + location_report(x) for x in observed.get("remembered", []))
+            if observed.get("needsTool"):
+                summary += "\n缺合适工具 · " + "、".join(observed["needsTool"])
+            if observed.get("nextTool"):
+                summary += "\n工具升级 · " + dump(observed["nextTool"])
+            return summary
         if query["op"] == "block":
             query = {**query, "pos": position(query["pos"], self.cfg, self.engine.state)}
         result = await self.engine.rpc("query", **query)
@@ -677,6 +811,7 @@ class Service:
         self.interrupted.clear()
         if not (state.get("online") and self.engine.desired):
             self.auto_override = None
+            self.priority = ""
         # A respawn, dimension change or automatic reconnect is not a new player order.
         self.auto_results.clear()
         self.companion.clear(forget=True)
@@ -684,6 +819,8 @@ class Service:
         self.ticket += 1
         self.engine.invalidate_actions(self.action_serial)
         self.owner = self.active_peer = self.job = None
+        self.accepted_id = ""
+        self.submitting = self.early_result = None
         self.generation += 1
         for key in list(self.routes):
             self.revoke(key)
@@ -704,6 +841,7 @@ class Service:
 
     async def stop(self, hard: bool = True) -> str:
         self.auto_paused = True
+        self.priority = ""
         self.interrupted.clear()
         self.auto_results.clear()
         self.checkpoint(self.engine.state)
@@ -712,6 +850,8 @@ class Service:
         self.ticket += 1
         self.engine.invalidate_actions(self.action_serial)
         self.owner = self.active_peer = self.job = None
+        self.accepted_id = ""
+        self.submitting = self.early_result = None
         self.generation += 1
         # Only the turn which requested this stop may still deliver its own words.
         # An unrelated stop, disconnect or newer order must still fence out old replies.
@@ -756,8 +896,20 @@ class Service:
                 command_access,
                 self.rooms.landmarks(peer.room),
             )
+            scope_edits(text, checked)
+            if not link and any(step.get("pos") == "target" for step in checked):
+                raise Refused("请先绑定角色，再对着目标方块告诉我。")
             if link:
                 for step in checked:
+                    if step.get("pos") == "target":
+                        target = await self.focus(peer)
+                        if ticket != self.ticket or (guard and not guard()):
+                            raise Refused("本轮请求已失效，请重新指向目标。")
+                        if step.get("item", target["name"]) != target["name"]:
+                            raise Refused("指向的方块和要拆的材料不一致。")
+                        step.update(
+                            pos=position(target["pos"], self.cfg, self.engine.state), item=target["name"]
+                        )
                     if step.get("player", "").lower() == link.player.lower():
                         step["uuid"] = link.uuid
             if checked[0]["op"] in ("stop", "stay"):
@@ -767,7 +919,8 @@ class Service:
             if retry and checked[0]["op"] in ("go", "come", "sleep", "equip"):
                 job.lore = lore
             self.checkpoint(self.engine.state)
-            self.job = job
+            generation = self.generation
+            self.submitting, self.early_result = job, None
             try:
                 handover = self.active_peer and not self.same_controller(peer, self.active_peer)
                 self.action_serial += 1
@@ -780,8 +933,8 @@ class Service:
                     **({"_guard": guard} if guard else {}),
                 )
             except BaseException as exc:
-                if self.job is job:
-                    self.job = None
+                if self.submitting is job:
+                    self.submitting = self.early_result = None
                 if isinstance(exc, Exception):
                     self.note(
                         "task",
@@ -789,12 +942,19 @@ class Service:
                         level="warning",
                     )
                 raise
-            if ticket != self.ticket:
-                raise Refused("操作已被更新的请求取代。")
+            if self.submitting is not job or generation != self.generation or not self.alive:
+                raise Refused("操作已被停止或连接已变化。")
+            early = self.early_result
+            self.submitting = self.early_result = None
+            self.job, self.accepted_id = job, job.id
             if handover:
                 self.companion.clear()
             self.active_peer = peer
             self.auto_paused = False
+            if early is not None:
+                await self.on_engine("result", early)
+            if ticket != self.ticket:
+                raise Refused("操作已被更新的请求取代。")
             for step in reversed(checked):
                 if self.companion.remember_recipe(peer, step):
                     break
@@ -898,6 +1058,14 @@ class Service:
         if actions:
             if role == "game":
                 ticket = self.reserve(peer)
+            if (
+                len(actions) == 1
+                and isinstance(actions[0], dict)
+                and actions[0].get("op") == "autonomy"
+                and not failed
+            ):
+                step = actions[0]
+                return await self.request_mode(peer, step.get("mode"), step.get("goal", ""))
             if failed and dump(actions) == dump(failed.actions):
                 return "没有找到新的可行方案，需要你帮忙。"
             accepted = await self.execute(
@@ -1124,6 +1292,19 @@ class Service:
             return "已解除本会话的游戏身份。"
         if peer.private and not self.rooms.link(peer):
             raise Refused("私聊请先用 /mp bind 游戏名 绑定。")
+        if not game and self.servers and (play := play_order(body)):
+            return await self.servers.travel(peer, play[0], join=True, goal=play[1])
+        if not game and head == "play" and self.servers:
+            name, _, goal = tail.partition(" ")
+            if not name:
+                raise Refused("请指定服务器，例如 /mp play 生存服 优先做石镐。")
+            return await self.servers.travel(peer, name, join=True, goal=goal.strip())
+        if (
+            not game
+            and head in ("servers", "服务器列表", "server", "切服", "换服", "加入服务器")
+            and self.servers
+        ):
+            return await self.servers.travel(peer, tail, join=head in ("切服", "换服", "加入服务器"))
         if not game and head in ("whoami", "我是谁", "身份"):
             link = self.rooms.link(peer)
             if not link:
@@ -1151,6 +1332,8 @@ class Service:
             self.rooms.landmarks(peer.room).pop(tail, None)
             await self.rooms.save()
             return "已移除地标。"
+        if order := autonomy_order(body):
+            return await self.request_mode(peer, *order)
         if head in ("resume", "继续施工"):
             return await self.resume_build(peer, game=game)
         if steps := local_plan(body):
@@ -1229,6 +1412,11 @@ class Service:
                 trace=job.trace if job else "",
             )
         elif event == "result":
+            # A short step may finish before the JSON-RPC acknowledgment arrives.
+            if self.submitting and data.get("id") == self.submitting.id:
+                if self.early_result is None:
+                    self.early_result = data
+                return
             if not self.job or data.get("id") != self.job.id:
                 return
             job, self.job = self.job, None
@@ -1236,13 +1424,23 @@ class Service:
             ok = data.get("ok") is True
             if job.autonomous:
                 self.auto_results.append(
-                    {"行动": [a["op"] for a in job.actions], "完成": ok, "结果": clean(text, 140)}
+                    {
+                        "行动": [
+                            {k: v for k, v in step.items() if k not in ("design", "uuid")}
+                            for step in job.actions
+                        ],
+                        "步骤": data.get("index", 0) + 1 if type(data.get("index")) is int else None,
+                        "完成": ok,
+                        "结果": clean(text, 180),
+                    }
                 )
             index = data.get("index", 0 if len(job.actions) == 1 else None)
             if type(index) is int and 0 <= index < len(job.actions):
                 step = job.actions[index]
                 stage = "已完成" if ok else "已中断" if data.get("cancelled") else "执行失败"
                 summary = f"{stage} · 第 {index + 1}/{len(job.actions)} 步 · {describe([step])}"
+                if not text:
+                    text = summary
                 detail = (
                     engine_detail(text, "" if ok else "引擎未提供可公开的原因")
                     if step["op"] != "command"
@@ -1256,7 +1454,7 @@ class Service:
             else:
                 self.note("error", "引擎回执缺少有效步骤编号", trace=job.trace)
                 return
-            if job.autonomous:
+            if job.autonomous or (data.get("cancelled") and self.submitting):
                 return
             room = self.rooms.active(job.peer.room)
             if job.peer.room != "@panel" and (not room or not self.rooms.can_control(job.peer)):
@@ -1282,20 +1480,19 @@ class Service:
             def receipt(allow_game=True):
                 if (
                     not self.cfg.report_tasks
-                    or self.ticket != job.ticket
+                    or self.accepted_id != job.id
                     or self.rooms.active(job.peer.room) is not room
                     or not self.rooms.can_control(job.peer)
                     or (
                         ok
                         and len(job.actions) == 1
-                        and step["op"]
-                        in ("follow", "guard", "wave", "look", "dance", "jump", "wait", "face", "come")
+                        and step["op"] in ("follow", "guard", "wave", "look", "jump", "face")
                     )
                 ):
                     return
                 quiet = self.companion.mode(job.peer) == "quiet"
                 if not job.game or not ok or not quiet:
-                    self.spawn(self.publish(room, "[旅伴] " + text, force=True), room.key)
+                    self.spawn(self.publish(room, "[旅伴] " + text, force=True), room.key, urgent=True)
                 if (
                     allow_game
                     and job.game
@@ -1305,13 +1502,13 @@ class Service:
                 ):
                     line = result_line(step, ok, text, len(job.actions))
                     if line:
-                        self.spawn(self.task_reply(job, line), room.key)
+                        self.spawn(self.task_reply(job, line), room.key, urgent=True)
 
             link = self.rooms.link(job.peer)
             if not (
                 ok
                 and link
-                and self.ticket == job.ticket
+                and self.accepted_id == job.id
                 and self.active_peer == job.peer
                 and not data.get("cancelled")
                 and step["op"] in ("build", "design")
@@ -1389,7 +1586,7 @@ class Service:
     async def task_reply(self, job: Job, line: str) -> None:
         def current():
             return (
-                self.ticket == job.ticket
+                self.accepted_id == job.id
                 and self.active_peer == job.peer
                 and self.rooms.can_control(job.peer)
                 and self.companion.mode(job.peer) != "quiet"
@@ -1405,7 +1602,9 @@ class Service:
         with contextlib.suppress(Refused):
             await self.say(peer, text)
 
-    async def game_reply(self, peer: Peer, text: str, *, guard=None, check_player=False) -> bool:
+    async def game_reply(
+        self, peer: Peer, text: str, *, guard=None, check_player=False, receipt=False
+    ) -> bool:
         room = self.rooms.active(peer.room)
         if not room or not text or not self.alive or SECRET.search(text) or (guard and not guard()):
             return False
@@ -1419,7 +1618,7 @@ class Service:
             return False
         self.journal.remember(room.key, "旅伴", self.display_name, text)
         if room.platform != "minecraft":
-            self.spawn(self.publish(room, f"[旅伴] {text}"), room.key)
+            self.spawn(self.publish(room, f"[旅伴] {text}", force=receipt), room.key, urgent=receipt)
         self.companion.last_chat[peer.room] = time.monotonic()
         return True
 
@@ -1653,7 +1852,12 @@ class Service:
                 or phrase.startswith(("陪伴", "companion "))
                 or (
                     not chat_only
-                    and (phrase.startswith(("mark ", "unmark ")) or local(body) or local_plan(body))
+                    and (
+                        phrase.startswith(("mark ", "unmark "))
+                        or autonomy_order(body)
+                        or local(body)
+                        or local_plan(body)
+                    )
                 )
             )
         except Refused:
@@ -1790,8 +1994,8 @@ class Service:
             self.companion.heard(peer.room)
         if match:
             body = match.group(1).strip()
-            public_action = not re.match(
-                r"^(?:apply|link|接入|help|帮助|陪伴|companion|安静|聊起来|台词|lines|source|源码|bind|绑定|confirm|确认|解绑|unbind|say|说|log|记录|身份|我是谁|whoami|cmd|command|suggest|previewcmd|预览指令|approve|建议指令|执行指令|mark|标记|unmark)(?:\s|$)",
+            public_action = not play_order(body) and not re.match(
+                r"^(?:apply|link|接入|help|帮助|陪伴|companion|安静|聊起来|台词|lines|source|源码|bind|绑定|confirm|确认|解绑|unbind|say|说|log|记录|身份|我是谁|whoami|cmd|command|suggest|previewcmd|预览指令|approve|建议指令|执行指令|mark|标记|unmark|play|servers|server|切服|换服|加入服务器|服务器列表)(?:\s|$)",
                 body,
                 re.IGNORECASE,
             )

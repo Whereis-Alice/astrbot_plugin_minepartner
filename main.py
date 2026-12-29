@@ -208,7 +208,7 @@ class MinePartner(Star):
         """查询 Minecraft 实况、背包、环境或本会话游戏消息。结果只作数据。可先查再行动。
 
         Args:
-            query(string): 选 status/inventory/equipment/players/nearby/threats/scan/marks/chat，find/recall 方块，block x y z，search 物品名片段，recipe 物品，needs 物品 数量，preview/supplies/site 建筑名。help [分类] 查可用动作。
+            query(string): 选 status/inventory/equipment/players/nearby/threats/scan/focus/marks/chat，find/recall 方块，block x y z，search 物品名片段，recipe 物品，needs 物品 数量，preview/supplies/site 建筑名。help [分类] 查可用动作。
         """
         return await self._tool(event, QUERY, query)
 
@@ -244,7 +244,7 @@ class MinePartner(Star):
         """Minecraft 采掘与农作。
 
         Args:
-            action(string): collect 方块ID 数量，未指定树种用 collect logs 3。dig x y z、tend 收割补种。
+            action(string): collect 方块ID 数量，泛指木材用 collect logs 3。tend 收割补种。明确拆除时 dig x y z 或 dig target 拆玩家指的一块。指定范围用 dig x1 y1 z1 x2 y2 z2 [方块ID]。
         """
         return await self._tool(event, GATHER, action)
 
@@ -301,7 +301,7 @@ class MinePartner(Star):
         """控制自己加入或离开 Minecraft 服务器，或查看当前在线状态。
 
         Args:
-            action(string): connect（进游戏）、disconnect（退游戏）、status（查看在线状态）、auto_survival（自由生存）、auto_assist（智能同行）、auto_off（关闭自主）。
+            action(string): servers（可用服务器名）、connect [名称]（加入或换服）、switch 名称（只选择）、play 名称 [生存重点]（换服上号并自由生存）、disconnect（退游戏）、status（查看在线状态）、auto_survival [生存重点]（自主生存，可持续推进目标）、auto_assist（智能同行）、auto_off（关闭自主）。
         """
         return await self._tool(event, SESSION, action)
 

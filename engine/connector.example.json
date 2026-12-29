@@ -6,5 +6,6 @@
   "auth": "offline",
   "username": "MinePartner",
   "allow_commands": false,
-  "allow_storage": false
+  "allow_storage": false,
+  "targets": []
 }

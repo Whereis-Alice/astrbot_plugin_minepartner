@@ -130,7 +130,7 @@ server.on('playerJoin', client => {
     const position = new Vec3(loc.x + x,loc.y + y,loc.z + z)
     const it = workshopOnly ? stock[36 + hotbar] : stacks[hotbar]
     const material = it?.name
-    if (!material || !data.blocksByName[material] || placed.has(position.toString()) || position.y < 64) return
+    if (!material || !data.blocksByName[material] || placed.has(position.toString()) || position.y < 63) return
     if (loc.y !== 63 && !placed.has(new Vec3(loc.x,loc.y,loc.z).toString())) return
     placed.set(position.toString(), material)
     client.write('block_change', { location: position, type: data.blocksByName[material].defaultState })
@@ -209,7 +209,8 @@ input.on('line', line => {
   if (op === 'resource') {
     const [name, x, y, z] = text.split(' ')
     const location = new Vec3(Number(x), Number(y), Number(z))
-    placed.set(location.toString(), name)
+    if (name === 'air') placed.delete(location.toString())
+    else placed.set(location.toString(), name)
     return peer.write('block_change', { location, type: data.blocksByName[name].defaultState })
   }
   if (op === 'bread') {

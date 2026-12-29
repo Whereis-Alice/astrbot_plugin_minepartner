@@ -27,6 +27,9 @@ CONNECTION = (
     "paper_channel",
     "legacy_chat",
     "relay_port",
+    "view_distance",
+    "auto_connect",
+    "reconnect",
 )
 PANEL = Peer("@panel", "", "dashboard", "@panel", "管理页", False, True)
 
@@ -34,12 +37,18 @@ PANEL = Peer("@panel", "", "dashboard", "@panel", "管理页", False, True)
 class Dashboard:
     def __init__(self, service: Service, config):
         self.service, self.config = service, config
+        service.servers = self
         self.schema = json.loads((ROOT.parent / "_conf_schema.json").read_text("utf-8"))
         self.templates = json.loads((ROOT / "blueprints.json").read_text("utf-8"))
         self.profiles_path = service.home / "servers.json"
         self.profiles: dict[str, dict] = {}
         if self.profiles_path.exists():
-            self.profiles = json.loads(self.profiles_path.read_text("utf-8"))
+            stored = json.loads(self.profiles_path.read_text("utf-8"))
+            self.profiles = {
+                name: {k: v for k, v in raw.items() if k in CONNECTION}
+                for name, raw in stored.items()
+                if isinstance(raw, dict) and self.valid_name(name)
+            }
         self.revision = secrets.token_hex(6)
         self.lock = asyncio.Lock()
         self.installing = None
@@ -88,6 +97,8 @@ class Dashboard:
             "events": list(s.notes),
             "companion_mode": s.companion.mode(s.active_peer) if s.active_peer else s.cfg.companion_mode,
             "autonomy_mode": s.autonomy_mode,
+            "active_profile": self.active_profile,
+            "autonomy_priority": s.priority,
             "autonomy_paused": s.auto_paused,
             "usage": {**s.brain.usage(), "social": dict(s.companion.stats), "today": s.ledger.overview()},
             "tools": [
@@ -128,6 +139,7 @@ class Dashboard:
             "providers": sorted(providers),
             "personas": sorted(personas),
             "profiles": self.profiles,
+            "active_profile": self.active_profile,
         }
 
     def _offline(self) -> None:
@@ -189,28 +201,155 @@ class Dashboard:
             await s.change_autonomy(None)
         self.revision = secrets.token_hex(6)
         s.note("config", "已保存配置" + ("，已切换服务器的会话和地标" if changed_world else ""))
-        return {"message": "配置已保存", "revision": self.revision}
+        return {"message": "配置已保存", "revision": self.revision, "active_profile": self.active_profile}
+
+    @staticmethod
+    def valid_name(name) -> bool:
+        return bool(
+            isinstance(name, str)
+            and MARK.fullmatch(name)
+            and name not in ("__proto__", "constructor", "prototype")
+        )
+
+    @property
+    def active_profile(self) -> str:
+        return next(
+            (
+                name
+                for name, values in self.profiles.items()
+                if "host" in values and all(getattr(self.service.cfg, k) == v for k, v in values.items())
+            ),
+            "",
+        )
+
+    def profile_config(self, values: dict) -> Settings:
+        if not isinstance(values, dict) or "host" not in values or set(values) - set(CONNECTION):
+            raise Refused("只能在服务器档案中保存连接与账号选项。")
+        return Settings.from_dict({**asdict(self.service.cfg), **values})
 
     async def _profile(self, data: dict, remove: bool) -> dict:
         name = data.get("name")
-        if (
-            not isinstance(name, str)
-            or not MARK.fullmatch(name)
-            or name in ("__proto__", "constructor", "prototype")
-        ):
-            raise Refused("收藏名可用 1–20 个文字、数字、下划线或短横线。")
+        if not self.valid_name(name):
+            raise Refused("服务器名可用 1–20 个文字、数字、下划线或短横线。")
         profiles = self.profiles.copy()
         if remove:
             profiles.pop(name, None)
         else:
-            if len(profiles) >= 32 and name not in profiles:
-                raise Refused("最多收藏 32 个服务器。")
-            profiles[name] = {k: getattr(self.service.cfg, k) for k in CONNECTION}
+            cfg = self.profile_config(data["server"]) if "server" in data else self.service.cfg
+            if cfg.login_error:
+                raise Refused(cfg.login_error)
+            previous = data.get("previous")
+            if previous and previous != name:
+                if not self.valid_name(previous) or previous not in profiles:
+                    raise Refused("要编辑的服务器已变化，请刷新。")
+                profiles.pop(previous)
+            profiles[name] = {k: getattr(cfg, k) for k in CONNECTION}
         temp = self.profiles_path.with_suffix(".tmp")
         await asyncio.to_thread(temp.write_text, json.dumps(profiles, ensure_ascii=False), encoding="utf-8")
         os.replace(temp, self.profiles_path)
         self.profiles = profiles
-        return {"message": "已移除收藏" if remove else "当前服务器已收藏", "profiles": profiles}
+        self.revision = secrets.token_hex(6)
+        return {
+            "message": "已移除服务器" if remove else f"已保存「{name}」",
+            "profiles": profiles,
+            "active_profile": self.active_profile,
+            "revision": self.revision,
+        }
+
+    async def _select(self, name: str, join: bool) -> dict:
+        if not self.valid_name(name) or name not in self.profiles or type(join) is not bool:
+            raise Refused("请选择已保存的服务器。")
+        s = self.service
+        e, old = s.engine, s.cfg
+        cfg = self.profile_config(self.profiles[name])
+        if self.installing and not self.installing.done():
+            raise Refused("正在安装引擎依赖，请稍后。")
+        changed = old != cfg
+        was_active = e.active or e.connecting or e.desired
+        if changed:
+            # Never strand a user who started with the single-server editor.
+            if (
+                not self.active_profile
+                and not old.login_error
+                and (was_active or old.world != Settings().world)
+            ):
+                index = 1
+                while f"原服务器-{index}" in self.profiles:
+                    index += 1
+                await self._profile({"name": f"原服务器-{index}"}, False)
+            if was_active:
+                await e.disconnect()
+            try:
+                await self._configure({"settings": self.profiles[name]})
+            except Exception:
+                if was_active and s.cfg is old:
+                    with contextlib.suppress(Refused):
+                        await e.start(manual=True)
+                raise
+        message = f"已选择「{name}」"
+        if join:
+            if e.online:
+                message += "，已经在线。"
+            else:
+                try:
+                    await e.start(manual=True)
+                    message += "，" + e.reason
+                except Refused as exc:
+                    message += "，尚未连上。" + str(exc)
+        return {
+            "message": message,
+            "revision": self.revision,
+            "settings": asdict(s.cfg),
+            "profiles": self.profiles,
+            "active_profile": self.active_profile,
+        }
+
+    def can_visit(self, peer: Peer, name: str) -> bool:
+        if name not in self.profiles:
+            return False
+        if peer.admin:
+            return True
+        try:
+            cfg = self.profile_config(self.profiles[name])
+        except Refused:
+            return False
+        s = self.service
+        target = s.rooms if cfg.world == s.cfg.world else s.rooms.switch(cfg.world)
+        return bool(s.rooms.link(peer) and target.link(peer) and target.can_control(peer))
+
+    async def travel(
+        self, peer: Peer, name: str = "", *, join: bool = False, guard=None, goal: str | None = None
+    ) -> str:
+        """QQ only sees saved labels. Never accept connection fields from a chat."""
+        async with self.lock:
+            s = self.service
+            if guard and not guard():
+                raise Refused("请求已过期，请重新选择服务器。")
+            s.ensure_control(peer)
+            if not name:
+                labels = [
+                    n + ("（当前）" if n == self.active_profile else "")
+                    for n in self.profiles
+                    if self.can_visit(peer, n)
+                ]
+                return (
+                    "可选择的服务器：" + "、".join(labels)
+                    if labels
+                    else "还没有可用档案，请在管理页添加服务器并分别绑定。"
+                )
+            if not self.can_visit(peer, name):
+                raise Refused("未找到可切换的服务器。请核对名称及目标服的会话绑定。")
+            result = await self._select(name, join)
+            message = result["message"]
+            if not s.rooms.active(peer.room):
+                message += " 这个世界需要先 /mp apply 接入，再绑定游戏角色。"
+            elif not s.rooms.link(peer) and (peer.private or not peer.admin):
+                message += " 请在这个世界绑定游戏角色。"
+            elif goal is not None and (s.engine.desired or s.engine.online):
+                # This is a new world. Never carry over grants from the previous
+                # session, or schedule an action if the target room is inactive.
+                message += " " + await s.request_mode(peer, "survival", goal)
+            return message
 
     async def _room(self, op: str, data: dict) -> dict:
         s = self.service
@@ -275,8 +414,8 @@ class Dashboard:
                 return {"message": s.engine.reason}
             if op == "save":
                 return await self._configure(data)
-            if op == "bookmark" and s.cfg.login_error:
-                raise Refused(s.cfg.login_error)
+            if op == "select_profile":
+                return await self._select(data.get("name"), data.get("join", False))
             if op in ("bookmark", "remove_bookmark"):
                 return await self._profile(data, op == "remove_bookmark")
             if op == "rotate":

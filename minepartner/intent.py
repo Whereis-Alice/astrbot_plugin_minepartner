@@ -34,7 +34,7 @@ SIMPLE = {
     "gear",
 }
 BUILDS = {"cabin", "bridge", "tower", "camp", "pavilion", "wall"}
-OPS = PLAYER | ITEMS | POINT | SIMPLE | {"command", "return", "prepare", "clear", "hunt", "wait"}
+OPS = PLAYER | ITEMS | POINT | SIMPLE | {"autonomy", "command", "return", "prepare", "clear", "hunt", "wait"}
 MOBS = {
     "僵尸": "zombie",
     "骷髅": "skeleton",
@@ -81,6 +81,7 @@ QUERIES = {
     "supplies",
     "site",
     "scan",
+    "focus",
     "block",
     "search",
     "equipment",
@@ -97,6 +98,12 @@ MATERIAL = {
     "木板": "oak_planks",
     "橡木木板": "oak_planks",
     "圆石": "cobblestone",
+    "深板岩圆石": "cobbled_deepslate",
+    "煤矿": "coal_ore",
+    "粗铁": "raw_iron",
+    "粗铜": "raw_copper",
+    "粗金": "raw_gold",
+    "玻璃板": "glass_pane",
     "石头": "stone",
     "面包": "bread",
     "火把": "torch",
@@ -381,7 +388,7 @@ def _flatten_step(value: dict, index: int) -> dict:
         if not _OP_KEYS.intersection(step) and "name" not in step:
             raise Refused(f"第 {index} 步缺少动作名 op，整组未执行。")
         step.update(params)
-    if {"uuid", "admin", "actions", "autonomous", "handover"}.intersection(step):
+    if {"uuid", "admin", "actions", "autonomous", "handover", "ordered"}.intersection(step):
         raise Refused(f"第 {index} 步含有内部控制字段，整组未执行。")
     return step
 
@@ -461,6 +468,8 @@ def _validate_step(
     a: dict, op: str, cfg: Settings, state: dict, me: str, admin: bool, marks: dict | None, size: int
 ) -> dict:
     step: dict[str, Any] = {"op": op}
+    if op == "autonomy":
+        raise Refused("切换自主模式需要单独提出。")
     if op in {"stop", "stay", "command"} and size > 1:
         raise Refused("停止、待命或管理指令需要单独执行。")
     if op in ("collect", "dig", "tend") and not cfg.allow_dig:
@@ -502,8 +511,22 @@ def _validate_step(
         step["item"] = target_item(op, a.get("item"))
     if op in COUNT:
         step["count"] = integer(a.get("count", 1), 1, 64 if op == "smelt" else 999999999)
-    if op in POINT and (op not in ("build", "design") or a.get("pos") is not None):
+    if op == "dig" and a.get("pos") == "target":
+        if not me or "end" in a:
+            raise Refused("指向拆除需要绑定玩家，一次指向一个方块。")
+        step["pos"] = "target"
+    elif op in POINT and (op not in ("build", "design") or a.get("pos") is not None):
         step["pos"] = position(a.get("pos"), cfg, state)
+    if op == "dig":
+        if "end" in a:
+            step["end"] = position(a["end"], cfg, state)
+            if (
+                math.prod(abs(x - y) + 1 for x, y in zip(step["pos"], step["end"], strict=True))
+                > cfg.max_blocks
+            ):
+                raise Refused("拆除范围超过单次方块预算，请分区拆除。")
+        if "item" in a:
+            step["item"] = material(a["item"])
     if op in ("build", "prepare"):
         name = a.get("name", "cabin")
         if not isinstance(name, str) or name not in BUILDS:
@@ -522,6 +545,144 @@ def _validate_step(
     if op == "command":
         step["text"] = command(a.get("text"), cfg, admin)
     return step
+
+
+_COORD = r"(?<!\d)(-?\d{1,9})[\s,，]+(-?\d{1,9})[\s,，]+(-?\d{1,9})(?!\d)"
+_DEMOLITION = re.compile(
+    r"拆(?:除|掉|了|开|下|去|光|毁|解)?|挖(?:掉|开|走|穿|除)|敲(?:掉|碎|开)|砸(?:掉|开|碎)|"
+    r"打掉|破坏|移除|清除|推掉|铲掉|凿开|打通|刨掉|破开|毁掉|"
+    r"\b(?:dig|demolish|dismantle|break|tear down|remove|mine out)\b",
+    re.I,
+)
+_PASSIVE = re.compile(
+    r"不(?:要|用|许|能|准|可|会|想|该|必|得|拆|挖)|别|禁止|避免|无需|防止|怎么|如何|为什么|能否|会不会|"
+    r"假如|如果|没(?:有)?(?:让|叫|要|请)|只是问|只问|只看|预览|模拟|告诉我|解释|(?:有人|他|她)说|"
+    r"(?:你|你们)(?:会|能|可以)拆.*吗|(?:能|可以|会)拆(?:吗|不)|拆.*(?:会怎样|会怎么样|有什么|过吗|了吗)|"
+    r"\b(?:do not|don't|never|avoid|without|how to|preview|simulate)\b",
+    re.I,
+)
+_POINTED = re.compile(r"我(?:现在|正在)?(?:指|看|瞄准|对准)(?:着|向)?的|准[心星]|\bdig\s+target\b", re.I)
+_BLOCK_WORDS = {
+    "玻璃板": "glass_pane",
+    "玻璃": "glass",
+    "圆石": "cobblestone",
+    "石头": "stone",
+    "泥土": "dirt",
+    "工作台": "crafting_table",
+    "橡木门": "oak_door",
+    **{k: v for k, v in MATERIAL.items() if k.endswith(("原木", "木板")) and len(k) > 2},
+}
+
+
+def demolition_material(part: str) -> str:
+    """Keep an explicit material even when a model omits the optional filter."""
+    if m := re.search(r"(?:\d|target)\s+(?:minecraft:)?([a-z][a-z0-9_]{0,55})\s*$", part, re.I):
+        return m[1].lower()
+    for word in sorted(_BLOCK_WORDS, key=len, reverse=True):
+        if word in part:
+            return _BLOCK_WORDS[word]
+    return ""
+
+
+def scope_edits(text: str, steps: list[dict]) -> None:
+    """Derive work orders from the actual player's message, never from tool arguments."""
+    parts = re.split(r"[。！!?？；;\n，,](?!\s*-?\d)|->|→|然后|接着|再(?=拆|挖|砍)", text)
+    orders = []
+    denied = False
+    for part in parts:
+        points = [list(map(int, xyz)) for xyz in re.findall(_COORD, part)]
+        pointed = _POINTED.search(part)
+        if not (_DEMOLITION.search(part) or ((points or pointed) and re.search(r"挖|砍|敲|打碎", part))):
+            continue
+        if _PASSIVE.search(part):
+            denied = True
+            continue
+        orders.append((part, points, pointed, demolition_material(part)))
+
+    # A single order cannot silently expand into many independent digs. A
+    # cuboid needs both corners, and a pointing request always uses a live ray.
+    for step in steps:
+        op = step["op"]
+        if op not in ("collect", "dig"):
+            continue
+        for i, (part, points, pointed, item) in enumerate(orders):
+            if item and step.get("item", item) != item:
+                continue
+            if pointed and not points:
+                if op == "collect" and (not item or any(s["op"] == "dig" for s in steps)):
+                    continue
+                if "end" in step or step.get("count", 1) != 1:
+                    continue
+                step.update(op="dig", pos="target")
+                step.pop("count", None)
+            elif op == "collect":
+                # Never let resource searches inherit a nearby demolition.
+                # Only a named, counted removal can use the local batch tool.
+                name = step["item"]
+                if points or not re.search(r"拆|移除|敲掉|砸掉|打掉|remove|demolish", part, re.I):
+                    continue
+                if name == "logs" or not any(
+                    word in part for word in [name, *(k for k, v in MATERIAL.items() if v == name)]
+                ):
+                    continue
+                count = re.search(r"(\d{1,9}|[一二两三四五六七八九十])\s*(?:个|块|根|扇|面)", part)
+                if step["count"] > (int(NUMBERS.get(count[1], count[1])) if count else 1):
+                    raise Refused("请把要拆的数量或范围说清楚。")
+            elif "end" in step:
+                if len(points) != 2 or sorted(points) != sorted([step["pos"], step["end"]]):
+                    continue
+            elif points and step["pos"] not in points:
+                continue
+            if item:
+                step["item"] = item
+            step["ordered"] = True
+            orders.pop(i)
+            break
+        if (
+            op == "dig"
+            and not step.get("ordered")
+            and (
+                "end" in step
+                or step["pos"] == "target"
+                or denied
+                or orders
+                or any(s.get("ordered") for s in steps)
+            )
+        ):
+            raise Refused("请明确告诉我需要拆掉哪一块或哪个范围，工具目标要与指令一致。")
+
+
+def autonomy_order(text: str) -> tuple[str, str] | None:
+    """Short, complete requests can switch mode without waiting for a model."""
+    phrase = text.strip().rstrip("。！!~～").strip()
+    if phrase in {"关闭自主", "关闭自主生存", "停止自主生存", "先别自己玩", "auto_off"}:
+        return "off", ""
+    if phrase in {"智能同行", "开启智能同行", "切换到智能同行", "auto_assist"}:
+        return "assist", ""
+    if phrase in {"auto_survival", "auto_on"}:
+        return "survival", ""
+    match = re.fullmatch(
+        r"(?:请|麻烦)?(?:你|你先|你就|先)?(?:开启|切换到|进入|去)?"
+        r"(?:自主生存|自由生存|独立生存|自己(?:先|去|去好好)?(?:生存|玩)(?:一会儿?|会儿|一阵子)?)"
+        r"(?:模式)?(?:吧|啦|去吧)?(?:[，,、\s]+(.+))?",
+        phrase,
+    )
+    if match and not re.search(r"[？?]|怎么|为什么|能不能|可以吗|是不是|可以不|行吗|好吗", phrase):
+        return "survival", (match[1] or "").strip()
+    return None
+
+
+def play_order(text: str) -> tuple[str, str] | None:
+    """Match a complete server + survival request without guessing a host."""
+    phrase = text.strip().rstrip("。！!~～").strip()
+    match = re.fullmatch(
+        r"(?:请|麻烦)?(?:你|你先|先)?(?:去|登录|加入|切到|切换到|上)\s*「?([\w\-]{1,20}?)」?"
+        r"(?:[，,\s]+)?(?:然后)?((?:自己|自主|自由|独立).+)",
+        phrase,
+    )
+    if match and (order := autonomy_order(match[2])) and order[0] == "survival":
+        return match[1], order[1]
+    return None
 
 
 def local(text: str) -> dict | None:
@@ -575,6 +736,28 @@ def local(text: str) -> dict | None:
             return {"op": "hunt", "mob": PREY[mob], "count": NUMBERS.get(qty, qty or 1)}
         if mob in MOBS:
             return {"op": "clear" if qty else "attack", "mob": MOBS[mob], "count": NUMBERS.get(qty, qty or 1)}
+    if text in {"focus", "我指的是哪块", "看看我指的方块"}:
+        return {"op": "focus"}
+    if re.fullmatch(
+        r"dig target|(?:请|帮我|请帮我)?(?:把我指(?:着)?的(?:这|那)?(?:一)?块(?:方块)?拆掉|拆(?:掉|除)?我指(?:着)?的(?:这|那)?(?:一)?块(?:方块)?)",
+        text,
+        re.I,
+    ):
+        return {"op": "dig", "pos": "target"}
+    if m := re.fullmatch(
+        rf"(?:请|帮我|请帮我)?(?:把\s*)?(?:挖掉|拆掉|拆除|打掉|挖|拆|dig)\s*(?:坐标\s*)?{_COORD}"
+        rf"(?:\s*(?:到|至|~|～)\s*{_COORD})?(?:\s*的?(?:方块|这块)?([\w]+)?)?",
+        text,
+        re.I,
+    ):
+        first, last, name = list(m.groups()[:3]), list(m.groups()[3:6]), m[7]
+        if not name or name in MATERIAL or ITEM.fullmatch(name):
+            return {
+                "op": "dig",
+                "pos": first,
+                **({"end": last} if m[4] else {}),
+                **({"item": material(name)} if name else {}),
+            }
     text = ALIASES.get(text, text)
     if m := re.fullmatch(r"(跟随|跟着|保护|护卫|看向|去找)\s*([A-Za-z0-9_]{1,16})", text):
         op = {
@@ -620,6 +803,15 @@ def local(text: str) -> dict | None:
             "op": op,
             "item": target_item(op, args[0]),
             "count": integer(args[1] if len(args) > 1 else 1, 1, 999999999),
+        }
+    if op == "dig" and (len(args) == 4 or (len(args) == 2 and args[0] == "target")):
+        return {"op": op, "pos": args[:3] if len(args) == 4 else "target", "item": material(args[-1])}
+    if op == "dig" and len(args) in (6, 7):
+        return {
+            "op": "dig",
+            "pos": args[:3],
+            "end": args[3:6],
+            **({"item": args[6]} if len(args) == 7 else {}),
         }
     if op == "block" and len(args) == 3:
         return {"op": op, "pos": args}
