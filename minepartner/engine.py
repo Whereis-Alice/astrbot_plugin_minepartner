@@ -27,6 +27,7 @@ class Engine:
         self.receive = receive
         self.on_event: Callable | None = None
         self.on_reset: Callable[[dict], None] | None = None
+        self.on_progress: Callable[[dict], None] | None = None
         self.on_chat: Callable[[dict], None] | None = None
         self.proc: asyncio.subprocess.Process | None = None
         self.request_id = 0
@@ -44,6 +45,7 @@ class Engine:
         self.write_lock = asyncio.Lock()
         self.tasks: set[asyncio.Task] = set()
         self.socket = self.runner = None
+        self.provision = False
         self.relay_secret = ""
         self.ready = False
         self.last_frame = 0.0
@@ -59,6 +61,13 @@ class Engine:
     async def submit_action(self, ticket: int, *, _guard=None, **args):
         if type(ticket) is not int or ticket <= max(self.action_fence, self.action_latest):
             raise Refused("操作已过期，未提交到游戏。")
+        if (
+            self.cfg.transport == "connector"
+            and self.socket is not None
+            and not self.provision
+            and any(step.get("op") in ("obtain", "supply") for step in args.get("actions", []))
+        ):
+            raise Refused("自动备料需要 v1.6.0 或更新的电脑连接器，请先更新。")
         self.action_latest = ticket
 
         def current() -> bool:
@@ -97,6 +106,7 @@ class Engine:
             "connecting": self.connecting,
             "desired": self.desired,
             "connector": self.socket is not None,
+            "provision": self.cfg.transport == "local" or (self.socket is not None and self.provision),
             "login": self.login,
             "retry": max(0, int(self.next_try - time.monotonic())) if self.desired else 0,
             "node": bool(self.runtime_executable("node")),
@@ -300,6 +310,8 @@ class Engine:
             ):
                 self.on_reset(self.state)
             self.state = data
+            if self.on_progress and isinstance(data.get("task"), dict):
+                self.on_progress(data["task"])
             if data.get("online"):
                 self.login = {}
                 self.connecting = False
@@ -467,6 +479,9 @@ class Engine:
                 await socket.close(code=4003, message=b"Update MinePartner Connector to v1.4.0+")
                 return socket
             self.socket = socket
+            self.provision = hello.get("provision") == 1
+            if not self.provision and self.on_event:
+                self.on_event("warning", "自动备料需要 v1.6.0 或更新的电脑连接器，原有功能仍可使用")
             await socket.send_json({"ready": True})
             self.reason = "连接器已就绪，等待加入服务器"
             async for msg in socket:
@@ -482,6 +497,7 @@ class Engine:
         finally:
             if self.socket is socket:
                 self.socket = None
+                self.provision = False
                 if self.active or self.connecting:
                     self._lost("内网连接器断开")
             await socket.close()

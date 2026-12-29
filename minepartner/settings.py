@@ -56,6 +56,11 @@ class Settings:
     worldtree_mode: str = "follow"
     worldtree_visitors: bool = True
     chat_provider: str = ""
+    visitor_provider: str = ""
+    goal_provider: str = ""
+    routine_fallback_provider: str = ""
+    goal_assist: bool = True
+    local_survival: bool = True
     visitor_chat: bool = True
     private_public_mode: str = "public"
     model_timeout: int = 0
@@ -99,6 +104,7 @@ class Settings:
     max_range: int = 160
     max_blocks: int = 160
     report_tasks: bool = True
+    log_days: int = 30
     view_distance: str = "tiny"
 
     @classmethod
@@ -202,6 +208,7 @@ class Settings:
 
 
 MINIMUMS = {
+    "log_days": 1,
     "model_timeout": 0,
     "scene_timeout": 0,
     "relay_port": 1024,

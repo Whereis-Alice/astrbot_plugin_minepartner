@@ -153,6 +153,7 @@ function travelPlugin (bot) {
       const live = bot.blockAt(block.position, false)
       ensure(pf.goal && pf.isMining() && live && live.stateId === block.stateId &&
         pf.movements instanceof SafeMovements && pf.movements.safeToBreak(live), '目标方块已变化')
+      bot.emit('minepartnerRouteEdit', '寻路破障 · ' + live.name)
       return bot.dig(live, ...args)
     },
     async placeBlock (ref, face, ...args) {
@@ -166,6 +167,7 @@ function travelPlugin (bot) {
       await bot.placeBlock(live, face, ...args)
       ensure(bot.blockAt(dest, false)?.name === stack.name, '服务端没有确认放置')
       recordPlacement(bot, dest, stack.name, true)
+      bot.emit('minepartnerRouteEdit', '寻路垫脚 · ' + stack.name)
     }
   }
   pathfinder(new Proxy(bot, {
@@ -288,7 +290,7 @@ function watchRoute (bot, notice) {
       return
     }
   }
-  const listeners = { path_update: update, path_reset: reset, goal_updated: reset, path_stop: reset, physicsTick: tick }
+  const listeners = { minepartnerRouteEdit: report, path_update: update, path_reset: reset, goal_updated: reset, path_stop: reset, physicsTick: tick }
   for (const [name, fn] of Object.entries(listeners)) bot.on(name, fn)
   return () => {
     reset()

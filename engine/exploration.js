@@ -85,7 +85,9 @@ async function search (skills, names, scan, trip = expedition(skills)) {
     skills.check()
     const hit = scan(within)
     if (hit || !bot.pathfinder?.goto || trip.moves >= 5 || tried.length >= 9) return hit
-    const remembered = recall(bot).filter(r => !r.visible && names.includes(r.name))
+    // Filter by material before the display limit. Nearby trees otherwise
+    // displace the remembered workbench/ore the trip is actually looking for.
+    const remembered = recall(bot, names).filter(r => !r.visible)
       .map(r => new Vec3(...r.pos)).find(p => within(p) && p.distanceTo(bot.entity.position) > 2 &&
         tried.every(q => distance(q, p) >= 2))
     const next = remembered || viewpoints(bot, cfg, origin, tried, radius)[0]

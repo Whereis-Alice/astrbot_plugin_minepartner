@@ -12,8 +12,10 @@ from collections import deque
 from contextlib import contextmanager
 
 from .settings import ITEM, NAME, clean
+from .usage import label
 
 TRACE = contextvars.ContextVar("minepartner_trace", default="")
+GOAL = contextvars.ContextVar("minepartner_goal", default=0)
 PURPOSE = {
     "game": "游戏对话",
     "chat": "闲聊",
@@ -21,12 +23,16 @@ PURPOSE = {
     "scene": "主动发言",
     "plan": "行动规划",
     "autonomy": "自主决策",
+    "goal": "待办拆解",
+    "detour": "待办纠错",
     "replan": "重新规划",
     "lines": "即时台词",
     "build": "建造规划",
     "command": "管理员指令",
 }
 CATEGORY = {
+    "progress": "进度",
+    "receipt": "回执",
     "task": "行动",
     "control": "行动",
     "success": "结果",
@@ -48,6 +54,7 @@ LABELS = {
     "nearby": "在身边",
     "guard": "护卫",
     "collect": "采集",
+    "obtain": "备齐",
     "gear": "穿戴护具",
     "equip": "装备",
     "tend": "收割补种",
@@ -64,7 +71,8 @@ LABELS = {
     "command": "发送指令",
     "craft": "合成",
     "make": "连锁合成",
-    "prepare": "蓝图备料",
+    "prepare": "背包备料",
+    "supply": "备齐蓝图材料",
     "go": "前往坐标",
     "seek": "寻找目标",
     "door": "准备并安装门",
@@ -96,16 +104,18 @@ LABELS = {
 
 
 def trace_id() -> str:
-    return TRACE.get() or "T" + secrets.token_hex(3)
+    return TRACE.get() or "T" + secrets.token_hex(6)
 
 
 @contextmanager
-def tracing(request_id: str = ""):
+def tracing(request_id: str = "", *, goal: int | None = None):
     token = TRACE.set(request_id or trace_id())
+    tag = GOAL.set(GOAL.get() if goal is None else goal)
     try:
         yield
     finally:
         TRACE.reset(token)
+        GOAL.reset(tag)
 
 
 def traced(fn):
@@ -177,6 +187,20 @@ _REASONS = (
     "目标方块已变化",
     "未确认采掘结果，已停手。请检查领地权限或目标位置",
     "缺少合适的采掘工具",
+    "烧炼需要容器交互权限",
+    "熔炉内容已变化",
+    "原定熔炉已变化",
+    "烧炼未见进展，物品留在熔炉里",
+    "未确认烧炼产物入包",
+    "熔炉窗口已关闭",
+    "缺少可用燃料或原料",
+    "附近没有可安全放置设施的空地",
+    "已采掘但没有捡到",
+    "背包没有增加",
+    "背包空间不足",
+    "材料发生变化，暂时无法合成",
+    "没有找到新的备料方案",
+    "没有可用的普通合成配方",
     "无法触及目标",
     "靠近后看不到匹配树冠，已停手",
     "当前版本没有该方块",
@@ -230,6 +254,10 @@ _REASONS = (
     "缺材料",
     "接收人走远或被遮挡",
     "未确认抛出数量",
+    "未确认对方拾取",
+    "未确认目标数量，请先核对背包",
+    "未确认蓝图材料，请先核对背包",
+    "引擎未确认全部步骤，请核对现场",
     "材料不足或没有配方",
     "请指定要采集的方块 ID",
     "没有可用的普通合成配方",
@@ -275,6 +303,18 @@ _REASONS = (
 
 def engine_detail(value, default: str) -> str:
     line = clean(value, 420).split("；")[-1]
+    if re.fullmatch(
+        r"已备齐 [a-z]+ 蓝图材料 ×\d+|已备齐 [a-z][a-z0-9_]{0,55} ×\d+，目标 \d+|缺少 [a-z][a-z0-9_]{0,55} ×\d+，请先准备这种材料",
+        line,
+    ):
+        return line
+    if re.fullmatch(
+        r"(?:近战|采掘工具|指定拆除) [a-z][a-z0-9_]{0,55} · (?:空手|[a-z][a-z0-9_]{0,55})"
+        r"(?: · (?:锋利|亡灵杀手|节肢杀手|穿刺|时运|精准采集|效率)\d{1,3}(?:、(?:锋利|亡灵杀手|节肢杀手|穿刺|时运|精准采集|效率)\d{1,3}){0,6})?"
+        r"|寻路(?:破障|垫脚) · [a-z][a-z0-9_]{0,55}",
+        line,
+    ):
+        return line
     hazard = r"(?:岩浆块|熔岩|仙人掌|火焰|灵魂火|营火|灵魂营火|甜浆果丛|细雪|凋灵玫瑰)"
     if re.fullmatch(rf"门已打开，继续通行|前方有{hazard}，正在绕行|寻路已排除附近的{hazard}", line):
         return line
@@ -337,16 +377,38 @@ def sanitized(value: str) -> str:
 
 
 class Diagnostics:
-    def __init__(self, logger=None):
+    def __init__(self, logger=None, sink=None):
         self.logger = logger if logger is not None else logging.getLogger("astrbot")
+        self.sink = sink
         self.events: deque[dict] = deque(maxlen=200)
 
-    def record(self, kind: str, text: str, *, level: str = "", trace: str = "") -> None:
+    def record(
+        self,
+        kind: str,
+        text: str,
+        *,
+        level: str = "",
+        trace: str = "",
+        goal: int = 0,
+        model: str = "",
+        role: str = "",
+        recipient: str = "",
+    ) -> None:
         level = level or (kind if kind in ("warning", "error") else "info")
         trace = trace or TRACE.get()
         message = sanitized(text)
-        self.events.appendleft(
-            {"time": int(time.time()), "kind": kind, "level": level, "trace": trace, "text": message}
-        )
+        entry = {
+            "time": int(time.time()),
+            "kind": kind,
+            "level": level,
+            "trace": trace,
+            "text": message,
+            "goal": goal or GOAL.get(),
+        }
+        if kind == "model" and role in PURPOSE:
+            entry.update(model=sanitized(label(model)), role=role)
+        self.events.appendleft(entry)
+        if self.sink:
+            self.sink({**entry, "recipient": recipient})
         prefix = f"[MinePartner][{CATEGORY[kind]}]" + (f"[{trace}]" if trace else "")
         getattr(self.logger, level)("%s %s", prefix, message)

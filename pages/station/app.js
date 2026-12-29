@@ -3,6 +3,7 @@
 const $ = id => document.getElementById(id)
 const api = window.AstrBotPluginView || window.AstrBotPluginPage
 const icons = {
+  list: 'M3 6l2 2 4-5M12 6h9M3 14l2 2 4-5m3 3h9M4 21h3m5 0h9',
   chart: 'M3 4v17h18M8 16v-5m5 5V4m5 12V8',
   save: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
   compass: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM16.5 7.5l-3 6-6 3 3-6Z',
@@ -22,8 +23,8 @@ const icons = {
 const groups = {
   server: 'transport auth host port username version view_distance relay_port paper_channel legacy_chat auto_connect reconnect',
   chat: 'private_public_mode',
-  brain: 'alias persona worldtree_mode worldtree_visitors visitor_chat companion_mode autonomy_mode autonomy_interval followup_seconds followup_turns scene_interval scene_calls_hour max_calls_hour chat_provider scene_provider plan_provider autonomy_provider build_provider replan_provider model_timeout scene_timeout fallback_provider max_reply_tokens history_lines memory_minutes allow_replan native_tool native_snapshot official_push',
-  rules: 'follow_distance follow_memory retreat_hp max_range max_blocks auto_eat auto_defend allow_dig allow_build allow_path_dig allow_path_build allow_storage allow_commands confirm_commands command_mode command_types report_tasks'
+  brain: 'alias persona worldtree_mode worldtree_visitors visitor_chat companion_mode autonomy_mode autonomy_interval followup_seconds followup_turns scene_interval scene_calls_hour max_calls_hour local_survival goal_assist chat_provider visitor_provider scene_provider autonomy_provider goal_provider plan_provider build_provider replan_provider model_timeout scene_timeout fallback_provider routine_fallback_provider max_reply_tokens history_lines memory_minutes allow_replan native_tool native_snapshot official_push',
+  rules: 'follow_distance follow_memory retreat_hp max_range max_blocks auto_eat auto_defend allow_dig allow_build allow_path_dig allow_path_build allow_storage allow_commands confirm_commands command_mode command_types report_tasks log_days'
 }
 const replies = {
   public: '在公屏喊旅伴的名字，再说「跟着我」，旅伴会跟上并在公屏回答。采用独立的游戏记录，不读取 QQ 私聊称呼、聊天或地标。',
@@ -33,11 +34,15 @@ const replies = {
 const options = { off: '关闭', follow: '跟随世界树设定和模型', context: '只用设定，保留模型分工', assist: '智能同行', survival: '自由生存', whitelist: '白名单', blacklist: '黑名单', quiet: '安静', natural: '自然', lively: '活跃', local: '本地引擎 · AstrBot 主机', connector: '内网连接器 · 电脑', offline: '离线账号', microsoft: '微软正版账号', tiny: '极小', short: '较小', normal: '普通' }
 const labels = { seek: '寻找目标', door: '安装门', hunt: '狩猎', nearby: '在身边', clear: '清理敌怪', retreat: '撤退', disengage: '脱战', revisit: '重访地点', contents: '查看箱子', store: '存入', take: '取出', smelt: '烧炼', jump: '跳跃', wait: '等待', face: '注视', pickup: '拾取', ride: '乘坐', dismount: '下车', wake: '起床', use: '使用物品', activate: '使用开关', interact: '交互', command: '发送指令', gear: '整备', equip: '装备', follow: '跟随', guard: '护卫', attack: '战斗', collect: '采集', place: '放置', go: '移动', build: '建造', design: '定制施工', give: '交付', craft: '合成', make: '连锁合成', prepare: '备料', eat: '进食', sleep: '睡眠', dig: '挖掘', come: '靠近', wave: '挥手', dance: '跳舞', fish: '钓鱼', look: '看向', tend: '农作' }
 const blueprints = { cabin: '林间小屋', pavilion: '观景亭', camp: '营地', bridge: '木桥', tower: '瞭望塔', wall: '城墙' }
+labels.obtain = '备齐物资'
+labels.supply = '自动备齐建材'
 const materials = { oak_log: ['橡木原木', '#93663f'], oak_planks: ['橡木木板', '#c8985a'], cobblestone: ['圆石', '#808e97'], glass: ['玻璃', '#92e3df'], stone_bricks: ['石砖', '#9ba7ac'], oak_fence: ['橡木栅栏', '#bb7f46'] }
 const roles = { visitor: 'MC 访客对话', autonomy: '自主决策', scene: '主动发言判断', lines: '角色台词', command: '指令建议', chat: '指定对话', game: '游戏对话', plan: '任务规划', build: '建筑设计', replan: '失败重规划' }
 let current = 'home', selected = 'cabin', rotation = 2, slice = 6, state, config, timer, roomCache, busy = false, pending = false, epoch = 0, stale = false
 const dirty = new Set()
 let editingProfile = null
+roles.goal = '待办拆解'
+roles.detour = '待办纠错'
 function el (tag, text, cls) {
   const x = document.createElement(tag)
   if (text != null) x.textContent = String(text)
@@ -98,6 +103,7 @@ function nav (name) {
   }
   if (name === 'build') draw()
   if (name === 'report') loadReport()
+  if (name === 'history') syncHistory()
   window.scrollTo(0, 0)
 }
 function select (values, value) {
@@ -151,7 +157,7 @@ function renderForm (id) {
       input = select(Object.fromEntries(spec.options.map((v, i) => [v, options[v] || spec.labels?.[i] || v])), value)
     } else if (spec._special) {
       const list = k === 'persona' ? config.personas : config.providers
-      const fallback = k === 'fallback_provider' ? '关闭备用模型' : k === 'scene_provider' ? '跟随角色对话' : ['build_provider', 'replan_provider', 'autonomy_provider'].includes(k) ? '跟随任务规划' : '跟随当前会话'
+      const fallback = k === 'fallback_provider' ? '关闭备用模型' : k === 'routine_fallback_provider' ? '沿用通用备用' : ['scene_provider', 'visitor_provider'].includes(k) ? '跟随角色对话' : ['build_provider', 'replan_provider', 'autonomy_provider', 'goal_provider'].includes(k) ? '跟随任务规划' : '跟随当前会话'
       const values = Object.fromEntries([['', fallback], ...list.map(v => [v, v])])
       if (value && !Object.hasOwn(values, value)) values[value] = value + '（未加载）'
       input = select(values, value)
@@ -189,7 +195,7 @@ function renderForm (id) {
         tip.setAttribute('aria-live', 'polite')
         input.onchange = () => { tip.textContent = replies[input.value] }
         label.append(tip)
-      } else if (spec.hint && (!spec._special || ['persona', 'fallback_provider', 'chat_provider'].includes(k))) label.append(el('small', spec.hint))
+      } else if (spec.hint && (!spec._special || ['persona', 'fallback_provider', 'routine_fallback_provider', 'chat_provider', 'goal_provider'].includes(k))) label.append(el('small', spec.hint))
     }
     form.append(label)
   }
@@ -321,6 +327,10 @@ function renderRuntime () {
     rotate.disabled = state.desired
     root.append(el('p', '仅监听 127.0.0.1。连接器配置中的地址须指向本机隧道或 WSS 反代。'), rotate)
     if (!state.connector) hint = '内网连接器尚未上线，请在游戏所在网络启动连接器。'
+    else if (state.provision === false) {
+      hint = '自动备料需要 v1.6.0 或更新的电脑连接器。现有功能仍可使用。'
+      root.append(el('p', hint))
+    } else root.append(line('自动备料', '支持'))
   }
   if (state.login_error) hint = state.login_error
   $('setup').hidden = !hint
@@ -395,8 +405,8 @@ function progress (value, max, title) {
 function quotaText (limit) {
   return limit === -1 ? '次 · 不限' : limit === 0 ? '次 · 已关闭' : '/ ' + limit + ' 次'
 }
-const eventLabels = { task: '行动', control: '行动', success: '结果', connection: '连接', config: '设置', game: '游戏', chat: '对话', model: '模型', tool: '工具', warning: '警告', error: '错误' }
-const eventGroups = { action: ['control', 'task', 'success', 'tool'], model: ['model'], chat: ['chat'], system: ['connection', 'config', 'game'] }
+const eventLabels = { progress: '进度', receipt: '回执', task: '行动', control: '行动', success: '结果', connection: '连接', config: '设置', game: '游戏', chat: '对话', model: '模型', tool: '工具', warning: '警告', error: '错误' }
+const eventGroups = { action: ['control', 'task', 'success', 'tool', 'progress', 'receipt'], model: ['model'], chat: ['chat'], system: ['connection', 'config', 'game'] }
 let eventCache = '', pausedNotes = null, logWorld = ''
 function renderEvents () {
   const revision = state.revision || ''
@@ -448,6 +458,8 @@ function renderEvents () {
 }
 function render () {
   const b = state.state
+  renderGoals()
+  syncHistory()
   const cfg = config.settings
   const online = b.online
   const active = state.desired || state.connecting || online
@@ -487,6 +499,16 @@ function render () {
   if (today?.error || today?.records > today?.reported || today?.partial) $('usage').append(el('small', today.error ? '用量存储异常，详见明细' : '今日有未完整报告的用量', 'warning'))
   if (current === 'report') loadReport()
   $('modelUsage').replaceChildren(...Object.entries(roles).map(([k, v]) => line(v, (u.calls[k] || 0) + ' 次')), line('报告用量的请求', u.reported + ' 次'), line('已报告 Token', u.tokens.toLocaleString()))
+  const general = cfg.plan_provider || '当前会话'
+  const chat = cfg.chat_provider || '当前会话'
+  $('routing').replaceChildren(...[
+    ['自主决策', cfg.autonomy_provider || general], ['任务规划', general],
+    ['待办拆解', cfg.goal_assist ? cfg.goal_provider || general : '仅本地解析'],
+    ['设计建筑', cfg.build_provider || general], ['失败纠错', cfg.allow_replan ? cfg.replan_provider || general : '已关闭'],
+    ['游戏对话', chat], ['访客对话', cfg.visitor_provider || chat], ['主动发言', cfg.scene_provider || chat],
+    ['轻量任务备用', cfg.routine_fallback_provider || cfg.fallback_provider || '未指定'], ['通用备用', cfg.fallback_provider || '未指定']
+  ].map(([key, value]) => line(key, value)))
+  $('localWork').textContent = '本次运行由本地安排了 ' + (state.local_routines || 0) + ' 次生存行动，场景未变跳过了 ' + (state.idle_skips || 0) + ' 次空闲判断。' + (cfg.worldtree_mode === 'follow' ? '世界树条目可指定游戏请求的模型。待办拆解和纠错使用这里的分工。' : '')
   const latest = u.latest || []
   $('modelResults').replaceChildren(...(latest.length ? latest.map(item => {
     const time = new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false })
@@ -576,7 +598,9 @@ function draw () {
     const held = state.state.inventory?.[mat] || 0
     return line(title, state.state.online ? '持有 ' + held + ' / 需要 ' + qty : '×' + qty)
   }))
-  $('prepare').disabled = !state.state.online || state.state.mode === 'creative' || cells.length > config.settings.max_blocks
+  $('prepare').disabled = !config.settings.allow_build || !state.state.online || state.state.mode === 'creative' || cells.length > config.settings.max_blocks
+  $('queueBuild').disabled = !config.settings.allow_build || cells.length > config.settings.max_blocks
+  $('supply').disabled = $('prepare').disabled
   $('startBuild').disabled = !state.state.online || cells.length > config.settings.max_blocks || !config.settings.allow_build
   $('startBuild').textContent = !state.state.online ? '加入游戏后可施工' : !config.settings.allow_build ? '建造已关闭' : cells.length > config.settings.max_blocks ? '超出方块预算' : '检查工地并确认施工'
   const cp = state.checkpoint
@@ -639,8 +663,24 @@ async function init () {
   if (!api) { $('waiting').textContent = '请从 AstrBot 的插件页面打开方块旅伴。'; return }
   await api.ready()
   initReport()
+  initGoals()
+  initHistory()
   for (const node of document.querySelectorAll('[data-page],[data-nav]')) node.onclick = () => { if (config) nav(node.dataset.page || node.dataset.nav) }
   $('panic').onclick = () => control('stop')
+  $('supply').onclick = async () => {
+    const name = selected, rev = config.revision
+    if (!await ask('自动备齐' + blueprints[name] + '的建材？', '接替当前行动。将清点整张图的用料，缺少的材料会尝试采集、合成和烧炼，可放置必要的工作台和熔炉。材料齐了就停。', '开始备料')) return
+    if (rev !== config.revision) return toast('设置发生变化，请重新确认。', true)
+    await control('action', { action: 'supply ' + name })
+  }
+  $('queueBuild').onclick = async () => {
+    if ($('origin').value.trim()) return toast('排队施工会在备料后自动选址。若要指定起点，请用上面的检查工地。', true)
+    const name = selected, rev = config.revision, board = state.goals.revision
+    if (!await ask('安排建造' + blueprints[name] + '？', '将备齐建材和自动选址施工依次加入队尾。可以采集与放置设施。离线时先保存，进服后在待办中点继续。', '加入待办')) return
+    if (rev !== config.revision) return toast('设置发生变化，请重新确认。', true)
+    const result = await control('goals', { kind: 'append', action: 'supply ' + name + ' -> build ' + name, goals_revision: board })
+    if (result) nav('goals')
+  }
   $('prepare').onclick = async () => {
     if (await ask('为' + blueprints[selected] + '备料？', '将使用背包内的原材料合成缺少的木板、木棍等，只在能备齐整张图纸时开始。不会采掘或放置方块。', '开始备料')) await control('action', { action: 'prepare ' + selected })
   }
@@ -677,7 +717,7 @@ async function init () {
     const { origin, dimension, remaining, total, missing, grounded } = result.site
     const cost = Object.entries(missing).map(([mat, n]) => (materials[mat]?.[0] || mat) + ' ×' + n).join('、')
     if (!remaining) return toast('这个位置的图纸已经完整。')
-    if (cost) return toast('还缺 ' + cost + '。请先备料。', true)
+    if (cost) return toast('还缺 ' + cost + '。可以先点「自动备齐建材」。', true)
     const line = origin.join(' ')
     const prompt = '起点 ' + line + '，还需放置 ' + remaining + ' / ' + total + ' 块。底层待建位置中有 ' + grounded + ' 格下方有支撑。将替换当前行动，旋转预览仅改变视角。'
     if (await ask('开始建造' + blueprints[name] + '？', prompt, '开始施工')) {

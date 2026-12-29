@@ -11,6 +11,8 @@ import subprocess
 from dataclasses import asdict
 
 from .engine import ROOT
+from .goals import parse_queue
+from .history import scope
 from .intent import MARK, local
 from .native import TOOLS, registration
 from .rooms import Journal, Peer
@@ -95,10 +97,14 @@ class Dashboard:
                 {"key": r.key, "title": r.title, "platform": r.platform} for r, _ in rooms.pending.values()
             ],
             "events": list(s.notes),
+            "log_revision": s.history.revision,
+            "log_world": scope(s.cfg.world)[:16],
+            "log_error": s.history.error,
             "companion_mode": s.companion.mode(s.active_peer) if s.active_peer else s.cfg.companion_mode,
             "autonomy_mode": s.autonomy_mode,
             "active_profile": self.active_profile,
             "autonomy_priority": s.priority,
+            "goals": s.goals.view(),
             "autonomy_paused": s.auto_paused,
             "usage": {**s.brain.usage(), "social": dict(s.companion.stats), "today": s.ledger.overview()},
             "tools": [
@@ -111,6 +117,8 @@ class Dashboard:
                 for name, label in TOOLS.items()
             ],
             "local": s.local_count,
+            "local_routines": s.local_routines,
+            "idle_skips": s.idle_skips,
             "forwarded": s.forwarded,
             "skipped": s.skipped,
             "thinking": len(s.brain.busy),
@@ -400,6 +408,19 @@ class Dashboard:
                 return {"message": "已离开游戏，自动重连已取消"}
             if data.get("revision") != self.revision:
                 raise Refused("配置已在其他页面更新，请刷新后重试。")
+            if op == "goals":
+                kind = data.get("kind")
+                if kind in ("append", "next"):
+                    text = data.get("action")
+                    if not isinstance(text, str) or not text.strip() or len(text) > 500:
+                        raise Refused("请填写不超过 500 字的目标。")
+                    change = parse_queue(("queue next " if kind == "next" else "queue ") + text)
+                    if not change or change["kind"] != kind:
+                        raise Refused("请填写具体目标。")
+                else:
+                    change = {"kind": kind, "id": data.get("id")}
+                change["revision"] = data.get("goals_revision")
+                return {"message": await s.goals.control(PANEL, change)}
             if op == "connect":
                 self._offline()
                 # Preserve standby on a managed reconnect after a plugin reload.

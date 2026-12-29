@@ -59,13 +59,14 @@ function glance (bot, now) {
   }
 }
 function recall (bot, name, now = Date.now()) {
-  ensure(!name || ITEM.test(name), '请提供方块 ID')
+  const names = Array.isArray(name) ? new Set(name) : null
+  ensure(names ? [...names].every(n => ITEM.test(n)) : !name || ITEM.test(name), '请提供方块 ID')
   const { entries } = book(bot)
   const here = bot.entity.position
   const candidates = []
   for (const [key, row] of entries) {
     if (now - row.seen > lifetime) entries.delete(key)
-    else if (!name || row.name === name) candidates.push(row)
+    else if (names ? names.has(row.name) : !name || row.name === name) candidates.push(row)
   }
   const result = []
   candidates.sort((a, b) => here.distanceTo(a.pos) - here.distanceTo(b.pos))

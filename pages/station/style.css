@@ -75,3 +75,60 @@ main{padding:26px 0 12px}h1,h2,h3,p,ol{margin:0}h1{font-size:26px;font-weight:75
 @media(max-width:760px){nav{justify-content:space-between;gap:1px}nav button{padding:8px 7px}nav button i{display:none}}
 @media(max-width:480px){nav{justify-content:center;display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(85px,1.4fr)}nav button{padding:5px 0}nav button:last-child{grid-column:3/5}#pendingCount{min-width:15px}#dailyTrack:has(:nth-child(15)):not(:has(:nth-child(45))){min-width:350px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.goalHeader p,.goalHelp{margin-bottom:0}.goalHeader p{margin-top:4px}.goalColumns{align-items:start}
+.goalShortcut{margin-top:16px;border-top:1px solid var(--line);padding-top:12px;color:var(--muted);font-size:13px}
+.goalShortcut>span{flex:1;min-width:120px}.goalInfo p,.goalHelp{font-size:13px;color:var(--muted)}.goalInfo p:last-child{margin-bottom:0}
+#goalCount,.goalTag,.goalIndex{background:var(--pale);color:var(--accent);font-weight:650;font-size:12px;border-radius:7px;padding:3px 9px}
+#goalCount{padding:0 5px;font-size:11px;line-height:18px}#goalCount.issue,.goalTag.review,.goalTag.blocked{background:var(--alert);color:var(--warn)}
+.goalTag.paused{background:var(--track);color:var(--muted)}.goalTag{white-space:nowrap}
+#goalLive{display:grid;gap:12px;padding:18px;border-radius:12px;background:var(--soft);border-left:4px solid var(--solid)}
+#goalLive strong{font-size:18px;font-weight:700}#goalLive progress{margin:0;height:8px;width:100%}.goalProgress{color:var(--accent);font-size:13px}
+#goalRows{margin:0;list-style:none;padding:0}.goalRow{display:grid;gap:10px 14px;align-items:center;grid-template-columns:auto 1fr;padding:16px 0;border-top:1px solid var(--line)}
+.goalRow:last-child{padding-bottom:0}.goalIndex{align-self:start;font-variant-numeric:tabular-nums;padding:6px 9px;font-size:15px}
+.goalCopy small{display:block;margin-top:3px}.goalCopy .goalReason{color:var(--warn)}.goalButtons{grid-column:2;gap:7px}
+#goals button.compact{padding:6px 10px;min-height:33px;font-size:13px}.removeGoal{color:var(--bad)}.goalName b{font-size:15px}
+.emptyGoals{padding:20px;background:var(--soft);border:1px dashed var(--line);border-radius:12px;color:var(--muted);text-align:center}
+#goalForm textarea{margin:8px 0;width:100%;min-height:92px;resize:vertical;color:var(--fg);border:1px solid var(--line);background:var(--soft);padding:12px 14px;border-radius:9px;font:inherit}
+#goalForm textarea:focus{outline:2px solid var(--accent);outline-offset:1px}#goalForm textarea::placeholder{color:var(--muted);opacity:.86}
+#goalExamples{gap:6px}#goals #goalExamples button{border-color:transparent;background:var(--soft);font-size:12px;padding:4px 7px;color:var(--accent)}
+#goals #goalExamples button:hover{background:var(--pale)}.goalSubmit{margin-top:16px}.goalSubmit button{flex:auto;justify-content:center}
+@media(min-width:921px) and (max-width:1180px){nav{gap:0}nav button{gap:5px;padding:9px 8px;font-size:13px}.bar{gap:8px}}
+@media(min-width:921px) and (max-width:1030px){nav button i{display:none}}
+@media(max-width:920px){nav button{padding:8px;gap:6px}.goalColumns aside{display:grid;grid-template-columns:1fr 1fr;align-items:start}.goalInfo{grid-column:1/-1}}
+@media(max-width:840px){nav button i{display:none}}
+@media(max-width:660px){.goalColumns aside{display:flex;align-items:stretch}.goalHeader{gap:14px}nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px}nav button{padding:6px 2px;justify-content:center;gap:4px}nav button:last-child{grid-column:auto}#goals button.compact{min-height:36px}}
+@media(max-width:480px){.goalButtons{grid-column:1/-1}#goals button.compact{padding:6px 9px}.goalRow{gap:12px 9px}#goalLive{padding:13px}nav button{font-size:12px}#goalCount{padding:0 4px}}
+
+#routing .line{align-items:start;font-size:13px}#routing span{flex-shrink:0;color:var(--muted)}#routing strong{text-align:right;min-width:0}
+#localWork,.historyPrivacy,.historyHeader p{font-size:13px;margin-bottom:0}.historyHeader p{margin-top:4px}
+#history{font-variant-numeric:tabular-nums}.historyPanel,#historyStatus{margin-bottom:16px}
+.historyControls,#historyExtra{display:grid;gap:10px;align-items:center;grid-template-columns:minmax(185px,1fr) repeat(3,minmax(108px,auto)) auto auto}
+#historyExtra{grid-template-columns:1fr 1.3fr 1fr 1.45fr}
+#historyForm :is(input,select,button){font-size:13px;padding:9px 10px}
+#historyForm label{display:flex;gap:6px;align-items:center;min-width:0;color:var(--muted);font-size:13px}
+#historyExtra label{flex-direction:column;align-items:stretch}
+#historyDates,#historyExtra,#historyFocus{margin-top:12px}
+#historyMore[aria-expanded=true]{background:var(--pale);color:var(--accent)}
+#historyFocus button{white-space:normal;max-width:100%;overflow-wrap:anywhere}
+#historyStats:not(:empty){display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:18px;border-top:1px solid var(--line);padding-top:16px}
+.historyStat{display:flex;gap:12px;align-items:baseline;color:var(--muted);font-size:13px;border-left:1px solid var(--line);padding-left:22px}
+.historyStat:first-child{padding:0;border:0}.historyStat b{font-size:21px;line-height:1.35;color:var(--fg)}
+.historyStat.total b,.historyStat.successes b{color:var(--accent)}.historyStat.issues b{color:var(--warn)}
+#historyLive[aria-pressed=true]:before{content:"";width:7px;height:7px;background:var(--accent);border-radius:100%;box-shadow:0 0 0 3px var(--pale)}
+#historyRows{scroll-margin-top:165px;list-style:none;padding:0;margin:0;min-height:70px}
+#historyRows[aria-busy=true]{opacity:.7}.historyEvent{display:grid;align-items:center;gap:14px;padding:13px 0;border-top:1px solid var(--line);grid-template-columns:91px 65px minmax(0,1fr) auto;font-size:14px}
+.historyEvent:hover{background:var(--soft)}.historyEvent time{font:600 14px Consolas,monospace;color:var(--fg)}
+.historyEvent time small,.historyTags small{display:block;font:12px/1.6 'Segoe UI',sans-serif}
+.historyBadge{display:inline-flex;font-size:12px;font-weight:600;color:var(--muted);background:var(--soft);border:1px solid var(--line);padding:2px 10px;border-radius:6px}
+.historyTags{text-align:center}.historyBadge.success,.historyBadge.receipt,.historyBadge.progress{background:var(--pale);color:var(--accent);border-color:transparent}
+.historyEvent.warning .historyBadge{background:var(--alert);color:var(--warn);border-color:transparent}
+.historyEvent.error .historyBadge{background:var(--pink);color:var(--bad);border-color:transparent}
+.historyLinks{justify-content:flex-end;gap:8px}.historyLinks .link{font:600 13px Consolas,monospace;padding:4px 5px}.historyLinks .link:hover{background:var(--pale)}
+.historyFooter{border-top:1px solid var(--line);padding-top:13px}.historyPrivacy{margin:12px 3px}
+@media(min-width:921px){nav{gap:0}nav button{gap:6px;padding:10px 9px}.bar{gap:10px}}
+@media(min-width:921px) and (max-width:1140px){nav button{font-size:13px;padding:9px 7px;gap:4px}nav button i{display:none}}
+@media(max-width:920px){.historyControls{grid-template-columns:repeat(3,minmax(0,1fr))}.historyControls input{grid-column:span 2}.historyStat{gap:6px;flex-direction:column;padding-left:16px}.historyStat b{font-size:20px}.historyEvent{gap:6px 12px;grid-template-columns:78px 55px minmax(0,1fr)}.historyLinks{grid-column:3;justify-content:start}.historyLinks:empty{display:none}.historyLinks .link{padding:0}.historyEvent time,.historyTags{align-self:start}#historyExtra{grid-template-columns:1fr 1fr}}
+@media(max-width:660px){nav{grid-template-columns:repeat(3,minmax(0,1fr));gap:2px}nav button{padding:5px 2px}.historyEvent{grid-template-columns:1fr auto;gap:5px 9px}.historyEvent time{display:flex;align-items:center;gap:8px;font-size:13px}.historyTags,.historyTags small{display:flex;gap:6px}.historyText,.historyLinks{grid-column:1/-1}.historyLinks{justify-content:start}.historyLinks .link{padding:4px 0}.historyStat{padding:0;border:0;font-size:12px}.historyStat b{font-size:18px}#historyStats:not(:empty){gap:8px}#historyDates label{flex-wrap:wrap}#historyForm :is(input,select,button){padding:8px 6px;font-size:13px}.historyHeader .actions{margin-top:8px}.historyControls{gap:7px}.historyHeader .actions button{font-size:13px;padding:7px 8px}#historyRows{scroll-margin-top:198px}}
+@media(max-width:420px){.historyControls{grid-template-columns:1fr 1fr}.historyControls input{grid-column:1/-1}.historyControls #historyReset{grid-column:1/-1;padding:2px}.historyStat{gap:3px}.historyStat span{font-size:11px}#historyStats:not(:empty){gap:4px}#historyForm #historyExtra{gap:8px}.historyHeader .actions{gap:6px}.historyHeader .actions button{padding:6px}.historyHeader .actions i{display:none}.historyList .heading h2{font-size:14px}}
+
+#supplyActions{margin:12px 0 6px}#supplyActions button{flex:auto}#queueBuild{margin-top:9px;width:100%;color:var(--accent);white-space:normal}#supplyActions+#construct{padding-top:12px;border-top:1px solid var(--line)}

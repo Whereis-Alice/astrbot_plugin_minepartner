@@ -16,6 +16,8 @@ let peer
 let stock = Array(46).fill(null)
 let workshopOnly = false
 let woodland = false
+let quarry = false
+const kiln = [null, null, null]
 let denied = false
 const items = ['oak_log', 'oak_planks', 'glass', 'cobblestone', 'stone_bricks', 'oak_fence', 'iron_axe', 'iron_pickaxe']
 const Item = require('prismarine-item')(version)
@@ -80,10 +82,35 @@ server.on('playerJoin', client => {
     if (!id && pattern === 'oak_planks,oak_planks,oak_planks,oak_planks,,,,,') return ['crafting_table', 1]
     if (id === 1 && pattern === 'oak_planks,oak_planks,,oak_planks,oak_planks,,oak_planks,oak_planks,') return ['oak_door', 3]
     if (id === 1 && pattern === 'oak_planks,oak_planks,oak_planks,,stick,,,stick,') return ['wooden_pickaxe', 1]
+    if (id === 1 && pattern === 'cobblestone,cobblestone,cobblestone,,stick,,,stick,') return ['stone_pickaxe', 1]
+    if (id === 1 && pattern === 'iron_ingot,iron_ingot,iron_ingot,,stick,,,stick,') return ['iron_pickaxe', 1]
+    if (id === 1 && pattern === 'cobblestone,cobblestone,cobblestone,cobblestone,,cobblestone,cobblestone,cobblestone,cobblestone') return ['furnace', 1]
+    if (!id && pattern === 'coal,,stick,,,,,,') return ['torch', 4]
     return null
   }
   client.on('window_click', packet => {
     const id = packet.windowId
+    if (id === 2) {
+      for (const change of packet.changedSlots) {
+        const item = Item.fromNotch(change.item)
+        if (change.location >= 3) stock[change.location + 6] = item
+        else if (change.location >= 0) kiln[change.location] = item
+      }
+      if (packet.slot === 2) out({ tookOutput: true })
+      if (kiln[0]?.name === 'raw_iron' && !kiln[2] && ['coal', 'charcoal', 'oak_planks'].includes(kiln[1]?.name)) {
+        const n = kiln[0].count
+        const fuel = kiln[1].count * (kiln[1].name === 'oak_planks' ? 1.5 : 8)
+        if (fuel < n) return
+        out({ smelting: n, fuel: kiln[1].name })
+        setTimeout(() => {
+          if (peer !== client) return
+          kiln[0] = kiln[1] = null
+          kiln[2] = new Item(data.itemsByName.iron_ingot.id, n)
+          for (let i = 0; i < 3; i++) client.write('set_slot', { windowId: 2, stateId: 12+i, slot: i, item: Item.toNotch(kiln[i]) })
+        }, 600)
+      }
+      return
+    }
     if (packet.slot === -999 && packet.mode === 5 && id === 1) return syncTable()
     if (packet.slot === -999 && cursor) {
       const count = packet.mouseButton === 1 ? 1 : cursor.count
@@ -127,6 +154,11 @@ server.on('playerJoin', client => {
       client.write('open_window', { windowId: 1, inventoryType: version === '1.20.1' ? 11 : 12, windowTitle: chatComponent('Workbench') })
       return syncTable()
     }
+    if (placed.get(new Vec3(loc.x, loc.y, loc.z).toString()) === 'furnace' && version === '1.20.1') {
+      out({ openedFurnace: true })
+      client.write('open_window', { windowId: 2, inventoryType: 13, windowTitle: chatComponent('Furnace') })
+      return client.write('window_items', { windowId: 2, stateId: 11, items: [...kiln, ...stock.slice(9, 45)].map(i => Item.toNotch(i)), carriedItem: Item.toNotch(null) })
+    }
     const [x,y,z] = directions[packet.direction]
     const position = new Vec3(loc.x + x,loc.y + y,loc.z + z)
     const it = workshopOnly ? stock[36 + hotbar] : stacks[hotbar]
@@ -159,6 +191,19 @@ server.on('playerJoin', client => {
       placed.delete(key)
       client.write('block_change', { location: packet.location, type: 0 })
       out({ dug: key, tool: stock[36 + hotbar]?.name })
+      if (quarry) {
+        const drop = { stone: 'cobblestone', iron_ore: 'raw_iron', coal_ore: 'coal', oak_log: 'oak_log' }[block]
+        const tool = stock[36 + hotbar]
+        const valid = !data.blocksByName[block].harvestTools || data.blocksByName[block].harvestTools[tool?.type]
+        if (drop && valid) {
+          let slot = stock.findIndex(i => i?.name === drop)
+          if (slot === -1) slot = stock.findIndex((i, k) => k >= 9 && k <= 44 && !i)
+          if (slot !== -1) {
+            stock[slot] = new Item(data.itemsByName[drop].id, (stock[slot]?.count || 0) + 1)
+            client.write('set_slot', { windowId: 0, stateId: 3, slot, item: Item.toNotch(stock[slot]) })
+          }
+        }
+      }
       if (block.endsWith('_door') && door?.x === x && door?.z === z) {
         const other = new Vec3(x, y === 64 ? 65 : 64, z)
         placed.delete(other.toString())
@@ -202,6 +247,15 @@ input.on('line', line => {
     return setDoor(mode === 'open')
   }
   if (op === 'denyDig') { denied = true; return }
+  if (op === 'quarry') {
+    quarry = workshopOnly = true
+    stock = Array(46).fill(null)
+    for (const [i, pair] of text.split(' ').filter(Boolean).entries()) {
+      const [name, count] = pair.split(':')
+      stock[36 + i] = new Item(data.itemsByName[name].id, Number(count || 1))
+    }
+    return peer.write('window_items', { windowId: 0, stateId: 1, items: stock.map(item => Item.toNotch(item)), carriedItem: Item.toNotch(null) })
+  }
   if (op === 'forest') {
     woodland = workshopOnly = true
     stock = Array(46).fill(null)

@@ -97,9 +97,9 @@ class Companion:
 
     def remember_recipe(self, peer: Peer, step: dict, order: int | None = None) -> bool:
         op = step["op"]
-        if op in ("needs", "recipe", "make", "craft"):
+        if op in ("needs", "recipe", "make", "craft", "obtain"):
             query = {"op": "needs", "item": step["item"], "count": step.get("count", 1)}
-        elif op in ("build", "prepare", "preview", "supplies", "site"):
+        elif op in ("build", "prepare", "supply", "preview", "supplies", "site"):
             query = {"op": "supplies", "item": step.get("item") or step["name"]}
             if query["item"] not in BUILDS:
                 return False

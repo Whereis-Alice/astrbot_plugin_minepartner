@@ -132,4 +132,4 @@ function harvestTool (bot, block, { requested, ordered = false, travel = false }
   return free && bot.heldItem?.maxDurability ? plain : null
 }
 
-module.exports = { effectsOf, harvestTool, liveMiningTime, sameStack, weaponFor }
+module.exports = { effectsOf, harvestTool, liveMiningTime, remaining, sameStack, weaponFor }

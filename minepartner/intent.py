@@ -11,6 +11,7 @@ from .settings import ITEM, NAME, Refused, Settings
 
 PLAYER = {"follow", "guard", "come", "give", "look", "wave"}
 ITEMS = {
+    "obtain",
     "seek",
     "revisit",
     "collect",
@@ -24,7 +25,7 @@ ITEMS = {
     "place",
     "use",
 }
-COUNT = {"collect", "craft", "make", "give", "smelt", "store", "take"}
+COUNT = {"collect", "craft", "make", "obtain", "give", "smelt", "store", "take"}
 POINT = {"face", "go", "place", "dig", "activate", "build", "design"}
 SIMPLE = {
     "jump",
@@ -52,7 +53,7 @@ OPS = (
     | ITEMS
     | POINT
     | SIMPLE
-    | {"door", "autonomy", "command", "return", "prepare", "clear", "hunt", "wait"}
+    | {"door", "autonomy", "command", "return", "prepare", "supply", "clear", "hunt", "wait"}
 )
 MOBS = {
     "僵尸": "zombie",
@@ -150,6 +151,33 @@ MATERIAL = {
     "钻石矿": "diamond_ore",
     "铁矿": "iron_ore",
     "铁锭": "iron_ingot",
+    "金锭": "gold_ingot",
+    "铜锭": "copper_ingot",
+    "煤": "coal",
+    "木炭": "charcoal",
+    "沙子": "sand",
+    "沙": "sand",
+    "红石": "redstone",
+    "青金石": "lapis_lazuli",
+    "绿宝石": "emerald",
+    "金矿": "gold_ore",
+    "铜矿": "copper_ore",
+    "石铲": "stone_shovel",
+    "铁铲": "iron_shovel",
+    "木铲": "wooden_shovel",
+    "石锄": "stone_hoe",
+    "铁锄": "iron_hoe",
+    "钻石斧": "diamond_axe",
+    "铁头盔": "iron_helmet",
+    "铁胸甲": "iron_chestplate",
+    "铁护腿": "iron_leggings",
+    "铁靴子": "iron_boots",
+    "熟牛肉": "cooked_beef",
+    "牛排": "cooked_beef",
+    "熟猪排": "cooked_porkchop",
+    "熟鸡肉": "cooked_chicken",
+    "熟羊肉": "cooked_mutton",
+    "烤土豆": "baked_potato",
     "工作台": "crafting_table",
     "熔炉": "furnace",
     "箱子": "chest",
@@ -313,9 +341,9 @@ def target_item(op: str, value: Any) -> str:
         value = {"床": "bed", "门": "door", "水": "water", "水源": "water", "树": "logs", "树木": "logs"}.get(
             value, value
         )
-    if op in ("collect", "seek") and value in ("木头", "原木"):
+    if op in ("collect", "seek", "obtain") and value in ("木头", "原木"):
         return "logs"
-    if op in ("make", "craft", "needs") and value == "木板":
+    if op in ("make", "craft", "needs", "obtain") and value == "木板":
         return "planks"
     return material(value)
 
@@ -448,7 +476,7 @@ def model_actions(data: dict) -> list[dict]:
         # name is normally a landmark or blueprint parameter, never override it.
         if not fields and isinstance(step.get("name"), str):
             token = step["name"].strip().lower()
-            if token in OPS - {"build", "prepare", "return", "command"}:
+            if token in OPS - {"build", "prepare", "supply", "return", "command"}:
                 fields = ["name"]
         for key in fields:
             token = step.pop(key)
@@ -459,7 +487,7 @@ def model_actions(data: dict) -> list[dict]:
                 raise Refused(f"第 {index} 步的动作名字段冲突，整组未执行。")
             step["op"] = token
         op = action_op(step, index)
-        if op not in {"build", "prepare", "return"} and "name" in step:
+        if op not in {"build", "prepare", "supply", "return"} and "name" in step:
             if not isinstance(step["name"], str) or step["name"].strip().lower() != op:
                 raise Refused(f"第 {index} 步的 name 和动作含义不明确，整组未执行。")
             step.pop("name")
@@ -514,7 +542,7 @@ def _validate_step(
         raise Refused("停止、待命或管理指令需要单独执行。")
     if op in ("collect", "dig", "tend") and not cfg.allow_dig:
         raise Refused("已关闭采掘。")
-    if op in ("build", "design", "place", "tend", "prepare", "door") and not cfg.allow_build:
+    if op in ("build", "design", "place", "tend", "prepare", "supply", "door") and not cfg.allow_build:
         raise Refused("已关闭建造。")
     if op in ("contents", "store", "take", "smelt", "activate", "interact", "use") and not cfg.allow_storage:
         raise Refused("请先在面板允许容器与使用交互。")
@@ -551,6 +579,11 @@ def _validate_step(
         step["item"] = target_item(op, a.get("item"))
     if op in COUNT:
         step["count"] = integer(a.get("count", 1), 1, 64 if op == "smelt" else 999999999)
+    if op == "obtain" and "fresh" in a:
+        if type(a["fresh"]) is not bool:
+            raise Refused("请明确是否需要额外制作。")
+        if a["fresh"]:
+            step["fresh"] = True
     if op == "door":
         if "item" in a:
             name = "wooden_door" if a["item"] == "木门" else material(a["item"])
@@ -579,7 +612,7 @@ def _validate_step(
                 raise Refused("拆除范围超过单次方块预算，请分区拆除。")
         if "item" in a:
             step["item"] = material(a["item"])
-    if op in ("build", "prepare"):
+    if op in ("build", "prepare", "supply"):
         name = a.get("name", "cabin")
         if not isinstance(name, str) or name not in BUILDS:
             raise Refused("可选建筑为 " + ", ".join(sorted(BUILDS)))
@@ -765,11 +798,51 @@ def play_order(text: str) -> tuple[str, str] | None:
     return None
 
 
+def amount(token: str | None) -> int:
+    if not token:
+        return 1
+    if "十" in token and token != "十":
+        tens, _, units = token.partition("十")
+        return NUMBERS.get(tens, 1) * 10 + NUMBERS.get(units, 0)
+    return integer(NUMBERS.get(token, token), 1, 999999999)
+
+
+_AMOUNT = r"(\d{1,9}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])?"
+_UNIT = r"(?:个|把|本|根|块|张|扇|支|份|颗|件|双|枚|锭)?"
+
+
 def local(text: str) -> dict | None:
     """Exact, anchored phrases only. Never execute a partial natural-language match."""
     text = text.strip().rstrip("。！!~～").strip()
     if not text:
         return None
+    if m := re.fullmatch(
+        r"(?:请|麻烦你)?(?:帮我|给我)?(?:去|自己)?(?:备齐|备好|凑齐|准备好?|补齐|收集)\s*"
+        r"(?:(?:搭建|建|盖|造)(?:个|一座|一间)?)?([\w]{1,20}?)(?:用)?的?(?:全部)?(?:建材|材料)(?:吧)?",
+        text,
+    ):
+        if m[1] in STRUCTURES or m[1] in BUILDS:
+            return {"op": "supply", "name": STRUCTURES.get(m[1], m[1])}
+    if m := re.fullmatch(
+        r"(?:请|麻烦你)?(?:帮我|给我)?(?:去|自己)?(?:搭建|修建|建造|建|搭|盖|造)(?:一?[个座间栋道]?)?([\w]{1,20}?)(?:吧)?",
+        text,
+    ):
+        if m[1] in STRUCTURES or m[1] in BUILDS:
+            return {"op": "build", "name": STRUCTURES.get(m[1], m[1])}
+    if m := re.fullmatch(r"obtain\s+([\w:]+)(?:\s+(\d{1,9}))?(\s+new)?", text, re.I):
+        return {
+            "op": "obtain",
+            "item": target_item("obtain", m[1]),
+            "count": amount(m[2]),
+            **({"fresh": True} if m[3] else {}),
+        }
+    if m := re.fullmatch(
+        rf"(?:麻烦|请)?(?:你|帮我|给我)?(?:自己|去|自己去)?(?:备齐|备好|准备好?|凑齐|攒够|弄到|弄|搞到|搞|收集到|收集够|集齐|做够|补齐|补到)"
+        rf"\s*{_AMOUNT}\s*{_UNIT}\s*([\w]{{1,56}}?)(?:吧|就行)?",
+        text,
+    ):
+        if m[2] in MATERIAL or ITEM.fullmatch(m[2]):
+            return {"op": "obtain", "item": target_item("obtain", m[2]), "count": amount(m[1])}
     if m := re.fullmatch(r"seek\s+([\w]+)", text, re.I):
         return {"op": "seek", "item": target_item("seek", m[1])}
     if m := re.fullmatch(
@@ -833,7 +906,7 @@ def local(text: str) -> dict | None:
         if item in MATERIAL or ITEM.fullmatch(item):
             return {"op": "needs", "item": target_item("needs", item), "count": count}
     if m := re.fullmatch(
-        r"(?:帮我|给我)?(?:做|制作)\s*(\d{1,9}|[一二两三四五六七八九十])?\s*(?:个|把|本|根|块|张|扇)?\s*([\w]{1,56})",
+        rf"(?:请|请你|麻烦你)?(?:帮我|给我)?(?:做|制作)\s*{_AMOUNT}\s*{_UNIT}\s*([\w]{{1,56}})",
         text,
     ):
         qty, item = m.groups()
@@ -841,7 +914,7 @@ def local(text: str) -> dict | None:
             return {
                 "op": "make",
                 "item": target_item("make", item),
-                "count": integer(NUMBERS.get(qty, qty or 1), 1, 999999999),
+                "count": amount(qty),
             }
     if m := re.fullmatch(
         r"(?:请|帮我|去)?(?:打猎|狩猎|猎杀|猎|打|杀)\s*(\d+|[一二两三四五六七八九十])?\s*(?:只|头)?\s*([\u4e00-\u9fff]+)",
@@ -959,7 +1032,7 @@ def local(text: str) -> dict | None:
         }
     if op in {"equip", "use"} and len(args) == 1:
         return {"op": op, "item": args[0]}
-    if op == "prepare" and len(args) == 1:
+    if op in ("prepare", "supply") and len(args) == 1:
         return {"op": op, "name": args[0]}
     if op == "build" and len(args) in (0, 1, 4):
         return {"op": op, "name": args[0] if args else "cabin", "pos": args[1:] or None}
@@ -973,6 +1046,22 @@ def local(text: str) -> dict | None:
 def local_plan(text: str) -> list[dict] | None:
     """Accept only complete sequences of literal actions. Never run a partial match."""
     body = text.strip()
+    if m := re.fullmatch(
+        r"(?:请|请你|麻烦你)?(?:帮我|给我)?(?:先)?(?:自己|去)?(?:备料|备齐材料|收集材料|找材料|准备材料)(?:好)?[，, ]*(?:然后|以后|好后|并|再|并且|后)?(.+)",
+        body,
+    ):
+        step = local(m[1].removeprefix("再").strip())
+        if step and step["op"] == "build" and not step.get("pos"):
+            return [{"op": "supply", "name": step["name"]}, step]
+    if m := re.fullmatch(
+        r"(.+?)(?:，|,)?(?:做好后?|然后再?|再)?(?:拿给我|送给我|交给我|给我)(?:吧)?[。！!]*", body
+    ):
+        step = local(m[1].removeprefix("先").strip())
+        if step and step["op"] in ("make", "obtain", "craft") and step["item"] not in ("logs", "planks"):
+            return [
+                {**step, "op": "obtain", **({"fresh": True} if step["op"] in ("make", "craft") else {})},
+                {"op": "give", "item": step["item"], "count": step["count"], "player": "me"},
+            ]
     if "门" in body and (combined := local(body)) and combined["op"] == "door":
         return None
     parts = re.split(r"->|→|然后再?|接着|最后|再", body)

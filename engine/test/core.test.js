@@ -258,6 +258,9 @@ test('delivery receipts require a newly spawned stack and the same visible recip
     watch.close()
     assert.equal(await result, scenario === 'recipient' ? '看到 Alex 拾取了对应物品 ×2' :
       scenario === 'other' ? '有其他拾取者，未确认交给目标' : '未确认对方拾取', scenario)
+    assert.deepEqual(watch.proof, scenario === 'recipient'
+      ? { op: 'give', player: 'Alex', uuid: bot.players.Alex.uuid.replaceAll('-', ''), item: 'bread', count: 2 }
+      : null)
     assert.equal(bot.listenerCount('itemDrop') + bot.listenerCount('entitySpawn') + bot._client.listenerCount('collect'), 0)
   }
 })
@@ -520,7 +523,10 @@ test('combat checks team obstruction before and after equipment changes, lowers 
   assert.equal(await c.strike(enemy, () => {}), true)
   assert.equal(await c.strike(enemy, () => {}), false)
   assert.ok(c.blocking)
-  assert.deepEqual(hist.slice(-2), [['attack', 'zombie'], ['shield', true]])
+  assert.deepEqual(hist.slice(-3), [
+    ['attack', 'zombie'], ['notice', { text: '近战 zombie · diamond_sword', id: undefined }], ['shield', true]
+  ])
+  assert.equal(hist.filter(([event]) => event === 'notice').length, 1)
   c.stop()
   assert.equal(c.blocking, false)
   assert.equal(hist.at(-2)[0], 'lower')

@@ -44,6 +44,10 @@ function watchDelivery (bot, target, name, count) {
   bot._client.on('collect', collect)
   let timer
   return {
+    get proof () {
+      if (ambiguous || other || collected !== count) return null
+      return { op: 'give', player: player.username, uuid, item: name, count: collected }
+    },
     async wait () {
       timer = setTimeout(complete, 2450)
       await finished

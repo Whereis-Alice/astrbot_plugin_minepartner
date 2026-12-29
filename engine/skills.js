@@ -7,6 +7,7 @@ const { AIR, DANGER, HOSTILE, FORBIDDEN, SENSITIVE, ITEM, checkPoint, ensure, fi
 const { isDoor, pair, frontDoor, doorway, install } = require('./doors')
 const { expedition, search, viewpoints } = require('./exploration')
 const { harvestTool, sameStack } = require('./equipment')
+const { obtain, supply, canFit } = require('./provision')
 const { blueprint, survey } = require('./blueprints')
 const { watchDelivery } = require('./delivery')
 const { canClear, intersects, nearStructure, openGround, recordPlacement, resource, terrainAt } = require('./terrain')
@@ -390,6 +391,7 @@ class Skills {
     if (isDoor(live.name)) ensure(pair(bot, live) && inspect(bot, pos), '原来的门已变化或被遮挡')
     if (tree) ensure(underCanopy(bot, inspect(bot, pos)), '靠近后看不到匹配树冠，已停手')
     ensure(eligible(live), '看起来像建筑或设施，请指定要拆除的目标')
+    this.owner.logTool?.(ordered ? '指定拆除' : '采掘工具', live.name)
     const receipt = watchDig(bot, pos)
     try {
       await this.wait(bot.dig(b, true), 24000)
@@ -446,7 +448,7 @@ class Skills {
     throw new Error('在附近找了一圈，暂时没有找到可以靠近的 ' + item)
   }
 
-  async collect (s, trip = expedition(this), canopyOnly = false) {
+  async collect (s, trip = expedition(this), canopyOnly = false, received = null) {
     const b = this.bot
     const tree = s.item === 'logs'
     const ordered = !tree && s.ordered === true && !this.job.autonomous
@@ -479,18 +481,21 @@ class Skills {
           return false
         })
       }
-      const pos = ordered || skip.size ? scan(p => p.distanceTo(trip.origin) <= trip.radius)
+      const pos = ordered ? scan(p => p.distanceTo(trip.origin) <= trip.radius)
         : await search(this, names, scan, trip)
       this.check()
       ensure(pos && skip.size < 8, '已采掘 ' + n + '/' + s.count + '，' + (last || (tree ? '没看到带匹配树冠的树干' : '没有更多可达的 ' + s.item)))
       checkPoint(b, this.cfg, tuple(pos))
       const block = b.blockAt(pos)
+      const have = received?.() || 0
+      if (received) ensure(canFit(b, tree ? block.name : s.item), '背包空间不足，先整理背包再采集')
       try {
         await this.dig(block, { tree, loose, ordered, requested: s.item })
       } catch (e) {
         this.check()
         if (e instanceof DigUnconfirmed) throw new Error('已确认 ' + n + '/' + s.count + '，' + e.message)
         last = readable(e)
+        if (/缺少合适的采掘工具|只有精准采集工具/.test(last)) throw e
         skip.add(pos.toString())
         continue
       }
@@ -498,9 +503,23 @@ class Skills {
       gathered.set(block.name, (gathered.get(block.name) || 0) + 1)
       this.owner.progress(n, s.count, block.name)
       await this.wait(sleep(270))
-      const drop = b.nearestEntity(e => e.name === 'item' && e.position.distanceTo(pos) < 3)
-      if (drop && drop.position.distanceTo(b.entity.position) > 1.2) {
-        try { await this.walk(new G.GoalNear(...tuple(drop.position), 1), 4500) } catch { this.check() }
+      const wanted = tree ? block.name : s.item
+      const match = e => {
+        if (e.name !== 'item' || e.position.distanceTo(pos) >= 3) return false
+        if (!received) return true
+        try { return e.getDroppedItem?.()?.name === wanted } catch { return false }
+      }
+      for (let attempt = 0; attempt < (received ? 10 : 1); attempt++) {
+        if (received && received() > have) break
+        const drop = b.nearestEntity(match)
+        if (drop && drop.position.distanceTo(b.entity.position) > 1.2 && attempt < 4) {
+          try { await this.walk(new G.GoalNear(...tuple(drop.position), attempt ? 0 : 1), 4500) } catch { this.check() }
+        }
+        if (received) await this.wait(sleep(160))
+      }
+      if (received) {
+        ensure(received() > have, '已采掘但没有捡到 ' + wanted + '，请检查背包和落地点')
+        if (received() >= s.count) break // Fortune or a multi-drop ore.
       }
     }
     const summary = [...gathered].map(([name, count]) => name + ' ×' + count).join('，')
@@ -866,6 +885,7 @@ class Skills {
         await this.wait(b.toss(id, null, s.count))
         const detail = await this.wait(receipt.wait(), 3500)
         ensure(before - (inventory(b)[s.item] || 0) >= s.count, '未确认抛出数量，请先检查背包和落地点')
+        this.job.proof = receipt.proof || { op: 'give', count: 0 }
         return '已向 ' + s.player + ' 抛出 ' + s.item + ' ×' + s.count + '，' + detail
       } finally { receipt.close() }
     }
@@ -937,6 +957,8 @@ class Skills {
         return '已放置 ' + s.item
       }
       case 'collect': return this.collect(s)
+      case 'obtain': return obtain(this, s)
+      case 'supply': return supply(this, s)
       case 'craft': return this.craft(s)
       case 'make': case 'prepare': return this.produce(s)
       case 'take': case 'store': case 'smelt': return this.station(s)

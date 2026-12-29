@@ -4,7 +4,7 @@ const { goals: G } = require('mineflayer-pathfinder')
 const { SafeMovements, watchRoute } = require('./navigation')
 const { Vec3 } = require('vec3')
 const { DANGER, HOSTILE, HUNTABLE, SENSITIVE, ensure, findPlayer, readable, uuidOf, visible } = require('./safety')
-const { weaponFor, sameStack } = require('./equipment')
+const { weaponFor, sameStack, effectsOf } = require('./equipment')
 const { resetSight, glance } = require('./perception')
 const { watchConstruction } = require('./terrain')
 const { Skills, food, inventory, tuple } = require('./skills')
@@ -160,6 +160,21 @@ class Controller {
 
   state () { this.lastState = Date.now(); this.emit('state', this.snapshot()) }
 
+  logTool (action, target) {
+    // Only vanilla identifiers and relevant enchants. Never log item display
+    // names, lore, chat or every hit in a long fight.
+    const held = this.bot.heldItem
+    const effects = effectsOf(this.bot, held)
+    const labels = { sharpness: '锋利', smite: '亡灵杀手', bane_of_arthropods: '节肢杀手', impaling: '穿刺',
+      fortune: '时运', silk_touch: '精准采集', efficiency: '效率' }
+    const mods = Object.entries(labels).filter(([id]) => effects[id] > 0).map(([id, label]) => label + effects[id])
+    const text = action + ' ' + target + ' · ' + (held?.name || '空手') + (mods.length ? ' · ' + mods.join('、') : '')
+    const key = (this.job?.id || '') + ':' + text
+    if (this.toolReport?.key === key && Date.now() < this.toolReport.until) return
+    this.toolReport = { key, until: Date.now() + 30000 }
+    this.emit('notice', { text, id: this.job?.id })
+  }
+
   progress (done, total, note) {
     if (!this.job) return
     this.job.until = Date.now() + 900000
@@ -273,6 +288,7 @@ class Controller {
         job.index = i
         job.until = Date.now() + 900000
         job.progress = null
+        job.proof = null
         if (this.buildMoves && ['build', 'design', 'place', 'door'].includes(job.actions[i].op)) {
           this.bot.pathfinder.setMovements(this.buildMoves)
         }
@@ -287,7 +303,7 @@ class Controller {
     this.job = null
     this.clearMotion()
     this.state()
-    this.emit('result', { id: job.id, index: job.index, ok, detail: notes.join('；').slice(-420),
+    this.emit('result', { id: job.id, index: job.index, ok, ...(ok && job.proof ? { proof: job.proof } : {}), detail: notes.join('；').slice(-420),
       origin: job.actions[job.index]?.pos })
   }
 
@@ -346,6 +362,7 @@ class Controller {
     check()
     if (!this.canStrike(e, hunting)) return false
     b.attack(e)
+    this.logTool('近战', e.name)
     this.attackCooldown = choice?.cooldown || 660
     this.lastAttack = Date.now()
     if (this.escort && !hunting) {

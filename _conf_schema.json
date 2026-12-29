@@ -126,6 +126,39 @@
     "_special": "select_provider",
     "hint": "留空跟随当前会话的聊天模型。独立公屏、访客用 AstrBot 默认模型。"
   },
+  "visitor_provider": {
+    "description": "访客闲聊模型",
+    "type": "string",
+    "default": "",
+    "_special": "select_provider",
+    "hint": "只负责未绑定访客的游戏聊天。留空沿用角色对话模型。"
+  },
+  "goal_provider": {
+    "description": "待办目标拆解模型",
+    "type": "string",
+    "default": "",
+    "_special": "select_provider",
+    "hint": "只在本地无法理解目标时拆成步骤。留空沿用任务规划模型。"
+  },
+  "goal_assist": {
+    "description": "复杂待办由模型辅助",
+    "type": "bool",
+    "default": true,
+    "hint": "排队、调序、清点、采集和核验由本地完成。复杂目标才请求拆解，找不到目标时可由纠错模型选择新的观察点。"
+  },
+  "local_survival": {
+    "description": "优先本地处理生存常规动作",
+    "type": "bool",
+    "default": true,
+    "hint": "空闲时优先穿戴现有装备、推进明确的物资目标。相同环境下模型刚决定等待时延后再次询问，环境变化即重新判断。"
+  },
+  "routine_fallback_provider": {
+    "description": "自主与闲聊的备用模型",
+    "type": "string",
+    "default": "",
+    "_special": "select_provider",
+    "hint": "仅用于自主决策、访客和主动搭话，留空沿用通用备用模型。同一请求最多切换一次。"
+  },
   "model_timeout": {
     "description": "游戏模型每次等待秒数",
     "type": "int",
@@ -414,6 +447,13 @@
     "description": "回报任务结果",
     "type": "bool",
     "default": true
+  },
+  "log_days": {
+    "description": "详细日志保留天数",
+    "type": "int",
+    "default": 30,
+    "min": 1,
+    "hint": "各服分开查看，保存在插件数据目录。超期记录会定期清理。日志不保存对话正文、提示词、密码或管理员指令内容。"
   },
   "view_distance": {
     "description": "请求视距",

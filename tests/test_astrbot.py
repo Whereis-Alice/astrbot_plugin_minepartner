@@ -549,6 +549,13 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([x.name for x in req.func_tool.tools], [self.m.SESSION])
             self.assertIn("离线", await self.plugin.minepartner_session(offline, "status"))
             self.assertIn("失效", await self.plugin.minepartner_action(offline, "follow"))
+            progress = self.event("离线能看看上次任务做到哪了吗")
+            req = self.request(progress)
+            await self.plugin.extend_request(progress, req)
+            self.assertEqual({t.name for t in req.func_tool.tools}, {self.m.SESSION, self.m.QUERY})
+            self.assertIn("没有待办", await self.plugin.minepartner_query(progress, "tasks"))
+            self.assertIn("任务回执", await self.plugin.minepartner_query(progress, "receipts"))
+            self.assertIn("离线", await self.plugin.minepartner_query(progress, "inventory"))
         missing = self.m.ProviderRequest(prompt="没有工具")
         await self.plugin.extend_request(event, missing)
         self.assertIsNone(missing.func_tool)
@@ -629,6 +636,29 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(bool(ev.get_extra(m.TOOL)), bool(names))
                 self.assertEqual("[Minecraft Java]" in req.system_prompt, bool(names))
 
+    async def test_qq_agent_queues_and_queries_without_replacing_work(self):
+        m = self.m
+        event = self.event("忙完帮我准备一把石镐，再弄16根火把")
+        self.approve(event)
+        service = self.plugin.service
+        request = self.request(event)
+        await self.plugin.extend_request(event, request)
+        reply = await self.invoke(
+            request.func_tool.get_tool(m.ACTION),
+            event,
+            action="queue obtain stone_pickaxe 1 -> obtain torch 16",
+        )
+        self.assertIn("已加入待办", reply)
+        self.assertEqual([r["step"]["item"] for r in service.goals.rows], ["stone_pickaxe", "torch"])
+        question = self.event("我的待办还有什么")
+        req = self.request(question)
+        await self.plugin.extend_request(question, req)
+        view = await self.invoke(req.func_tool.get_tool(m.QUERY), question, query="tasks")
+        self.assertIn("火把", view)
+        self.assertIn("#2", view)
+        self.assertIn("待办", req.system_prompt)
+        self.assertIsNone(service.job)
+
     async def test_each_part_of_composite_plans_is_authorized_before_submission(self):
         m = self.m
         svc = self.plugin.service
@@ -636,10 +666,15 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         for handler, line, denied in [
             (m.ACTION, "come -> give bread 2", m.ITEMS),
             (m.ACTION, "jump -> guard", m.COMBAT),
+            (m.ACTION, "queue obtain torch 12", m.GATHER),
+            (m.ACTION, "queue make stick 4", m.BUILD),
+            (m.ACTION, "queue obtain iron_ingot 2", m.CRAFT),
+            (m.ACTION, "queue make stone_pickaxe 1 -> give stone_pickaxe 1", m.ITEMS),
             (m.ACTION, "collect oak_log 2 -> make stick 4", m.CRAFT),
             (m.GATHER, "tend", m.BUILD),
             (m.CRAFT, "make wooden_pickaxe 1 bench", m.BUILD),
             (m.BUILD, "prepare cabin", m.CRAFT),
+            (m.BUILD, "supply camp -> build camp", m.GATHER),
         ]:
             for mode in ["hidden", "disabled", "refused", "changed"]:
                 with self.subTest(line=line, denied=denied, mode=mode):
@@ -795,7 +830,22 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         from astrbot.api.web import PluginRequest, bind_request_context
         from starlette.requests import Request
 
-        self.assertEqual(len(self.ctx.registered_web_apis), 4)
+        self.assertEqual(len(self.ctx.registered_web_apis), 5)
+        self.plugin.service.note("progress", "备齐 torch · 4/8", goal=18, trace="Tabcdef")
+        for params, count in [
+            (b"goal=18&trace=Tabcdef&kind=progress", 1),
+            (b"goal=19", 0),
+            (b"limit=0", None),
+        ]:
+            req = Request(
+                {"type": "http", "method": "GET", "path": "/history", "headers": [], "query_string": params}
+            )
+            with bind_request_context(PluginRequest(req)):
+                result = json.loads((await self.plugin.get_history()).body)
+            if count is None:
+                self.assertEqual(result["status"], "error")
+            else:
+                self.assertEqual(result["data"]["counts"]["total"], count)
         for params, expected in [(b"", 7), (b"days=90", 90), (b"days=0", 0), (b"days=-1", 0)]:
             req = Request(
                 {"type": "http", "method": "GET", "path": "/usage", "headers": [], "query_string": params}

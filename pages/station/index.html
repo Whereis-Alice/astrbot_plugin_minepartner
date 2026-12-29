@@ -3,17 +3,19 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>方块旅伴 · MinePartner</title>
-  <link rel="stylesheet" href="./style.css"><script defer src="./report.js"></script><script defer src="./app.js"></script>
+  <link rel="stylesheet" href="./style.css"><script defer src="./report.js"></script><script defer src="./goals.js"></script><script defer src="./history.js"></script><script defer src="./app.js"></script>
 </head>
 <body>
 <header><div class="bar">
   <div class="brand"><img src="./icon.png" width="38" height="38" alt=""><div>方块旅伴<small>MINEPARTNER</small></div></div>
   <nav aria-label="管理区">
     <button data-page="home" aria-current="page"><i data-icon="compass"></i>营地</button>
+    <button data-page="goals"><i data-icon="list"></i>待办<span id="goalCount" hidden></span></button>
     <button data-page="server"><i data-icon="server"></i>服务器</button>
     <button data-page="chat"><i data-icon="chat"></i>会话<span id="pendingCount" hidden></span></button>
     <button data-page="brain"><i data-icon="spark"></i>人设与模型</button>
     <button data-page="report"><i data-icon="chart"></i>用量</button>
+    <button data-page="history"><i data-icon="clock"></i>日志</button>
     <button data-page="build"><i data-icon="box"></i>蓝图</button>
     <button data-page="rules"><i data-icon="shield"></i>行动设置</button>
   </nav>
@@ -35,7 +37,8 @@
         <article class="card"><div class="heading"><h2><i data-icon="heart"></i>旅伴状态</h2><small id="place"></small></div>
           <div id="stats"></div><div id="task"></div>
           <div class="row actions" id="quick"></div>
-          <form id="action" class="row"><input id="actionLine" maxlength="180" autocomplete="off" placeholder="输入本地动作，如 follow Alex 或 go 12 64 8" aria-label="本地动作"><button class="solid" type="submit">执行</button></form>
+          <form id="action" class="row"><input id="actionLine" maxlength="180" autocomplete="off" placeholder="立即执行，如 去找工作台 或 备齐一把铁镐" aria-label="本地动作"><button class="solid" type="submit">执行</button></form>
+          <div class="row between goalShortcut"><span id="goalSummary"></span><button class="link" data-nav="goals">管理待办 <i data-icon="arrow"></i></button></div>
         </article>
         <article class="card"><div class="heading"><h2><i data-icon="bag"></i>随身背包</h2><small id="hand"></small></div><div id="inventory" class="chips"></div></article>
         <article class="card"><div class="heading"><h2><i data-icon="chat"></i>会话联动</h2><button class="link" data-nav="chat">管理会话 <i data-icon="arrow"></i></button></div><div id="relay"></div></article>
@@ -43,16 +46,117 @@
       <div class="stack">
         <article class="card"><div class="heading"><h2><i data-icon="spark"></i>模型用量</h2><button class="link" data-nav="report">查看明细 <i data-icon="arrow"></i></button></div><div id="usage"></div></article>
         <article class="card grow" id="logCard">
-          <div class="heading"><h2><i data-icon="clock"></i>旅途记录</h2><small id="logCount">最近 200 条</small></div>
+          <div class="heading"><h2><i data-icon="clock"></i>旅途记录</h2><button class="link" data-nav="history">详细日志 <i data-icon="arrow"></i></button></div>
           <div class="row logFilters">
             <select id="logFilter" aria-label="筛选旅途记录"><option value="all">全部日志</option><option value="issue">仅异常</option><option value="action">动作与工具</option><option value="model">模型</option><option value="chat">对话</option><option value="system">连接与设置</option></select>
             <input id="logSearch" type="search" autocomplete="off" placeholder="玩家、动作或编号" aria-label="搜索旅途记录">
             <button type="button" class="link" id="logPause" aria-pressed="false">暂停刷新</button>
           </div>
           <ol id="events" aria-label="旅途记录，最新在前"></ol>
-          <div class="row between logFooter"><small>点编号查看同一次请求</small><button class="link" id="logReset" type="button">清除筛选</button></div>
+          <div class="row between logFooter"><small id="logCount">最近 200 条</small><button class="link" id="logReset" type="button">清除筛选</button></div>
         </article>
       </div>
+    </div>
+  </section>
+  <section id="history" hidden>
+    <div class="heading historyHeader">
+      <div><h1>旅途日志</h1><p id="historyWorld"></p></div>
+      <div class="row actions">
+        <button id="historyLive" aria-pressed="true">暂停刷新</button>
+        <button id="historyRefresh"><i data-icon="rotate"></i>刷新</button>
+        <button id="historyExport" disabled><i data-icon="save"></i>导出 CSV</button>
+      </div>
+    </div>
+    <article class="card historyPanel">
+      <form id="historyForm" role="search" aria-label="筛选旅途日志">
+        <div class="historyControls">
+          <input type="search" id="historySearch" placeholder="搜索动作、物品、模型或请求编号" maxlength="96" autocomplete="off" aria-label="搜索日志">
+          <select id="historyRange" aria-label="时间范围">
+            <option value="1">近 1 小时</option><option value="24" selected>近 24 小时</option><option value="168">近 7 天</option>
+            <option value="0">全部时间</option><option value="custom">自选时间</option>
+          </select>
+          <select id="historyKind" aria-label="日志类型">
+            <option value="all">全部类型</option><option value="action">动作与工具</option><option value="task">执行任务</option>
+            <option value="control">控制与排队</option><option value="progress">步骤进度</option><option value="success">执行结果</option>
+            <option value="receipt">通知回执</option><option value="model">模型调用</option><option value="tool">聊天工具</option>
+            <option value="chat">对话事件</option><option value="system">连接与设置</option><option value="connection">游戏连接</option>
+            <option value="game">游戏事件</option><option value="config">设置变更</option>
+          </select>
+          <select id="historyLevel" aria-label="日志级别">
+            <option value="all">全部级别</option><option value="issue">仅异常</option><option value="error">错误</option>
+            <option value="warning">警告</option><option value="info">普通</option>
+          </select>
+          <button id="historyMore" type="button" aria-expanded="false" aria-controls="historyExtra">更多筛选</button>
+          <button id="historyReset" type="button" class="link">重置</button>
+        </div>
+        <div class="row" id="historyDates" hidden>
+          <label>从 <input id="historySince" type="datetime-local"></label><label>至 <input id="historyUntil" type="datetime-local"></label>
+          <small>按本地时区，截止到所选分钟末。</small>
+        </div>
+        <div id="historyExtra" hidden>
+          <label>待办编号<input id="historyGoal" placeholder="如 12" inputmode="numeric" maxlength="12" autocomplete="off"></label>
+          <label>请求编号<input id="historyTrace" placeholder="如 T45a1…" maxlength="33" autocomplete="off"></label>
+          <label>模型用途<select id="historyRole"><option value="">全部用途</option></select></label>
+          <label>模型<select id="historyModel"><option value="">全部模型</option></select></label>
+        </div>
+      </form>
+      <div id="historyFocus" class="row" hidden></div>
+      <div id="historyStats" aria-live="polite"></div>
+    </article>
+    <div id="historyStatus" class="alert" role="status" hidden></div>
+    <article class="card historyList">
+      <div class="heading">
+        <h2><i data-icon="clock"></i>事件明细</h2>
+        <div class="row"><small id="historyPosition"></small><button id="historyOrder" class="link">最新在前</button></div>
+      </div>
+      <ol id="historyRows" aria-label="详细日志"></ol>
+      <div class="row between historyFooter">
+        <small id="historyHint">点待办或请求编号查看完整过程</small>
+        <div class="row actions"><button id="historyPrev" disabled>上一页</button><button id="historyNext" disabled>下一页</button></div>
+      </div>
+    </article>
+    <p class="historyPrivacy">日志只保留本服的已脱敏事件，时间按浏览器本地时区显示。模型次数按已结束的插件直调统计。完整用量请看「用量」。<button class="link" data-nav="rules">调整保留天数</button></p>
+  </section>
+  <section id="goals" hidden>
+    <div class="heading goalHeader">
+      <div><h1>冒险待办</h1><p id="goalWorld"></p></div>
+      <div class="row"><button id="pauseGoals">暂停队列</button><button id="resumeGoals" class="solid"><i data-icon="play"></i>继续待办</button></div>
+    </div>
+    <div id="goalAlert" class="alert" role="status" hidden></div>
+    <div class="split goalColumns">
+      <div class="stack">
+        <article id="nowCard" class="card">
+          <div class="heading"><h2><i data-icon="compass"></i>当前行动</h2><small id="goalMode"></small></div>
+          <div id="goalLive" aria-live="polite"></div>
+        </article>
+        <article class="card">
+          <div class="heading"><h2><i data-icon="list"></i>接下来 <small id="queueSize"></small></h2>
+            <button class="link" id="clearGoals">清空未执行项</button></div>
+          <ol id="goalRows" aria-label="未完成待办"></ol>
+        </article>
+      </div>
+      <aside class="stack">
+        <article class="card">
+          <div class="heading"><h2><i data-icon="spark"></i>添加目标</h2></div>
+          <form id="goalForm">
+            <label for="goalLine">每行一项，按顺序执行</label>
+            <textarea maxlength="500" rows="4" id="goalLine" spellcheck="false" required placeholder="备齐一把石镐&#10;备齐16根火把&#10;去找铁矿"></textarea>
+            <div class="row" id="goalExamples" aria-label="填入示例"></div>
+            <div class="row goalSubmit"><button type="submit" class="solid" value="append">加入队尾</button><button type="submit" value="next">优先安排</button></div>
+          </form>
+          <p class="goalHelp">「备齐」只补背包里缺的数量。「做」会额外制作。「备齐营地材料」会按整张蓝图采集和合成。优先安排会排在当前行动之后。</p>
+        </article>
+        <article class="card">
+          <div class="heading"><h2><i data-icon="clock"></i>最近完成</h2><small id="doneSize"></small></div>
+          <div id="finishedGoals"></div>
+        </article>
+        <article class="card goalInfo">
+          <h2>怎么接着做？</h2>
+          <p>同一玩家的任务按顺序执行。遇到缺料或走不通时，可以先安排别的事，或补齐材料后点继续。</p>
+          <p>暂停队列会做完当前项，急停会立即停手。换服及重启后保留各服的待办，QQ 或游戏发起的任务需由原玩家在原会话说「继续待办」。</p>
+          <p>原地施工、交付等操作中断后请核对现场，再移除或重新下达。拆除和管理员指令请在现场单独提出。</p>
+        </article>
+      </aside>
     </div>
   </section>
   <section id="server" hidden>
@@ -87,7 +191,12 @@
     <h1>人设与模型</h1><p>QQ 自然聊天沿用当前会话的人设和模型。游戏对话、自主决策、任务规划和建筑设计可分别配置。</p>
     <div class="split settings"><div class="stack"><article class="card"><h2><i data-icon="spark"></i>角色与称呼</h2><form id="brainForm" class="fields"></form></article>
         <article class="card"><div class="row between"><h2>本次运行 · 插件直调</h2><button class="link" data-nav="report">历史用量 <i data-icon="arrow"></i></button></div><div id="modelUsage"></div></article></div>
-      <aside class="stack"><article class="card"><div class="row between"><h2>聊天工具</h2><small id="registered"></small></div>
+      <aside class="stack">
+        <article class="card"><div class="row between"><h2>任务怎么分工</h2><button class="link" data-nav="history">查日志 <i data-icon="arrow"></i></button></div>
+          <p>排队、清点、选工具和避险由本地处理。复杂待办可请模型拆解，找不到目标时可请纠错模型换一个观察点。</p>
+          <div id="routing"></div><p id="localWork"></p>
+        </article>
+        <article class="card"><div class="row between"><h2>聊天工具</h2><small id="registered"></small></div>
         <p id="toolStatus"></p><div id="tools"></div>
         <p>公屏叫角色的名字，或在游戏里发私信，其他玩家也能直接聊天。访客不能控制角色。<button class="link" data-nav="chat">设置游戏回复方式</button></p><p>绑定后，照常在 QQ 问「你还有面包吗？有就给我两块」。模型可以先查背包，再把面包带给你。</p>
         <p>这里显示 AstrBot 的全局注册状态和调用次数。若人设指定了工具列表，请勾选需要的工具，并使用支持工具调用的模型。</p>
@@ -141,12 +250,12 @@
   </section>
   <section id="build" hidden><h1>建筑蓝图</h1><p>坐标为图纸西北角的底层起点。生存模式先检查材料，遇到障碍会停下，保留已有方块。</p>
     <div class="split settings"><article class="card"><div class="row actions" id="templates"></div><div class="stage"><canvas id="preview" width="760" height="500" aria-label="建筑等距预览"></canvas></div><div class="row between"><span id="size"></span><button id="rotateView"><i data-icon="rotate"></i>旋转视角</button></div><div class="slice"><label for="layers" id="sliceTitle">显示全部楼层</label><input type="range" id="layers" min="1" max="4" value="4" step="1" aria-labelledby="sliceTitle"></div></article>
-    <aside class="stack"><article class="card"><h2 id="templateName"></h2><div id="cost"></div><button id="prepare" type="button" disabled>用背包材料备料</button><form id="construct"><label>起点坐标 · X Y Z<input id="origin" placeholder="留空自动寻找附近合适的空地" autocomplete="off"></label><button class="solid" id="startBuild">检查工地</button></form><button id="resumeBuild" type="button" hidden>继续施工</button></article>
+    <aside class="stack"><article class="card"><h2 id="templateName"></h2><div id="cost"></div><div class="row actions" id="supplyActions"><button id="prepare" type="button" disabled>用背包备料</button><button id="supply" type="button" disabled>自动备齐建材</button></div><form id="construct"><label>起点坐标 · X Y Z<input id="origin" placeholder="留空自动寻找附近合适的空地" autocomplete="off"></label><button class="solid" id="startBuild">检查工地</button></form><button id="resumeBuild" type="button" hidden>继续施工</button><button type="button" id="queueBuild"><i data-icon="list"></i>排队备料并自动选址施工</button></article>
     <article class="card"><h2>定制建筑</h2><p>在已授权会话发送 <code>/mp design 建一个有窗户的木屋</code>。模型会按方块预算设计分层图纸。大工程请分段施工，给旅伴留足材料和落脚点。</p><p>会话发起的施工中断后，由原发起人发送 <code>/mp resume</code>。从面板开工的项目可在这里原地续建。</p></article></aside></div>
   </section>
   <section id="rules" hidden><h1>行动设置</h1><p>采集、施工、破障和垫脚默认都能用。修改引擎选项前请先离开游戏。</p>
     <div class="split settings"><article class="card"><h2><i data-icon="shield"></i>本地反应与权限</h2><form id="rulesForm" class="fields"></form></article>
-    <aside class="stack"><article class="card"><h2>怎样让旅伴帮忙</h2><p>“跟我走”会优先绕路、开门。周围像建筑、农田或设备时，会避开破障和垫脚。</p><p>“去砍三根木头”会找带自然树冠的树干。“把我指的这块拆掉”会按你的视线定位。普通客户端无法确定方块归属，相似地形可能判断有误。</p><p>“你自己去生存吧，优先做石镐”会把目标留给接下来的自主决策。</p></article><article class="card"><h2>遇到危险时</h2><p>急停会清空队列并暂停跟随与自动反应，新行动可恢复。需要留在原地并继续防御时用 <code>/mp stay</code>。</p><p>护卫优先保护身边的队友，避开苦力怕和监守者。队友挡住攻击路线时会停手。<code>/mp 脱战</code> 改为普通跟随，20 秒内不还击。</p><p>在转角走散时，旅伴会先去最后见面的位置找你。仍看不到你时默认等 90 秒，可以自定时长或设为 0 一直等。使用 <code>/mp recall 工作台</code> 查询见过的地点，旧位置会标注时间。</p></article><article class="card"><h2>管理员指令</h2><p>游戏指令默认关闭。启用后，获授权的 QQ 管理员可以直接让旅伴执行。指令名单留空会放行所有指令名，游戏账号仍需对应的服务器权限。</p><p>二次确认默认关闭。开启后，本人须在原会话发送 <code>/mp approve 确认码</code>。想先看内容，也可以明确说「只预览」。</p></article></aside></div>
+    <aside class="stack"><article class="card"><h2>怎样让旅伴帮忙</h2><p>“跟我走”会优先绕路、开门。周围像建筑、农田或设备时，会避开破障和垫脚。</p><p>“去砍三根木头”会找带自然树冠的树干。“把我指的这块拆掉”会按你的视线定位。普通客户端无法确定方块归属，相似地形可能判断有误。</p><p>“你自己去生存吧，优先做石镐”会把目标留给接下来的自主决策。</p></article><article class="card"><h2>遇到危险时</h2><p>急停会中断当前动作并暂停待办、跟随和自动反应。重新下达动作可恢复防护，排队的目标请用「继续待办」恢复。需要留在原地并继续防御时用 <code>/mp stay</code>。</p><p>护卫优先保护身边的队友，避开苦力怕和监守者。队友挡住攻击路线时会停手。<code>/mp 脱战</code> 改为普通跟随，20 秒内不还击。</p><p>在转角走散时，旅伴会先去最后见面的位置找你。仍看不到你时默认等 90 秒，可以自定时长或设为 0 一直等。使用 <code>/mp recall 工作台</code> 查询见过的地点，旧位置会标注时间。</p></article><article class="card"><h2>管理员指令</h2><p>游戏指令默认关闭。启用后，获授权的 QQ 管理员可以直接让旅伴执行。指令名单留空会放行所有指令名，游戏账号仍需对应的服务器权限。</p><p>二次确认默认关闭。开启后，本人须在原会话发送 <code>/mp approve 确认码</code>。想先看内容，也可以明确说「只预览」。</p></article></aside></div>
   </section>
   <footer><span>方块旅伴　·　源码 <code>/mp source</code></span><span id="fresh"></span></footer>
 </main>

@@ -147,6 +147,13 @@ function freeBenchSite (bot, pos) {
     return d.y < 1 && d.y + (e.height || 1.8) > 0 && Math.abs(d.x - 0.5) < radius + 0.5 && Math.abs(d.z - 0.5) < radius + 0.5
   })
 }
+function benchSite (bot, autonomous = false, doorSite = null, batch = null) {
+  const base = bot.entity.position.floored()
+  return [[2, 0], [-2, 0], [0, 2], [0, -2], [1, 1], [-1, 1], [1, -1], [-1, -1],
+    [3, 0], [-3, 0], [0, 3], [0, -3], [2, 2], [-2, 2], [2, -2], [-2, -2]]
+    .map(([x, z]) => base.offset(x, 0, z)).find(p => (!doorSite || p.distanceTo(doorSite.p) > 1.5) &&
+      freeBenchSite(bot, p) && (!autonomous || openGround(bot, p, undefined, batch)))
+}
 function planBench (bot, item, count, autonomous = false, doorSite = null) {
   const carried = (inventory(bot).crafting_table || 0) > 0
   const bench = carried ? null : demand(bot, { crafting_table: 1 }, true).estimate
@@ -157,10 +164,7 @@ function planBench (bot, item, count, autonomous = false, doorSite = null) {
   if (!result) return null
   const missing = { ...bench?.costs }
   for (const [k, v] of Object.entries(result.costs)) missing[k] = (missing[k] || 0) + v
-  const base = bot.entity.position.floored()
-  const site = [[2, 0], [-2, 0], [0, 2], [0, -2], [1, 1], [-1, 1], [1, -1], [-1, -1]]
-    .map(([x, z]) => base.offset(x, 0, z)).find(p => (!doorSite || p.distanceTo(doorSite.p) > 1.5) &&
-      freeBenchSite(bot, p) && (!autonomous || openGround(bot, p)))
+  const site = benchSite(bot, autonomous, doorSite)
   return { carried, missing, site, before: bench?.steps || [], after: result.steps }
 }
 function craftPlan (bot, item, count, chain = true, allowBuild = false, autonomous = false) {
@@ -189,4 +193,4 @@ function supplies (bot, cfg, name) {
   const { summary, missing, table } = demand(bot, totals)
   return { totals, summary, missing, table }
 }
-module.exports = { craftPlan, optionsFor, demand, supplies, inventory, planBench, freeBenchSite, treeLogs, plankPlan }
+module.exports = { craftPlan, optionsFor, demand, supplies, inventory, planBench, benchSite, freeBenchSite, treeLogs, plankPlan }

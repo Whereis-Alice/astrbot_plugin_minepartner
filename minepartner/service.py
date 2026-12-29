@@ -26,6 +26,8 @@ from .diagnostics import (
     tracing,
 )
 from .engine import Engine
+from .goals import Goals, parse_queue, unmet
+from .history import History
 from .intent import (
     ALIASES,
     MARK,
@@ -47,7 +49,7 @@ from .worldtree import LoreTurn
 
 HELP = """方块旅伴 · /mp 帮助
 申请接入 /mp apply，管理员审批后 /mp bind 游戏名，再 /mp confirm 六位码。解绑 /mp unbind
-聊天 /mp say 你好 或 #mc 你好，记录 /mp log
+聊天 /mp say 你好 或 #mc 你好，记录 /mp log，补看自己的任务结果 /mp 回执
 陪伴 /mp 陪伴 安静、自然、活跃、默认。地点 /mp recall 工作台、revisit 工作台
 角色 /mp 台词 开启（调用一次对话模型），/mp 台词 关闭。源码 /mp source
 行动 /mp 跟着我、保护我、来我这、停下、急停、挥手、睡觉、钓鱼、收庄稼
@@ -58,7 +60,9 @@ HELP = """方块旅伴 · /mp 帮助
 探索 /mp 找工作台、找铁矿、scan、find oak_log、recipe stick、go 12 64 8
 门 /mp 做门安好、把你前面这个门拆了、拆掉我指着的门
 制作 /mp collect oak_log 3、craft oak_planks 4、give bread 2、装备铁镐、整备
-建造 /mp preview cabin、supplies cabin、prepare cabin、build cabin、mark 家、return 家
+备料 /mp 备齐一把铁镐、/mp 做一把石镐给我。缺材料会自己找，按背包核对
+待办 /mp 待办 备齐一把石镐，然后备齐16根火把。查看待办、暂停待办、继续待办、取消待办 2
+建造 /mp 自己备料搭个营地、preview cabin、supplies cabin、prepare cabin、supply cabin、build cabin、mark 家、return 家
 组合行动 /mp 先砍3根原木，然后合成8块木板，再跟着我
 自然聊天时可直接说「你还有吃的吗？有的话分我两块。」由当前人设按需调用工具。
 也可发 /mp plan 先去营地再搭个亭子。
@@ -79,6 +83,7 @@ class Job:
     autonomous: bool = False
     lore: LoreTurn | None = field(default=None, repr=False)
     trace: str = field(default_factory=trace_id)
+    goal_id: int = 0
 
 
 @dataclass(repr=False)
@@ -173,6 +178,7 @@ def result_line(step: dict, ok: bool, detail: str, size: int) -> str:
         "build": "搭好了，你过来看看？",
         "design": "搭好了，你过来看看？",
         "prepare": "材料齐了，准备在哪儿搭？",
+        "supply": "这张蓝图的材料已经齐了。",
         "go": "我到啦。",
         "come": "我到你身边啦。",
         "eat": "吃好了。",
@@ -186,13 +192,17 @@ class Service:
         self.ctx, self.cfg, self.home = ctx, cfg, home
         self.send = send
         self.rooms = Rooms(home / "rooms.json", cfg.world)
+        self.goals = Goals(self, home)
         self.journal = Journal(cfg.history_lines)
         self.ledger = Usage(home / "usage.sqlite3")
         self.brain = Brain(ctx, cfg, self.rooms, self.journal, self.ledger)
         self.engine = engine_class(cfg, home, self.on_engine)
         self.engine.on_reset = self.reset
+        self.engine.on_progress = self.record_progress
+        self.progress_stamp = None
         self.engine.on_chat = self.game_chat
-        diagnostics = Diagnostics(logger)
+        self.history = History(home, lambda: self.cfg)
+        diagnostics = Diagnostics(logger, self.history.record)
         self.notes, self.note = diagnostics.events, diagnostics.record
         self.brain.on_event = self.note
         self.engine.on_event = self.note
@@ -205,6 +215,9 @@ class Service:
         self.auto_paused = False
         self.player_plans = 0
         self.auto_results: deque[dict] = deque(maxlen=4)
+        self.idle_scene: tuple | None = None
+        self.routine_miss: tuple | None = None
+        self.local_routines = self.idle_skips = 0
         self.job: Job | None = None
         # A planning ticket can expire without an engine handover. Only an
         # accepted action may supersede the current job and its receipt.
@@ -221,6 +234,7 @@ class Service:
         self.interrupted: dict[str, PendingReply] = {}
         self.emergency_running = False
         self.housekeeping = None
+        self.goal_task = None
         self.autonomy_task = None
         self.last_user_action = 0.0
         self.last_autonomy = 0.0
@@ -243,11 +257,35 @@ class Service:
     def display_name(self) -> str:
         return clean(self.engine.state.get("name"), 16) or self.cfg.username
 
+    def record_progress(self, task: dict) -> None:
+        job = self.submitting if self.submitting and self.submitting.id == task.get("id") else self.job
+        if not job or job.id != task.get("id"):
+            return
+        progress = task.get("progress")
+        if not isinstance(progress, dict):
+            return
+        done, total = progress.get("done"), progress.get("total")
+        if type(done) is not int or type(total) is not int or total <= 0 or done < 0:
+            return
+        note = clean(progress.get("note"), 64)
+        if not re.fullmatch(
+            r"(?:(?:寻找|备齐|烧炼|采集|制作|使用|放置) )?[a-z][a-z0-9_]{0,55}|等待|蓝图备料", note
+        ):
+            note = LABELS.get(task.get("op"), "执行")
+        # Record a phase transition or visible progress, not every heartbeat.
+        stamp = (job.id, task.get("step"), note, total, min(done, total) * 10 // total)
+        if stamp == self.progress_stamp:
+            return
+        self.progress_stamp = stamp
+        self.note("progress", f"{note} · {done}/{total}", trace=job.trace, goal=job.goal_id)
+
     async def initialize(self) -> None:
         await self.rooms.load()
+        await self.goals.load()
         await self.ledger.load()
         await self.engine.initialize()
         self.housekeeping = asyncio.create_task(self.maintain())
+        self.goal_task = asyncio.create_task(self.goals.loop())
         self.autonomy_task = asyncio.create_task(self.autonomy_loop())
         self.note(
             "connection",
@@ -275,6 +313,7 @@ class Service:
         self.auto_override = mode
         self.priority = ""
         self.auto_revision += 1
+        self.idle_scene = self.routine_miss = None
         job = self.job
         if job and job.autonomous and self.engine.online:
             # Only cancel the same autonomous job, never a replacement player's action.
@@ -344,6 +383,8 @@ class Service:
             or self.submitting is not None
             or self.auto_paused
             or self.emergency_running
+            or self.goals.ready()
+            or self.goals.driving
             or self.player_plans
             or self.companion.queues
             or state.get("suspended")
@@ -378,13 +419,65 @@ class Service:
             escort.get("uuid"),
         )
 
+    def routine(self, state: dict, following: bool) -> list[dict]:
+        """Only advance concrete goals. Vague or conflicting priorities stay with the planner."""
+        observed, stock = state.get("observed"), state.get("inventory") or {}
+        if not isinstance(observed, dict) or not isinstance(observed.get("equipment"), dict):
+            return []
+        if state.get("danger") or state.get("hp", 20) <= self.cfg.retreat_hp or state.get("food", 20) < 8:
+            return []
+        equipment = observed["equipment"]
+        for suffix, slot in (
+            ("_helmet", "head"),
+            ("_chestplate", "torso"),
+            ("_leggings", "legs"),
+            ("_boots", "feet"),
+            ("shield", "off-hand"),
+        ):
+            if not equipment.get(slot) and any(x.endswith(suffix) and n for x, n in stock.items()):
+                return [{"op": "gear"}]
+        if following:
+            return []
+        if self.priority:
+            text = re.sub(r"^(?:优先|先|首先|重点)(?:去)?", "", self.priority)
+            try:
+                step = local(text)
+            except Refused:
+                return []
+            if not step or step["op"] not in ("obtain", "make", "craft"):
+                return []
+            item = step["item"]
+            if item in ("planks", "logs"):
+                return []
+            if stock.get(item, 0) >= int(step["count"]):
+                self.note("success", "已核对生存目标 · " + describe([step]))
+                self.priority = ""
+                return []
+            return [{"op": "obtain", "item": item, "count": step["count"]}]
+        tool = observed.get("nextTool") or {}
+        visible = {t[0] for t in observed.get("resources", []) if isinstance(t, list) and t}
+        logs = any(k.endswith("_log") for k in visible | set(stock))
+        item = tool.get("item")
+        accessible = (
+            (item == "wooden_pickaxe" and logs)
+            or (
+                item == "stone_pickaxe"
+                and (logs or stock.get("stick"))
+                and (visible.intersection({"stone", "deepslate"}) or stock.get("cobblestone", 0) >= 3)
+            )
+            or (item == "iron_pickaxe" and stock.get("iron_ingot", 0) >= 3)
+        )
+        if item and (tool.get("ready") or (accessible and self.cfg.allow_build and self.cfg.allow_dig)):
+            return [{"op": "obtain", "item": item, "count": 1}]
+        return []
+
     async def autonomy_once(self) -> None:
         cfg = self.cfg
         now = time.monotonic()
         if now - max(self.last_autonomy, self.last_user_action) < cfg.autonomy_interval:
             return
         goal = self.auto_goal()
-        if goal is None or not self.brain.can_call():
+        if goal is None or (not cfg.local_survival and not self.brain.can_call()):
             return
         self.last_autonomy = now
         peer = Peer("@autonomy", "", "minecraft", "", self.display_name, False)
@@ -408,9 +501,57 @@ class Service:
             "outcomes": list(self.auto_results),
             "priority": self.priority,
         }
-        _, raw = await self.brain.think(
-            peer, state, prompt, "autonomy", guard=valid, spoken="智能同行" if following else "自主生存"
+        # The exploration ranking and memory ages change even while standing
+        # still. They must not by themselves wake a planner that chose to wait.
+        scene = (
+            goal,
+            self.priority,
+            dump(
+                {
+                    k: state.get(k)
+                    for k in ("pos", "hp", "food", "time", "rain", "inventory", "danger", "hand")
+                }
+            ),
+            dump(
+                {k: observed.get(k) for k in ("resources", "entities", "equipment", "blocks")}
+                if isinstance(observed, dict)
+                else {}
+            ),
         )
+        raw = self.routine(state, following) if cfg.local_survival else []
+        # A health tick or a wandering mob cannot supply a missing ingredient.
+        # Keep the short retry key separate from the richer idle-scene snapshot.
+        routine_key = (
+            goal,
+            self.priority,
+            dump(raw),
+            dump(state.get("pos")),
+            dump(state.get("inventory")),
+            dump(
+                {k: observed.get(k) for k in ("resources", "equipment", "blocks", "nextTool")}
+                if isinstance(observed, dict)
+                else {}
+            ),
+        )
+        if raw and self.routine_miss and self.routine_miss[0] == routine_key and self.routine_miss[1] > now:
+            raw = []
+        local_move = bool(raw)
+        if not raw:
+            if not self.brain.can_call():
+                return
+            if (
+                cfg.local_survival
+                and self.idle_scene
+                and self.idle_scene[0] == scene
+                and now < self.idle_scene[1]
+            ):
+                self.idle_skips += 1
+                return
+            _, raw = await self.brain.think(
+                peer, state, prompt, "autonomy", guard=valid, spoken="智能同行" if following else "自主生存"
+            )
+            if valid():
+                self.idle_scene = None if raw else (scene, now + min(180, 3 * cfg.autonomy_interval))
         if not raw or not valid():
             return
         # Autonomy has no user identity, room, land marks or command privileges.
@@ -427,6 +568,10 @@ class Service:
             if not valid():
                 return
             job = Job(secrets.token_hex(6), peer, "自主决策", checked, self.ticket, False, True, True)
+            if local_move:
+                self.local_routines += 1
+                self.routine_miss = (routine_key, now + max(120, 3 * cfg.autonomy_interval))
+                job.text = "本地生存"
             self.job = job
             try:
                 self.action_serial += 1
@@ -446,7 +591,10 @@ class Service:
                     self.job = None
                 raise
             if self.job is job:
-                self.note("task", "自主行动 · 引擎已接单 · " + describe(checked))
+                self.note(
+                    "task",
+                    ("本地生存" if local_move else "自主行动") + " · 引擎已接单 · " + describe(checked),
+                )
 
     async def autonomy_loop(self) -> None:
         while self.alive:
@@ -475,6 +623,7 @@ class Service:
         return self.routes[key]
 
     def revoke(self, key: str) -> str:
+        self.goals.detach("会话或绑定已变化，请重新确认", room=key)
         self.interrupted.pop(key, None)
         self.receipt_locks.pop(key, None)
         self.companion.clear(key, forget=True)
@@ -538,15 +687,42 @@ class Service:
         tasks = list(self.tasks)
         if self.housekeeping:
             tasks.append(self.housekeeping)
+        if self.goal_task:
+            tasks.append(self.goal_task)
         if self.autonomy_task:
             tasks.append(self.autonomy_task)
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         try:
+            self.goals.detach("插件已重载，请确认后继续")
+            with contextlib.suppress(Refused):
+                await self.goals.flush()
             await self.engine.shutdown()
         finally:
             await self.ledger.close()
+            await self.history.close()
+
+    async def receipts(self, peer: Peer) -> str:
+        self.ensure_control(peer)
+        owner = self.goals.owner(peer)
+        link = self.rooms.link(peer)
+        if not link:
+            raise Refused("请先绑定游戏角色。")
+        rows = await self.history.receipts(owner)
+        self.ensure_control(peer)
+        if self.rooms.link(peer) is not link or self.goals.owner(peer) != owner:
+            raise Refused("会话已变化，请重试。")
+        return (
+            "\n".join(
+                time.strftime("%m-%d %H:%M", time.gmtime(row["time"] + 8 * 3600))
+                + (f" 待办 #{row['goal']}" if row["goal"] else "")
+                + " · "
+                + row["text"][:105]
+                for row in rows
+            )
+            or "本服还没有你的任务回执。"
+        )
 
     async def publish(self, room: Room, text: str, *, force: bool = False) -> None:
         if not self.alive or self.rooms.active(room.key) is not room or (not force and room.relay == "off"):
@@ -564,10 +740,13 @@ class Service:
             if lock.locked() or not self.journal.allow(key, limit, 12):
                 self.skipped += 1
                 return
-            await self._deliver(room, text)
+            if not await self._deliver(room, text):
+                self.skipped += 1
+                self.note("warning", "QQ 消息发送未确认")
             return
         generation, journal = self.generation, self.journal
         async with lock:
+            retried = False
             while (
                 self.alive
                 and self.generation == generation
@@ -576,21 +755,38 @@ class Service:
                 and self.cfg.report_tasks
                 and (not room.platform.startswith("qq_official") or self.cfg.official_push)
             ):
-                if journal.allow(key, limit, 12):
-                    await self._deliver(room, text)
+                if not journal.allow(key, limit, 12):
+                    await asyncio.sleep(0.5)
+                    continue
+                delivered = await self._deliver(room, text)
+                if self.generation != generation or self.rooms.active(room.key) is not room:
                     return
-                await asyncio.sleep(0.5)
+                if delivered:
+                    self.note(
+                        "receipt", "任务回报已补交 QQ 适配器" if retried else "任务回报已提交 QQ 适配器"
+                    )
+                    return
+                # An explicit rejection means the adapter didn't accept this message.
+                # With an exception or timeout, delivery is unknown. Never duplicate it.
+                if delivered is False and not retried:
+                    retried = True
+                    self.note("receipt", "QQ 适配器未接收，稍后补发一次", level="warning")
+                    await asyncio.sleep(1.5)
+                    continue
+                self.skipped += 1
+                self.note("receipt", "QQ 发送未确认，任务结果可用 /mp 回执 补看", level="error")
+                return
 
-    async def _deliver(self, room: Room, text: str) -> None:
+    async def _deliver(self, room: Room, text: str) -> bool | None:
         try:
             async with asyncio.timeout(10):
                 delivered = await self.send(room.umo, clean(text, 360))
                 if delivered is False:
-                    raise Refused("适配器不可用")
+                    return False
                 self.forwarded += 1
+                return True
         except Exception:  # noqa: BLE001 - adapters can raise platform-specific exceptions.
-            self.skipped += 1
-            self.note("warning", "QQ 发送未确认，可用 /mp log 补看")
+            return None
 
     async def say(
         self, peer: Peer, text: str, *, player_said: bool = False, guard=None, check_player=False
@@ -810,6 +1006,8 @@ class Service:
             self.replies.pop(task, None)
 
     def reset(self, state: dict) -> None:
+        self.goals.detach()
+        self.idle_scene = self.routine_miss = None
         self.checkpoint(state)
         # Keep only delivery identities, never the cancelled reply, prompt or plan.
         waiting = [r for r, valid in self.replies.values() if valid()] if state.get("online") else []
@@ -845,6 +1043,7 @@ class Service:
         return await self.execute(peer, previous[1], "resume", self.reserve(peer), game=game)
 
     async def stop(self, hard: bool = True) -> str:
+        self.goals.detach("已停止，请确认后继续")
         self.auto_paused = True
         self.priority = ""
         self.interrupted.clear()
@@ -884,6 +1083,7 @@ class Service:
         explicit_admin: bool = False,
         guard=None,
         lore: LoreTurn | None = None,
+        goal_id: int = 0,
     ) -> str:
         async with self.jobs_lock:
             self.ensure_control(peer)
@@ -941,7 +1141,7 @@ class Service:
             if checked[0]["op"] in ("stop", "stay"):
                 return await self.stop(checked[0]["op"] == "stop")
             self.note("task", "动作检查通过 · " + describe(checked))
-            job = Job(secrets.token_hex(6), peer, text, checked, ticket, retry, game)
+            job = Job(secrets.token_hex(6), peer, text, checked, ticket, retry, game, goal_id=goal_id)
             if retry and checked[0]["op"] in ("go", "come", "sleep", "equip"):
                 job.lore = lore
             self.checkpoint(self.engine.state)
@@ -972,11 +1172,14 @@ class Service:
                 raise Refused("操作已被停止或连接已变化。")
             early = self.early_result
             self.submitting = self.early_result = None
+            if self.job and self.job.goal_id:
+                self.goals.finish(self.job.goal_id, False, "被新任务接替", cancelled=True)
             self.job, self.accepted_id = job, job.id
             if handover:
                 self.companion.clear()
             self.active_peer = peer
             self.auto_paused = False
+            self.note("task", "引擎已接单 · " + describe(checked))
             if early is not None:
                 await self.on_engine("result", early)
             if ticket != self.ticket:
@@ -985,7 +1188,6 @@ class Service:
                 if self.companion.remember_recipe(peer, step):
                     break
             desc = " → ".join(LABELS.get(s["op"], s["op"]) for s in checked)
-            self.note("task", "引擎已接单 · " + describe(checked))
             if len(checked) == 1 and checked[0]["op"] in ("follow", "guard") and checked[0].get("uuid"):
                 voice = await self.current_voice(peer)
                 if ticket != self.ticket:
@@ -1011,6 +1213,8 @@ class Service:
                     "give": "我找找，等我一下。",
                     "craft": "我试着做一下。",
                     "make": "我先理理材料。",
+                    "obtain": "我先看看背包，缺什么就去找。",
+                    "supply": "我先清点建材，缺什么就去找。",
                 }.get(checked[0]["op"], "好，我试试。")
             return "已安排「" + desc + "」"
 
@@ -1338,6 +1542,8 @@ class Service:
             if not link:
                 return "还没绑定游戏角色，请发送 /mp bind 游戏名。"
             return f"你在{channel}绑定的游戏名为 {link.player}，QQ 称呼是{link.nickname}。{self.binding_hint(room, link)}"
+        if not game and head in ("receipts", "回执", "任务回执", "查看回执"):
+            return await self.receipts(peer)
         if not game and head in ("log", "记录"):
             rows = self.journal.recent(peer.room, 10, self.cfg.memory_minutes)
             return "\n".join(r.show() for r in rows)[-1400:] or "暂时没有同步记录。"
@@ -1360,6 +1566,8 @@ class Service:
             self.rooms.landmarks(peer.room).pop(tail, None)
             await self.rooms.save()
             return "已移除地标。"
+        if queue := parse_queue(body):
+            return await self.goals.control(peer, queue, game=game)
         if order := autonomy_order(body):
             return await self.request_mode(peer, *order)
         if head in ("resume", "继续施工"):
@@ -1368,6 +1576,8 @@ class Service:
             self.local_count += 1
             return await self.execute(peer, steps, body, self.reserve(peer), game=game)
         if a := local(body):
+            if a["op"] == "make" and not body.lower().startswith("make "):
+                a = {**a, "op": "obtain", "fresh": True}
             if a["op"] == "command" and not game and head in ("cmd", "command"):
                 return await self.admin_command(peer, a["text"])
             return await self.direct(
@@ -1435,9 +1645,22 @@ class Service:
                 "game",
                 target + notice,
                 level="info"
-                if notice.startswith(("已加入", "请在连接器", "门已打开", "寻路已排除"))
+                if notice.startswith(
+                    (
+                        "已加入",
+                        "请在连接器",
+                        "门已打开",
+                        "寻路已排除",
+                        "寻路破障",
+                        "寻路垫脚",
+                        "近战 ",
+                        "采掘工具 ",
+                        "指定拆除 ",
+                    )
+                )
                 else "warning",
                 trace=job.trace if job else "",
+                goal=job.goal_id if job else 0,
             )
         elif event == "result":
             # A short step may finish before the JSON-RPC acknowledgment arrives.
@@ -1450,6 +1673,18 @@ class Service:
             job, self.job = self.job, None
             text = clean(data.get("detail"), 300)
             ok = data.get("ok") is True
+            goal_report = ""
+            index = data.get("index", 0 if len(job.actions) == 1 else None)
+            if job.goal_id:
+                if (
+                    type(index) is not int
+                    or not 0 <= index < len(job.actions)
+                    or (ok and index != len(job.actions) - 1)
+                ):
+                    ok, text, index = False, "引擎未确认全部步骤，请核对现场", len(job.actions) - 1
+                if ok and (issue := unmet(job.actions[-1], data, text)):
+                    ok, text = False, issue
+                goal_report = self.goals.finish(job.goal_id, ok, text, cancelled=bool(data.get("cancelled")))
             if job.autonomous:
                 self.auto_results.append(
                     {
@@ -1462,7 +1697,6 @@ class Service:
                         "结果": clean(text, 180),
                     }
                 )
-            index = data.get("index", 0 if len(job.actions) == 1 else None)
             if type(index) is int and 0 <= index < len(job.actions):
                 step = job.actions[index]
                 stage = "已完成" if ok else "已中断" if data.get("cancelled") else "执行失败"
@@ -1477,7 +1711,14 @@ class Service:
                 if detail:
                     summary += " · " + detail
                 self.note(
-                    "success" if ok else "task", summary, level="info" if ok else "warning", trace=job.trace
+                    "success" if ok else "task",
+                    summary,
+                    level="info" if ok else "warning",
+                    trace=job.trace,
+                    goal=job.goal_id,
+                    recipient=self.goals.owner(job.peer)
+                    if not job.autonomous and self.rooms.link(job.peer)
+                    else "",
                 )
             else:
                 self.note("error", "引擎回执缺少有效步骤编号", trace=job.trace)
@@ -1501,6 +1742,8 @@ class Service:
                     text += " · 修复后可 /mp resume 续建"
             if not room:
                 return
+            if goal_report:
+                text = goal_report + (" · " + text if text else "")
             self.journal.remember(room.key, "任务", self.display_name, text)
 
             # A shared remark may replace the receipt, but a silent model or a timeout
@@ -1508,7 +1751,7 @@ class Service:
             def receipt(allow_game=True):
                 if (
                     not self.cfg.report_tasks
-                    or self.accepted_id != job.id
+                    or (self.accepted_id != job.id and not job.goal_id)
                     or self.rooms.active(job.peer.room) is not room
                     or not self.rooms.can_control(job.peer)
                     or (
@@ -1520,7 +1763,8 @@ class Service:
                     return
                 quiet = self.companion.mode(job.peer) == "quiet"
                 if not job.game or not ok or not quiet:
-                    self.spawn(self.publish(room, "[旅伴] " + text, force=True), room.key, urgent=True)
+                    with tracing(job.trace, goal=job.goal_id):
+                        self.spawn(self.publish(room, "[旅伴] " + text, force=True), room.key, urgent=True)
                 if (
                     allow_game
                     and job.game
@@ -1530,7 +1774,8 @@ class Service:
                 ):
                     line = result_line(step, ok, text, len(job.actions))
                     if line:
-                        self.spawn(self.task_reply(job, line), room.key, urgent=True)
+                        with tracing(job.trace, goal=job.goal_id):
+                            self.spawn(self.task_reply(job, line), room.key, urgent=True)
 
             link = self.rooms.link(job.peer)
             if not (
@@ -1539,6 +1784,7 @@ class Service:
                 and self.accepted_id == job.id
                 and self.active_peer == job.peer
                 and not data.get("cancelled")
+                and not job.goal_id
                 and step["op"] in ("build", "design")
                 and self.companion.react(
                     {"kind": "built", "player": link.player, "uuid": link.uuid}, on_silent=receipt
@@ -1612,9 +1858,12 @@ class Service:
             self.note("warning", str(exc))
 
     async def task_reply(self, job: Job, line: str) -> None:
+        generation = self.generation
+
         def current():
             return (
-                self.accepted_id == job.id
+                self.generation == generation
+                and (self.accepted_id == job.id or bool(job.goal_id))
                 and self.active_peer == job.peer
                 and self.rooms.can_control(job.peer)
                 and self.companion.mode(job.peer) != "quiet"
@@ -1623,8 +1872,11 @@ class Service:
         # Allow the acceptance message to leave first even for an instant action.
         await asyncio.sleep(0.6)
         if current():
-            with contextlib.suppress(Refused):
+            try:
                 await self.say(job.peer, line, guard=current)
+                self.note("receipt", "任务回报已提交游戏频道")
+            except Refused:
+                self.note("receipt", "游戏频道未确认任务回报", level="warning")
 
     async def quiet_say(self, peer: Peer, text: str) -> None:
         with contextlib.suppress(Refused):
@@ -1882,6 +2134,7 @@ class Service:
                     not chat_only
                     and (
                         phrase.startswith(("mark ", "unmark "))
+                        or parse_queue(body)
                         or autonomy_order(body)
                         or local(body)
                         or local_plan(body)
@@ -2023,7 +2276,7 @@ class Service:
         if match:
             body = match.group(1).strip()
             public_action = not play_order(body) and not re.match(
-                r"^(?:apply|link|接入|help|帮助|陪伴|companion|安静|聊起来|台词|lines|source|源码|bind|绑定|confirm|确认|解绑|unbind|say|说|log|记录|身份|我是谁|whoami|cmd|command|suggest|previewcmd|预览指令|approve|建议指令|执行指令|mark|标记|unmark|play|servers|server|切服|换服|加入服务器|服务器列表)(?:\s|$)",
+                r"^(?:apply|link|接入|help|帮助|陪伴|companion|安静|聊起来|台词|lines|source|源码|bind|绑定|confirm|确认|解绑|unbind|say|说|log|记录|receipts|任务回执|回执|查看回执|身份|我是谁|whoami|cmd|command|suggest|previewcmd|预览指令|approve|建议指令|执行指令|mark|标记|unmark|play|servers|server|切服|换服|加入服务器|服务器列表)(?:\s|$)",
                 body,
                 re.IGNORECASE,
             )

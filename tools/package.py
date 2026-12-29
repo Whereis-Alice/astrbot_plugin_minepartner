@@ -17,15 +17,15 @@ NAME = "astrbot_plugin_minepartner"
 VERSION = json.loads((ROOT / "engine/package.json").read_text("utf-8"))["version"]
 SPIGOT_HASH = "a6e6a32e882ec3861be5ef307c5289e3926c0a25489d66da880e98a83e139592"
 ENGINE = """package.json package-lock.json blueprints.js blueprints.json controller.js
-    delivery.js doors.js equipment.js exploration.js index.js java-only.js navigation.js perception.js safety.js senses.js skills.js terrain.js workshop.js""".split()
+    delivery.js doors.js equipment.js exploration.js index.js java-only.js navigation.js perception.js provision.js safety.js senses.js skills.js terrain.js workshop.js""".split()
 CONNECTOR = "connector.example.json connector.js pair.js start-connector.cmd start-connector.sh".split()
 PLUGIN = """__init__.py main.py metadata.yaml requirements.txt _conf_schema.json logo.png
     README.md LICENSE CHANGELOG.md assets/scout-classic.png
     .astrbot-plugin/i18n/zh-CN.json .astrbot-plugin/i18n/en-US.json
     minepartner/__init__.py minepartner/brain.py minepartner/companion.py minepartner/dashboard.py minepartner/engine.py
     minepartner/diagnostics.py minepartner/intent.py minepartner/native.py minepartner/rooms.py minepartner/service.py minepartner/settings.py
-    minepartner/usage.py minepartner/visitors.py minepartner/worldtree.py
-    pages/station/index.html pages/station/style.css pages/station/app.js pages/station/report.js pages/station/icon.png
+    minepartner/goals.py minepartner/history.py minepartner/usage.py minepartner/visitors.py minepartner/worldtree.py
+    pages/station/index.html pages/station/style.css pages/station/app.js pages/station/report.js pages/station/goals.js pages/station/history.js pages/station/icon.png
     pages/station/scout.png pages/station/valley.png
     docs/deployment.md docs/commands.md docs/architecture.md docs/connector.md""".split()
 

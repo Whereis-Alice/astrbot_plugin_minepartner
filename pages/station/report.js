@@ -199,16 +199,21 @@ function exportReport () {
       r.reported ? r.total : '', r.input_reports ? r.input : '', r.cache_reports ? r.cached : '', r.output_reports ? r.output : '',
       r.records, r.reported, r.input_reports, r.cache_reports, r.output_reports, r.total_only, r.failed, r.cancelled, r.turns, r.partial, r.summaries])
   }
+  downloadCSV(csv, ['MinePartner', reportData.start, reportData.day, $('reportSource').value].join('_'))
+}
+function csvText (csv) {
   const quote = value => {
     let s = String(value ?? '')
     if (/^\s*[=+\-@＝＋－＠\t\r\n]/.test(s)) s = "'" + s
     return '"' + s.replaceAll('"', '""') + '"'
   }
-  const text = csv.map(line => line.map(quote).join(',')).join('\r\n')
-  const file = URL.createObjectURL(new Blob(['\ufeff', text, '\r\n'], { type: 'text/csv;charset=utf-8' }))
+  return csv.map(line => line.map(quote).join(',')).join('\r\n') + '\r\n'
+}
+function downloadCSV (rows, name, chunks = []) {
+  const file = URL.createObjectURL(new Blob(['\ufeff', csvText(rows), ...chunks], { type: 'text/csv;charset=utf-8' }))
   const a = el('a')
   a.href = file
-  a.download = ['MinePartner', reportData.start, reportData.day, $('reportSource').value].join('_') + '.csv'
+  a.download = name + '.csv'
   document.body.append(a)
   a.click()
   a.remove()

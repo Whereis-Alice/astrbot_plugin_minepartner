@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from dataclasses import dataclass, field
 
 from .brain import GAME_WORDS, dump
+from .goals import parse_queue
 from .intent import (
     QUERIES,
     autonomy_order,
@@ -71,19 +73,19 @@ DOMAINS = {
     ITEMS: {"pickup", "gear", "give", "equip", "eat", "fish"},
     INTERACT: {"store", "take", "smelt", "activate", "interact", "use", "contents"},
     GATHER: {"collect", "dig", "tend"},
-    BUILD: {"prepare", "build", "design", "place", "door"},
-    CRAFT: {"craft", "make"},
+    BUILD: {"prepare", "supply", "build", "design", "place", "door"},
+    CRAFT: {"craft", "make", "obtain"},
 }
 BY_OP = {op: tool for tool, ops in DOMAINS.items() for op in ops}
 HELP = {
-    ACTION: "follow/come/look/wave [玩家]，go/face x y z，return 地标，seek 方块/矿物/logs/bed/door 自动搜索并靠近，revisit 方块，wait 秒数，jump/dance/sleep/wake/ride/dismount/stay/stop。跨类用 -> 串联，每类须获授权。",
+    ACTION: "follow/come/look/wave [玩家]，go/face x y z，return 地标，seek 方块/矿物/logs/bed/door 自动搜索并靠近，revisit 方块，wait 秒数，jump/dance/sleep/wake/ride/dismount/stay/stop。跨类用 -> 串联。queue 目标 -> 目标 加入待办，queue next 目标 插到当前之后，queue pause/resume/skip/clear，queue drop/top 编号。",
     COMBAT: "guard [玩家] 守在身边，attack [敌怪ID] 限范围追击，clear 数量 [敌怪ID]，hunt 猎物ID [数量] 可选 pig/cow/sheep/chicken/rabbit/mooshroom/hoglin，disengage 脱战跟随，retreat 后撤。attack 和 clear 仅对敌怪。",
-    CRAFT: "craft 物品 数量 直接做，make 物品 数量 自动做中间材料。先查 needs 物品 数量。planks 指任意普通原木做木板。数量指产物数。明确允许放工作台时可用 make wooden_pickaxe 1 bench，另需建造。",
+    CRAFT: "obtain 物品 数量 备齐目标总数，自动找资源、做工具、放工作台、烧炼并取成品，可加 new 表示额外做。make 物品 数量 仅用背包补中间材料，craft 物品 数量 直接做。planks 指普通木板。允许放工作台时可用 make wooden_pickaxe 1 bench。",
     GATHER: "collect 方块 数量，泛指木头请用 collect logs 3，只采带相应树冠的树干。dig front_door 拆旅伴正前方的一扇门，dig target 拆玩家指着的一块，dig x y z，dig x1 y1 z1 x2 y2 z2 [方块] 拆指定区域，tend 收割并补种（还需建造）。",
     ITEMS: "give 物品 数量 [玩家]，equip 物品，gear 补齐护甲和盾，eat 吃饭，pickup 捡起，fish 钓鱼。",
     INTERACT: "contents 查看附近箱子，store/take/smelt 物品 数量，use 物品，activate x y z，interact 与附近村民等互动。",
-    BUILD: "door [门ID] 自己找门洞、备料和装门，无需坐标。prepare（还需合成）/build 建筑名 [x y z]，place 方块 x y z，resume，自定义 design JSON。内置 cabin/bridge/tower/wall/camp/pavilion。",
-    QUERY: "status/inventory/equipment/players/nearby/scan/focus/marks/chat/threats，block x y z，find/recall 方块，search 英文名片段，recipe 物品，needs 物品 数量，preview/supplies/site 建筑名。",
+    BUILD: "door [门ID] 自己找门洞、备料和装门，无需坐标。prepare 用现有材料，supply 自行采集合成补齐整张图，build 建筑名 [x y z]，place 方块 x y z，resume，自定义 design JSON。内置 cabin/bridge/tower/wall/camp/pavilion。",
+    QUERY: "tasks 查待办和进度，receipts 查本人最近任务结果，status/inventory/equipment/players/nearby/scan/focus/marks/chat/threats，block x y z，find/recall 方块，search 英文名片段，recipe 物品，needs 物品 数量，preview/supplies/site 建筑名。",
     SAY: "有明确要求时发一句游戏聊天。",
     PROPOSE: "仅按管理员本轮明确要求执行游戏指令。只查看时传 preview=true。",
     SESSION: "servers 查可选服，connect [名称] 加入或换服，switch 名称 只选服，play 名称 [生存重点] 换服上号并自由生存，disconnect 退游戏，status 查状态，auto_survival [生存重点] 开启自由生存，auto_assist 开启智能同行，auto_off 关闭自主决策。",
@@ -92,10 +94,22 @@ HELP = {
 
 def requires(steps: list[dict]) -> set[str]:
     names = {BY_OP[step["op"]] for step in steps}
-    if any(x["op"] in {"prepare", "door"} for x in steps):
+    if any(x["op"] in {"prepare", "supply", "door"} for x in steps):
         names.add(CRAFT)
     if any(x["op"] == "tend" or x.get("bench") is True for x in steps):
         names.add(BUILD)
+    return names
+
+
+def additional(s: Service, steps: list[dict]) -> set[str]:
+    names = requires(steps)
+    if s.cfg.allow_dig and any(x["op"] in ("obtain", "supply", "door") for x in steps):
+        names.add(GATHER)
+    if any(x["op"] in ("obtain", "supply") for x in steps):
+        if s.cfg.allow_build:
+            names.add(BUILD)
+        if s.cfg.allow_storage:
+            names.add(INTERACT)
     return names
 
 
@@ -130,6 +144,10 @@ def available(s: Service, peer: Peer | None, text: str) -> set[str]:
     ):
         return set()
     if not s.engine.online:
+        if s.rooms.link(peer) and re.search(
+            r"待办|回执|队列|任务|做完|做到哪|忙完|进度|上次.{0,10}结果|receipts|tasks", text, re.I
+        ):
+            return {SESSION, QUERY}
         return {SESSION}
     names = {SESSION, QUERY, ACTION, CRAFT, ITEMS, COMBAT}
     if s.cfg.allow_dig:
@@ -164,8 +182,13 @@ def instructions(s: Service, peer: Peer, text: str, names: set[str]) -> str:
         )
     if ACTION in names:
         result += "玩家让你去找工作台、床、矿石或树木时，直接用 seek crafting_table/bed/iron_ore/logs，自动换位置寻找并靠近。需要采集就直接 collect。战斗和挖掘都会根据目标自动选装备，不用先手动换。"
+        result += "用户要求忙完再做、排队、列为目标或保留当前任务时，用 minepartner_action 的 queue obtain stone_pickaxe 1 -> obtain torch 16。插队 queue next，进度查 tasks。单次动作会接替当前任务，排队不会打断。管理待办只按本轮明确要求。"
+        if s.goals.visible(peer, s.goals.rows):
+            result += "你还有此玩家的待办，追问时用 minepartner_query 的 tasks。"
+    if CRAFT in names:
+        result += "想得到成品或材料首选 obtain，按背包补齐并能自行烧好取出。另做用 obtain iron_pickaxe 1 new。做完给玩家用 minepartner_action 的 obtain stone_pickaxe 1 new -> give stone_pickaxe 1 me。只用现有材料用 make。"
     if BUILD in names:
-        result += "做门安好用 minepartner_build 的 door 或 door spruce_door，会找门洞和备料。"
+        result += "做门安好用 minepartner_build 的 door 或 door spruce_door，会找门洞和备料。要自己找材料并搭营地用 supply camp -> build camp，先核对整张蓝图再开工。"
     if GATHER in names:
         result += "「拆你面前的门」用 minepartner_gather 的 dig front_door，不是玩家准星，也不用猜坐标。"
     if SAY in names:
@@ -173,7 +196,9 @@ def instructions(s: Service, peer: Peer, text: str, names: set[str]) -> str:
         result += "发言仅给绑定角色。" if peer.private else "游戏发言会公开。"
         if room.relay == "all":
             result += "普通回复已同步，无需重复发言。"
-    if QUERY in names and (topic := s.companion.recent_recipe(peer)):
+    if QUERY in names and not s.engine.online:
+        result += "离线也能用 minepartner_query 的 tasks 看待办或 receipts 补看本人结果，查询时无需上号。"
+    if QUERY in names and s.engine.online and (topic := s.companion.recent_recipe(peer)):
         count = " " + str(topic["count"]) if "count" in topic else ""
         result += f"若追问刚才的材料，重新查 {topic['op']} {topic['item']}{count}。"
     if PROPOSE in names:
@@ -378,6 +403,15 @@ class Turn:
                     "请使用 servers、switch、connect、play、disconnect、status、auto_survival、auto_assist 或 auto_off。"
                 )
             if name == QUERY:
+                if line.lower() in ("receipts", "回执", "任务回执"):
+                    result = await s.receipts(peer)
+                    if not valid():
+                        raise Refused(EXPIRED)
+                    return result
+                if line.lower() in ("tasks", "queue", "待办", "任务进度"):
+                    return s.goals.summary(peer)[:1200]
+                if not s.engine.online:
+                    raise Refused("当前离线，可用 tasks 看待办或 receipts 补看任务结果。")
                 if line == "help" or line.startswith("help "):
                     topic = line[4:].strip().removeprefix("minepartner_")
                     keys = [
@@ -439,6 +473,25 @@ class Turn:
                     guard=valid,
                 )
                 return f"已提交 /{line}，结果以游戏服为准。"
+            if name == ACTION and (change := parse_queue(line)):
+                kind = change["kind"]
+                if kind == "list":
+                    return s.goals.summary(peer)[:1200]
+                change = await s.goals.plan(peer, change, valid)
+                pending = (
+                    s.goals.pending(peer, change.get("id")) if kind == "resume" else change.get("steps", [])
+                )
+                revision = s.goals.revision
+                if pending:
+                    checked = s.goals.normalize(peer, pending)
+                    extra = additional(s, checked) - {name}
+                    grants.update(extra)
+                    if extra:
+                        await self.authorize(s, event, extra)
+                if not valid() or s.goals.revision != revision:
+                    raise Refused(EXPIRED)
+                self.committed = True
+                return await s.goals.control(peer, change, guard=valid)
             if name == BUILD and line == "resume":
                 previous = s.resume.get(peer.room)
                 if not previous or previous[0] != peer.uid or previous[2] != s.engine.state.get("dimension"):
@@ -454,9 +507,7 @@ class Turn:
                 self.link.player if self.link else "",
                 marks=s.rooms.marks.get(peer.room),
             )
-            extra = requires(steps) - {name}
-            if s.cfg.allow_dig and any(step["op"] == "door" for step in steps):
-                extra.add(GATHER)
+            extra = additional(s, steps) - {name}
             grants.update(extra)
             if extra:
                 await self.authorize(s, event, extra)

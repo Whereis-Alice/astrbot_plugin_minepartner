@@ -37,6 +37,7 @@ const mock = {
   state: {
     state: { online: false }, reason: '尚未连接', revision: 'abc', node: true, dependencies: true,
     rooms: [], pending: [], events: [], usage: { hour: 0, limit: -1, calls: {}, reported: 0, tokens: 0, today: {day: today.day, revision: 'empty', records: 0, reported: 0, total: 0} },
+    goals: { revision: 'board1', items: [], recent: [] },
     tools: ['query', 'action', 'combat', 'gather', 'craft', 'items', 'interact', 'build', 'say', 'propose', 'session'].map((name, i) => ({ name: 'minepartner_' + name, title: ['观察与配方', '同行与组合行动', '战斗与护卫', '采掘与农作', '合成', '装备与分享', '容器、熔炉与交互', '建造', '发言', '指令建议', '进出游戏'][i], state: 'active', calls: 0 })),
     worldtree: { state: 'ready', version: 'v1.8.0', turns: 9, injected: 7, overrides: 3, reused: 1, errors: 0 },
     local: 0, thinking: 0, forwarded: 0, skipped: 0, login: {}
@@ -58,10 +59,45 @@ async function run () {
     await page.addInitScript(data => {
       window.actions = []
       window.reports = []
+      window.historyCalls = []
+      data.state.log_world = 'demo'
+      data.state.log_revision = 1
+      data.logs = [
+        ['control', '已加入待办 · 备齐 铁镐 ×1'],
+        ['model', '待办拆解 · 主模型 · Forest-Plus · 已回复 · 1.52 秒 · 850 Token'],
+        ['task', '引擎已接单 · 备齐 iron_pickaxe ×1'],
+        ['progress', '采集原木 · 已补齐木棍'],
+        ['progress', '制作石镐 · 1/1'],
+        ['progress', '已采掘 iron_ore ×3'],
+        ['warning', '附近有流体或风险方块，已更换路线'],
+        ['progress', '烧炼铁锭 · 2/3'],
+        ['success', '已完成 · 已备齐 iron_pickaxe ×1，目标 1'],
+        ['receipt', 'QQ · 已提交任务回执']
+      ].map(([kind, text], n) => ({id: n + 1, time: Math.floor(Date.now() / 1000) - 120 + n * 12,
+        kind, level: kind === 'warning' ? 'warning' : 'info', trace: n ? 'T48e9d36a5ec9' : 'T998abc',
+        goal: 31, text, model: kind === 'model' ? 'Forest-Plus' : '', role: kind === 'model' ? 'goal' : ''}))
       window.mock = data
       window.AstrBotPluginView = {
         ready: async () => {},
         apiGet: async (key, params) => {
+          if (key === 'history') {
+            window.historyCalls.push(params)
+            if (data.historyFail) throw new Error('disk')
+            const { q, level, kind, goal, trace, role, model, order, before, limit, since, until } = params
+            const world = data.state.log_world
+            const ceiling = params.ceiling || data.logs.at(-1)?.id || 0
+            const matches = data.logs.filter(r => r.id <= ceiling && (!since || r.time >= since) && (!until || r.time < until) &&
+              (!q || (r.text + r.trace).toLowerCase().includes(q.toLowerCase())) &&
+              (kind === 'all' || r.kind === kind) && (level === 'all' || r.level === level || (level === 'issue' && r.level !== 'info')) &&
+              (!goal || r.goal === Number(goal)) && (!trace || r.trace === trace) && (!role || r.role === role) && (!model || r.model === model))
+            const rows = matches.filter(r => !before || (order === 'asc' ? r.id > before : r.id < before))
+            if (order !== 'asc') rows.reverse()
+            const items = rows.slice(0, limit)
+            const counts = { total: matches.length, issues: matches.filter(r => r.level !== 'info').length,
+              successes: matches.filter(r => r.kind === 'success').length, models: matches.filter(r => r.role).length }
+            if (data.slowHistory) { data.slowHistory = false; await new Promise(resolve => { window.releaseHistory = resolve }) }
+            return { items, counts, world, models: ['Forest-Plus'], ceiling, next: rows.length > limit ? items.at(-1).id : 0 }
+          }
           if (key !== 'usage') return data[key]
           const days = Number(params.days)
           window.reports.push(days)
@@ -106,6 +142,7 @@ async function run () {
     }
     const sizes = [1280, 1071, 981, 921, 840, 761, 620, 481, 390, 320]
     assert.equal(await page.evaluate(() => window.reports.length), 0)
+    assert.equal(await page.evaluate(() => window.historyCalls.length), 0)
     await page.locator('#home [data-nav="report"]').click()
     await page.locator('#tokenSummary .blank').waitFor()
     assert.equal(await page.isDisabled('#exportCsv'), true)
@@ -117,10 +154,10 @@ async function run () {
     for (const width of sizes) {
       await page.setViewportSize({ width, height: 930 })
       assert.ok(await page.locator('nav').evaluate(nav => nav.scrollWidth <= nav.clientWidth + 1), 'navigation ' + width)
-      for (const key of ['home', 'server', 'chat', 'brain', 'report', 'build', 'rules']) {
+      for (const key of ['home', 'goals', 'server', 'chat', 'brain', 'report', 'history', 'build', 'rules']) {
         await nav(key)
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, key + ' ' + width)
-        if ([1280, 840, 620, 390, 320].includes(width) && ['home', 'build', 'brain', 'server', 'report', 'chat'].includes(key)) await shot(key + width)
+        if ([1280, 840, 620, 390, 320].includes(width) && ['home', 'goals', 'build', 'brain', 'server', 'report', 'history', 'chat'].includes(key)) await shot(key + width)
       }
     }
     await nav('report')
@@ -330,12 +367,126 @@ async function run () {
     await page.evaluate(() => window.scrollTo(0, 0))
     assert.match(await page.textContent('#social'), /2 \/ 6 次/)
     assert.match(await page.textContent('#social'), /免点名接话5 句/)
+    await page.evaluate(() => {
+      window.mock.state.autonomy_mode = 'survival'
+      window.mock.state.state.task = { op: 'obtain', progress: { done: 2, total: 3, note: '烧炼铁锭' } }
+      window.mock.state.goals = {
+        revision: 'board2',
+        items: [
+          { id: 31, title: '备齐 铁镐 ×1', status: 'active', source: 'QQ', authorized: true },
+          { id: 32, title: '备齐 火把 ×16', status: 'waiting', source: '管理页', authorized: true, dimension: 'overworld' },
+          { id: 33, title: '寻找目标 钻石矿', status: 'blocked', source: '游戏', authorized: true, reason: '附近没有新的安全观察点' },
+          { id: 34, title: '准备远行的食物', status: 'paused', source: '管理页', authorized: true }
+        ],
+        recent: [{ id: 30, title: '备齐 石镐 ×1', source: 'QQ', time: Date.now() / 1000 }]
+      }
+      return refresh(true)
+    })
+    await nav('goals')
+    await page.click('#goalExamples button:first-child')
+    await page.click('#goalExamples button:nth-child(2)')
+    const draft = await page.inputValue('#goalLine')
+    await page.evaluate(() => refresh(true))
+    assert.equal(await page.inputValue('#goalLine'), draft)
+    await page.click('#goalForm button[value="append"]')
+    assert.equal(await page.evaluate(() => window.actions.at(-1).action), '备齐一把石镐 -> 备齐16根火把')
+    await page.click('[data-goal="33"] [data-kind="top"]')
+    assert.equal(await page.evaluate(() => window.actions.at(-1).goals_revision), 'board2')
+    assert.equal(await page.evaluate(() => window.actions.at(-1).id), 33)
+    await page.click('[data-goal="33"] [data-kind="remove"]')
+    await page.click('#cancel')
+    assert.equal(await page.evaluate(() => window.actions.at(-1).kind), 'top')
+    assert.match(await page.textContent('#goalLive'), /烧炼铁锭/)
+    assert.match(await page.textContent('#finishedGoals'), /石镐/)
+    await page.click('#goalLive [data-kind="history"]')
+    assert.equal(await page.locator('#historyRows li').count(), 10)
+    assert.match(await page.textContent('#historyRows li:first-child'), /已加入待办/)
+    assert.equal(await page.inputValue('#historyGoal'), '31')
+    await page.locator('#historyRows li:last-child button').last().click()
+    assert.equal(await page.locator('#historyRows li').count(), 9)
+    await page.click('#historyFocus button:first-child')
+    assert.equal(await page.inputValue('#historyGoal'), '31')
+    await page.click('#historyReset')
+    await page.selectOption('#historyLevel', 'issue')
+    assert.equal(await page.locator('#historyRows li').count(), 1)
+    await page.selectOption('#historyLevel', 'all')
+    await page.selectOption('#historyKind', 'receipt')
+    assert.match(await page.textContent('#historyRows'), /任务回执/)
+    await page.click('#historyReset')
+    await page.click('#historyMore')
+    await page.selectOption('#historyRole', 'goal')
+    await page.selectOption('#historyModel', 'Forest-Plus')
+    assert.equal(await page.locator('#historyRows li').count(), 1)
+    await page.click('#historyReset')
+    await page.fill('#historySearch', 'not-found')
+    await page.press('#historySearch', 'Enter')
+    await page.waitForSelector('#historyRows .blank')
+    assert.equal(await page.isDisabled('#historyExport'), true)
+    await page.click('#historyReset')
+    await page.click('#historyLive')
+    await page.evaluate(() => {
+      const rows = window.mock.logs
+      for (let i = 11; i <= 511; i++) rows.push({ ...rows[0], id: i, goal: 40, text: i === 511 ? '=7+4<img src=x>' : '测试任务 · ' + i })
+      window.mock.state.log_revision++
+      return refresh(true)
+    })
+    assert.equal(await page.locator('#historyRows li').count(), 10)
+    await page.click('#historyLive')
+    assert.equal(await page.locator('#historyRows li').count(), 40)
+    assert.equal(await page.locator('#historyRows img').count(), 0)
+    assert.match(await page.textContent('#historyRows'), /<img src=x>/)
+    await page.click('#historyNext')
+    assert.match(await page.textContent('#historyPosition'), /41–80/)
+    await page.evaluate(() => { window.mock.logs.push({ ...window.mock.logs[0], id: 512, text: '后来加入的记录' }); window.mock.state.log_revision++; return refresh(true) })
+    await page.click('#historyPrev')
+    assert.doesNotMatch(await page.textContent('#historyRows'), /后来加入/)
+    const exportEvent = page.waitForEvent('download')
+    await page.click('#historyExport')
+    const journalDownload = await exportEvent
+    const csv = fs.readFileSync(await journalDownload.path(), 'utf8')
+    assert.equal(csv.trim().split('\n').length, 512)
+    assert.match(csv, /"'=7\+4<img src=x>"/)
+    assert.doesNotMatch(csv, /后来加入/)
+    await journalDownload.delete()
+    await page.evaluate(() => { window.mock.historyFail = true })
+    await page.click('#historyRefresh')
+    assert.match(await page.textContent('#historyStatus'), /未能读取/)
+    await page.evaluate(() => { window.mock.historyFail = false; window.mock.slowHistory = true })
+    await page.click('#historyStatus button')
+    await page.evaluate(() => {
+      window.mock.logs.splice(10)
+      window.mock.state.log_world = 'new'
+      return refresh(true)
+    })
+    await page.evaluate(() => window.releaseHistory())
+    assert.equal(await page.locator('#historyRows li').count(), 10)
+    assert.equal(await page.locator('#historyModel option').count(), 2)
+    await page.evaluate(() => { window.mock.slowHistory = true })
+    await page.click('#historyRefresh')
+    await page.fill('#historySearch', '已加入待办')
+    await nav('home')
+    await page.evaluate(() => window.releaseHistory())
+    await nav('history')
+    await page.waitForFunction(() => document.querySelectorAll('#historyRows li').length === 1)
+    assert.match(await page.textContent('#historyRows'), /已加入待办/)
+    assert.equal(await page.isDisabled('#historyExport'), false)
+    await page.click('#historyReset')
+    await page.selectOption('#historyRange', 'custom')
+    await page.fill('#historySince', '2026-01-01T13:00')
+    await page.fill('#historyUntil', '2026-01-01T10:00')
+    await page.locator('#historySearch').focus()
+    assert.match(await page.textContent('#historyStatus'), /开始时间/)
+    await page.click('#historyReset')
+    await page.click('#historyMore')
+    await page.evaluate(() => { document.getElementById('toast').hidden = true })
     for (const width of sizes) {
       await page.setViewportSize({ width, height: 930 })
-      for (const key of ['home', 'server', 'chat', 'brain', 'report', 'rules', 'build']) {
+      assert.ok(await page.locator('nav').evaluate(nav => nav.scrollWidth <= nav.clientWidth + 1), 'navigation busy ' + width)
+      for (const key of ['home', 'server', 'goals', 'chat', 'brain', 'report', 'history', 'rules', 'build']) {
         await nav(key)
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, key + ' dark ' + width)
         if (width === 1280) await shot(key + 'dark')
+        if (key === 'goals' && (width === 390 || width === 320)) await shot(key + 'dark' + width)
       }
     }
     await page.setViewportSize({ width: 1280, height: 930 })
@@ -359,6 +510,15 @@ async function run () {
       for (let i = 0; i < 4; i++) await page.locator('#rotateView').click()
       assert.ok(full === await canvas(), 'rotate ' + name)
     }
+    await page.locator('#templates [data-name="camp"]').click()
+    await page.click('#supply')
+    await page.click('#confirm')
+    assert.equal(await page.evaluate(() => actions.at(-1).action), 'supply camp')
+    await page.click('#queueBuild')
+    await page.click('#confirm')
+    await page.locator('#goals').waitFor({ state: 'visible' })
+    assert.equal(await page.evaluate(() => actions.at(-1).action), 'supply camp -> build camp')
+    await nav('build')
     await page.locator('#templates [data-name="cabin"]').click()
     await page.locator('#startBuild').click()
     await page.locator('#cancel').click()
@@ -369,7 +529,7 @@ async function run () {
     await page.locator('#panic').click()
     assert.equal(await page.evaluate(() => actions.at(-1).op), 'stop')
     assert.deepEqual(errors, [])
-    console.log('7 sections, 10 widths, dark mode, usage filters, CSV, errors, settings, safe rendering, plans, confirmation and stop passed.')
+    console.log('9 sections, 10 widths, dark mode, history, goals, usage filters, CSV, errors, settings, safe rendering, plans, confirmation and stop passed.')
   } finally { await browser.close() }
 }
 run().catch(e => { console.error(e); process.exitCode = 1 })

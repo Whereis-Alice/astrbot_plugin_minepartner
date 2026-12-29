@@ -104,6 +104,7 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
             )
             self.addAsyncCleanup(self._finish, child)
             await wait_for(lambda: e.socket)
+            self.assertTrue(e.status()["provision"])
         try:
             await e.start()
             await wait_for(lambda: e.online or not e.active)
@@ -852,6 +853,12 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.25)
         await engine.rpc("action", id="brush", actions=[{"op": "go", "pos": [13, 64, 5]}])
         result = await wait_for(lambda: self.result_for("brush"), 20)
+        self.assertTrue(
+            any(
+                k == "notice" and d.get("id") == "brush" and d["text"] == "寻路破障 · oak_leaves"
+                for k, d in self.events
+            )
+        )
         self.assertTrue(result["ok"], (result, self.packets[-6:]))
         self.assertTrue(any("dug" in p for p in self.packets))
         self.assertFalse(any("put" in p for p in self.packets))
@@ -868,6 +875,12 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         await wait_for(lambda: engine.state.get("inventory", {}).get("cobblestone"))
         await engine.rpc("action", id="gap", actions=[{"op": "go", "pos": [15, 64, 5]}])
         result = await wait_for(lambda: self.result_for("gap"), 28)
+        self.assertTrue(
+            any(
+                k == "notice" and d.get("id") == "gap" and "寻路垫脚 · cobblestone" in d["text"]
+                for k, d in self.events
+            )
+        )
         self.assertTrue(result["ok"], (result, self.events[-6:], self.packets[-8:]))
         self.assertEqual({p["put"] for p in self.packets if "put" in p}, {"cobblestone"})
         self.assertFalse(any("dug" in p for p in self.packets))
@@ -1020,6 +1033,121 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([p["put"] for p in self.packets if "put" in p], ["crafting_table", "oak_door"])
         self.assertEqual((await e.rpc("query", op="front_door"))["pos"], [8, 64, 8])
 
+    async def test_blueprint_supplies_confirmed_before_auto_site_selection(self):
+        e = await self.laboratory("1.20.1", allow_storage=True)
+        await self._inject("quarry", "oak_log:7 oak_planks:16 cobblestone:7")
+        await wait_for(lambda: e.state.get("inventory", {}).get("oak_log") == 7)
+        await e.rpc("action", id="supply-camp", actions=[{"op": "supply", "name": "camp"}])
+        result = await wait_for(lambda: self.result_for("supply-camp"), 25)
+        self.assertTrue(result["ok"], result)
+        inventory = {"oak_log": 6, "oak_planks": 20, "cobblestone": 7}
+        self.assertEqual(
+            result["proof"], {"op": "supply", "name": "camp", "stock": inventory, "creative": False}
+        )
+        self.assertEqual(await e.rpc("query", op="inventory"), inventory)
+        self.assertFalse(any("put" in p or "dug" in p for p in self.packets))
+        site = await e.rpc("query", op="site", name="camp")
+        self.assertEqual(site["missing"], {})
+        self.assertEqual(site["total"], 33)
+
+    async def test_goal_queue_qq_to_smelting_pickaxe_receipts_and_history(self):
+        self.server = await asyncio.create_subprocess_exec(
+            "node", "test/fixture.js", "1.20.1", cwd=ROOT, stdin=-1, stdout=-1
+        )
+        self.addAsyncCleanup(self._finish, self.server)
+        reader = asyncio.create_task(self._reader(self.server))
+        self.addCleanup(reader.cancel)
+        await wait_for(lambda: self.packets, 20)
+        cfg = Settings(
+            host="127.0.0.1",
+            port=self.packets[0]["port"],
+            version="1.20.1",
+            allow_storage=True,
+            allow_commands=True,
+            autonomy_mode="survival",
+            autonomy_interval=300,
+        )
+        ctx, send = SimpleNamespace(llm_generate=AsyncMock()), AsyncMock(return_value=True)
+        svc = Service(ctx, cfg, self.home, send)
+        self.addAsyncCleanup(svc.shutdown)
+        await svc.initialize()
+        await svc.engine.start()
+        await wait_for(lambda: svc.engine.online, 20)
+        peer = Peer(
+            '["test","group","work"]', "test:GroupMessage:work", "aiocqhttp", "one", "小树", False, True
+        )
+        await svc.handle(peer, "apply")
+        code = svc.rooms.issue(peer, "Alex", "00000001222233334444555555555555")
+        await svc.handle(peer, "confirm " + code)
+        await self._inject("quarry", "coal raw_iron:5 iron_ingot stick:2")
+        await self._inject("resource", "furnace 10 64 5")
+        await self._inject("resource", "crafting_table 8 64 7")
+        await wait_for(lambda: svc.engine.state.get("inventory", {}).get("raw_iron") == 5)
+        await svc.qq(peer, "/mp wait 3", "active")
+        previous = svc.job
+        used, line, _ = await svc.qq(peer, "/mp 忙完再备齐3块铁锭，然后做一把铁镐", "plan")
+        self.assertTrue(used)
+        self.assertIn("#2", line)
+        self.assertIs(svc.job, previous)
+        await wait_for(
+            lambda: (
+                len(svc.goals.view()["recent"]) == 2
+                or any(r["status"] in ("blocked", "review") for r in svc.goals.rows)
+            ),
+            65,
+        )
+        self.assertFalse(svc.goals.rows, (svc.goals.view(), self.packets[-10:], list(svc.notes)[:8]))
+        await wait_for(lambda: send.await_count >= 3)
+        self.assertEqual(send.await_count, 3)
+        self.assertEqual([p["smelting"] for p in self.packets if "smelting" in p], [2])
+        self.assertEqual((await svc.engine.rpc("query", op="inventory")).get("iron_pickaxe"), 1)
+        text = await svc.handle(peer, "回执")
+        self.assertIn("待办 #2", text)
+        self.assertIn("iron_pickaxe", text)
+        for goal in (1, 2):
+            events = (await svc.history.read({"goal": goal, "order": "asc"}))["items"]
+            self.assertTrue({"task", "success", "receipt"} <= {r["kind"] for r in events}, events)
+            self.assertEqual(len({r["trace"] for r in events}), 1)
+        ctx.llm_generate.assert_not_awaited()
+
+    async def test_obtain_only_missing_iron_and_collect_actual_furnace_output(self):
+        e = await self.laboratory("1.20.1", allow_storage=True)
+        await self._inject("quarry", "coal raw_iron:5 iron_ingot")
+        await self._inject("resource", "furnace 10 64 5")
+        await wait_for(lambda: e.state.get("inventory", {}).get("raw_iron") == 5)
+        step = {"op": "obtain", "item": "iron_ingot", "count": 3}
+        await e.rpc("action", id="iron", actions=[step, step])
+        result = await wait_for(lambda: self.result_for("iron"), 40)
+        self.assertTrue(result["ok"], (result, self.packets[-12:]))
+        self.assertEqual(result["proof"], {"op": "obtain", "item": "iron_ingot", "held": 3, "target": 3})
+        self.assertEqual([p["smelting"] for p in self.packets if "smelting" in p], [2])
+        self.assertEqual(sum("tookOutput" in p for p in self.packets), 1)
+        self.assertEqual(await e.rpc("query", op="inventory"), {"iron_ingot": 3, "raw_iron": 3})
+
+    async def test_survival_from_tree_to_stone_pickaxe_and_iron_without_coordinates(self):
+        e = await self.laboratory("1.20.1", allow_storage=True)
+        await self._inject("quarry", "iron_axe coal")
+        for x, z in [(5, 5), (10, 3), (7, 2), (10, 8), (9, 10)]:
+            await self._inject("resource", f"oak_log {x} 64 {z}")
+            await self._inject("resource", f"oak_leaves {x} 65 {z}")
+        for x in range(1, 6):
+            for z in range(8, 15):
+                await self._inject("resource", f"stone {x} 64 {z}")
+        for z in range(8, 11):
+            await self._inject("resource", f"iron_ore 12 64 {z}")
+        await wait_for(lambda: e.state.get("inventory", {}).get("iron_axe"))
+        await e.rpc("action", id="bootstrap", actions=[{"op": "obtain", "item": "iron_pickaxe", "count": 1}])
+        result = await wait_for(lambda: self.result_for("bootstrap"), 135)
+        self.assertTrue(result["ok"], (result, self.packets[-20:], await e.rpc("query", op="inventory")))
+        inventory = await e.rpc("query", op="inventory")
+        for tool in ["wooden_pickaxe", "stone_pickaxe", "iron_pickaxe"]:
+            self.assertEqual(inventory.get(tool), 1, inventory)
+        self.assertEqual([p["put"] for p in self.packets if "put" in p], ["crafting_table", "furnace"])
+        self.assertEqual([p["smelting"] for p in self.packets if "smelting" in p], [3])
+        self.assertEqual(
+            [p["tool"] for p in self.packets if p.get("dug", "").startswith("(12,")], ["stone_pickaxe"] * 3
+        )
+
     async def test_seek_repositions_for_hidden_bench_without_digging(self):
         e = await self.laboratory("1.20.1")
         await self._inject("route", "")
@@ -1047,6 +1175,13 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         await self._inject("mob", "zombie 10.5 5.5")
         packet = await wait_for(lambda: next((p for p in self.packets if "attack" in p), None), 6)
         self.assertEqual(packet["slot"], 2, packet)
+        await wait_for(
+            lambda: any(
+                k == "notice" and d.get("text") == "近战 zombie · diamond_sword · 亡灵杀手5"
+                for k, d in self.events
+            ),
+            3,
+        )
         await self._inject("clearMob", "")
         await asyncio.sleep(0.2)
         await self._inject("mob", "spider 10.5 5.5")
@@ -1075,6 +1210,14 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         result = await wait_for(lambda: self.result_for("collect"), 16)
         self.assertTrue(result["ok"], (result, self.packets))
         self.assertIn({"dug": "(10, 64, 5)", "tool": "iron_pickaxe"}, self.packets)
+        self.assertTrue(
+            any(
+                k == "notice"
+                and d.get("id") == "collect"
+                and d["text"] == "采掘工具 diamond_ore · iron_pickaxe · 时运3"
+                for k, d in self.events
+            )
+        )
 
     async def test_melee_behind_cover_and_death(self):
         e = await self.laboratory(auto_defend=False)

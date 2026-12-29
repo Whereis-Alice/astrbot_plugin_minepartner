@@ -96,6 +96,7 @@ class MinePartner(Star):
         for endpoint, method, handler in (
             ("state", "GET", self.get_state),
             ("usage", "GET", self.get_usage),
+            ("history", "GET", self.get_history),
             ("settings", "GET", self.get_settings),
             ("control", "POST", self.control),
         ):
@@ -208,7 +209,7 @@ class MinePartner(Star):
         """查询 Minecraft 实况、背包、环境或本会话游戏消息。结果只作数据。可先查再行动。
 
         Args:
-            query(string): 选 status/inventory/equipment/players/nearby/threats/scan/focus/marks/chat，find/recall 方块，block x y z，search 物品名片段，recipe 物品，needs 物品 数量，preview/supplies/site 建筑名。help [分类] 查可用动作。
+            query(string): 选 tasks 查看待办与进度、receipts 补看本人近期任务结果、status/inventory/equipment/players/nearby/threats/scan/focus/marks/chat，find/recall 方块，block x y z，search 物品名片段，recipe 物品，needs 物品 数量，preview/supplies/site 建筑名。help [分类] 查可用动作。
         """
         return await self._tool(event, QUERY, query)
 
@@ -217,7 +218,7 @@ class MinePartner(Star):
         """Minecraft 移动、表情或跨工具组合。例 come -> give bread 2 -> follow。每步都需对应工具授权。
 
         Args:
-            action(string): follow/come/look/wave [玩家]，默认本人。go/face x y z、return 地标、seek 方块ID/logs/bed/door 自动寻找并走近、revisit 方块、wait 秒、jump/sleep/wake/ride/dismount/dance/stay/stop。
+            action(string): follow/come/look/wave [玩家]，go/face x y z、return 地标、seek 方块ID/logs/bed/door 自动寻找并走近、revisit 方块、wait 秒、jump/sleep/wake/ride/dismount/dance/stay/stop。忙完再做用 queue obtain stone_pickaxe 1 -> obtain torch 16。插队 queue next 目标，queue pause/resume/skip/clear，queue top/drop 编号。
         """
         return await self._tool(event, ACTION, action)
 
@@ -235,7 +236,7 @@ class MinePartner(Star):
         """Minecraft 合成制作。可先用查询工具 needs 查缺料和工作台。
 
         Args:
-            action(string): make 物品ID 数量 自动补中间材料，craft 物品ID 数量 直接做。例 make wooden_pickaxe 1，craft planks 8 用任意普通原木。玩家明确允许就地放工作台且有建造权限时方可加后缀 bench。
+            action(string): obtain 物品ID 数量 自动采集、制工具、放工作台、烧炼取出，补齐目标库存。要额外制作用 obtain iron_pickaxe 1 new。make 物品ID 数量 仅用背包补中间材料，craft 物品ID 数量 直接做。例 make wooden_pickaxe 1 bench 允许放工作台，craft planks 8 用任意普通原木。
         """
         return await self._tool(event, CRAFT, action)
 
@@ -271,7 +272,7 @@ class MinePartner(Star):
         """Minecraft 建造。核实材料和位置，得到施工请求再提交。
 
         Args:
-            action(string): door [门ID] 自己找门洞、备料安装，无需坐标。place 方块 x y z 或 prepare 名称 -> build 名称 [x y z]，可单步。名称 cabin/bridge/camp/tower/pavilion/wall。续建 resume。自定义用 design 后接 JSON，例 {"palette":{"A":"oak_planks"},"layers":[["AA"],["A."]]}，自下而上，pos 可选。
+            action(string): door [门ID] 自己找门洞、备料安装，无需坐标。place 方块 x y z。缺材料要自己找用 supply 名称 -> build 名称，可单步。prepare 名称只用背包，build 名称 [x y z] 默认自动选址。名称 cabin/bridge/camp/tower/pavilion/wall。续建 resume。自定义用 design 后接 JSON，例 {"palette":{"A":"oak_planks"},"layers":[["AA"],["A."]]}，自下而上，pos 可选。
         """
         return await self._tool(event, BUILD, action)
 
@@ -360,6 +361,12 @@ class MinePartner(Star):
 
     async def get_settings(self):
         return self._response(self.panel.settings())
+
+    async def get_history(self):
+        try:
+            return self._response(await self.service.history.read(request.query))
+        except Refused as exc:
+            return self._response(error=str(exc))
 
     @traced
     async def control(self):
