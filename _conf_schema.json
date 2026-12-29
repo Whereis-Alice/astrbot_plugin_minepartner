@@ -61,7 +61,7 @@
     "description": "游戏名或正版账号标记",
     "type": "string",
     "default": "MinePartner",
-    "hint": "填 1–16 位英文字母、数字或下划线，如 Alice。中文称呼请填「游戏内额外呼唤名」，如 爱丽丝。微软登录时此处只作为缓存标记。",
+    "hint": "填 1–16 位英文字母、数字或下划线。离线账号默认叫 MinePartner，可自行改名。微软登录时这里只用来区分账号，游戏名由账号决定。中文昵称请填在「人设与模型 → 游戏内额外呼唤名」。",
     "obvious_hint": true
   },
   "auto_connect": {

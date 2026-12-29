@@ -26,8 +26,8 @@ const groups = {
   rules: 'follow_distance follow_memory retreat_hp max_range max_blocks auto_eat auto_defend allow_dig allow_build allow_storage allow_commands confirm_commands command_mode command_types report_tasks'
 }
 const replies = {
-  public: '例如在公屏喊「旅伴名，跟着我」，她会跟上并在公屏回答。采用独立的游戏记录，不读取 QQ 私聊称呼、聊天或地标。',
-  whisper: '同样能在公屏叫她做事。她会用你的专属私聊记录思考，答复和任务结果只发游戏私信。只有点名的请求会进入 QQ 私聊记录。',
+  public: '在公屏喊旅伴的名字，再说「跟着我」，旅伴会跟上并在公屏回答。采用独立的游戏记录，不读取 QQ 私聊称呼、聊天或地标。',
+  whisper: '在公屏点名也能安排任务。旅伴会参考你的专属私聊记录，答复和任务结果只发游戏私信。只有点名的请求会进入 QQ 私聊记录。',
   visitor: '公屏点名只按访客聊天，关掉访客聊天后公屏不回复。想安排任务，请用 /msg 游戏名 跟着我。'
 }
 const options = { off: '关闭', follow: '跟随世界树设定和模型', context: '只用设定，保留模型分工', assist: '智能同行', survival: '自由生存', whitelist: '白名单', blacklist: '黑名单', quiet: '安静', natural: '自然', lively: '活跃', local: '本地引擎 · AstrBot 主机', connector: '内网连接器 · 电脑', offline: '离线账号', microsoft: '微软正版账号', tiny: '极小', short: '较小', normal: '普通' }

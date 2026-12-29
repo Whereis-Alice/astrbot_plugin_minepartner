@@ -153,8 +153,8 @@ class Settings:
             return "登录方式请选择 offline（离线）或 microsoft（微软正版）。"
         if not NAME.fullmatch(self.username):
             return (
-                "游戏登录名或账号标记请填 1–16 位英文字母、数字或下划线，如 Alice。"
-                "中文名请填到「游戏内额外呼唤名」。"
+                "游戏登录名或账号标记请填 1–16 位英文字母、数字或下划线，如 MinePartner。"
+                "中文名请填到「人设与模型 → 游戏内额外呼唤名」。"
             )
         return ""
 
