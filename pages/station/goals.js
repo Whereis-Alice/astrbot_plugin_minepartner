@@ -51,21 +51,24 @@ function renderGoals () {
   const board = state.goals || { items: [], recent: [] }
   const active = board.items.find(r => r.status === 'active')
   const rest = board.items.filter(r => r !== active)
+  const next = rest.find(r => r.id === board.next_id)
+  const waiting = rest.find(r => r.status === 'waiting')
   const issue = rest.find(r => ['blocked', 'review'].includes(r.status))
   const count = $('goalCount')
   count.hidden = !board.items.length
   count.textContent = board.items.length > 99 ? '99+' : String(board.items.length)
   count.classList.toggle('issue', !!issue)
-  $('goalSummary').textContent = issue ? goalPhases[issue.status] + ' · ' + issue.title
-    : active ? '待办 #' + active.id + ' · ' + active.title : rest.length ? '待办 ' + rest.length + ' 项 · ' + rest[0].title
-      : board.recent.length ? '刚完成 · ' + board.recent[0].title : '可以把下一件事加入待办'
+  const current = active || next || issue || waiting || rest[0]
+  $('goalSummary').textContent = current
+    ? (current === next ? '下一项' : goalPhases[current.status]) + ' #' + current.id + ' · ' + current.title
+    : board.recent.length ? '刚完成 · ' + board.recent[0].title : '可以把下一件事加入待办'
   $('goalWorld').textContent = [config.active_profile || config.settings.username, b.online ? '在线' : '离线', '各服务器分开保存'].filter(Boolean).join(' · ')
   $('goalMode').textContent = options[state.autonomy_mode] || '手动安排'
   $('queueSize').textContent = rest.length + ' 项'
   $('doneSize').textContent = board.recent.length ? '最近 ' + board.recent.length + ' 项' : ''
-  $('pauseGoals').disabled = !rest.some(r => r.status === 'waiting')
+  $('pauseGoals').disabled = !waiting && (!active || !!active.pause_after)
   const eligible = rest.filter(r => ['paused', 'blocked'].includes(r.status))
-  $('resumeGoals').disabled = !b.online || !eligible.length || !eligible.every(r => r.authorized)
+  $('resumeGoals').disabled = !b.online || (!eligible.length && !active?.pause_after) || !eligible.every(r => r.authorized)
   $('clearGoals').disabled = !rest.length
   const alert = board.error || (rest.some(r => !r.authorized)
     ? '有玩家待办在等待原会话授权。请原玩家在原会话说「继续待办」。'
@@ -83,14 +86,17 @@ function renderGoals () {
   if (info) {
     parts.push(div('row between goalProgress', el('span', info.note || stage), el('b', info.done + ' / ' + info.total)), progress(info.done, info.total, '当前步骤进度'))
   } else if (active || state.autonomy_priority || rest.length) {
-    parts.push(el('small', active ? (b.reflex || '正在确认周围环境和背包') : state.autonomy_priority ? '生存重点 · ' + state.autonomy_priority : '下一项 · ' + rest[0].title))
+    parts.push(el('small', active ? (b.reflex || '正在确认周围环境和背包')
+      : next ? '下一项 · #' + next.id + ' ' + next.title
+        : waiting?.reason || (rest.length ? '暂无可执行的待办' : '生存重点 · ' + state.autonomy_priority)))
   }
+  if (active?.pause_after) parts.push(el('small', '当前项完成后暂停，点击「继续待办」可恢复调度。'))
   if (active) parts.push(div('row', goalHistory(active), goalButton('取消当前项', 'cancel', active, false, 'removeGoal')))
   const previous = document.activeElement?.closest('#goalLive') ? document.activeElement.dataset.kind : ''
   now.replaceChildren(...parts)
-  if (previous) now.querySelector('[data-kind="cancel"]')?.focus({ preventScroll: true })
+  if (previous) now.querySelector('[data-kind="' + previous + '"]')?.focus({ preventScroll: true })
 
-  const signature = JSON.stringify([board.revision, b.online, board.items, board.recent])
+  const signature = JSON.stringify([board.revision, b.online, board.next_id, board.items, board.recent])
   if (signature === goalSignature) return
   goalSignature = signature
   const focused = document.activeElement?.closest('#goalRows li')
@@ -98,10 +104,10 @@ function renderGoals () {
   const entries = rest.map((row, i) => {
     const item = el('li', null, 'goalRow')
     item.dataset.goal = row.id
-    const tag = el('span', goalPhases[row.status] || '等待', 'goalTag ' + row.status)
+    const tag = el('span', row === next ? '下一项' : goalPhases[row.status] || '等待', 'goalTag ' + row.status)
     const title = div('row goalName', el('b', row.title), tag)
     const copy = div('goalCopy', title, el('small', '#' + row.id + ' · ' + row.source + (row.dimension ? ' · ' + row.dimension : '')))
-    if (row.reason) copy.append(el('small', row.reason, 'goalReason'))
+    if (row.reason) copy.append(el('small', row.reason, ['blocked', 'review'].includes(row.status) ? 'goalReason' : ''))
     if (row.status === 'review') copy.append(el('small', '请核对已完成的部分，再移除或重新安排。'))
     const actions = div('row goalButtons')
     if (['paused', 'blocked'].includes(row.status)) actions.append(goalButton('继续', 'resume', row, !b.online || !row.authorized, 'solid'))

@@ -1125,7 +1125,7 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         self.ctx.llm_generate.assert_awaited_once()
 
     async def test_interrupted_build_acknowledgement_is_qq_only_and_once(self):
-        for reason in ("instant", "chat", "stop", "unlink"):
+        for reason in ("instant", "chat", "respawn", "stop", "unlink"):
             with self.subTest(reason=reason):
                 self.send.reset_mock()
                 self.accompany()
@@ -1146,6 +1146,8 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.wait_for(started.wait(), 1)
                 if reason == "stop":
                     await self.s.stop()
+                elif reason == "respawn":
+                    self.s.reset(self.s.engine.state)
                 elif reason == "unlink":
                     await self.s.unlink(GROUP.room, GROUP.uid)
                 else:
@@ -1154,7 +1156,8 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
                 await self.drain()
                 receipts = [c.args for c in self.send.await_args_list if "确认完工" in c.args[1]]
                 self.assertEqual(
-                    receipts, [(GROUP.umo, "[旅伴] 确认完工")] if reason in ("instant", "chat") else []
+                    receipts,
+                    [(GROUP.umo, "[旅伴] 确认完工")] if reason in ("instant", "chat", "respawn") else [],
                 )
                 self.assertFalse(self.spoken())
                 self.assertFalse(self.s.companion.pending)
@@ -1605,6 +1608,52 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
             await self.drain()
             self.send.assert_awaited_once_with(GROUP.umo, "[旅伴] 木板完工")
             self.assertIsNone(self.s.job)
+
+    async def test_direct_give_and_multi_step_receipts_never_claim_unobserved_pickups(self):
+        for order, result in (
+            ("give bread 1", {"proof": {"op": "give", "count": 0}}),
+            ("give bread 1 -> follow", {"index": 1, "unconfirmed": 0}),
+            (
+                "give bread 1",
+                {"proof": {"op": "give", "player": "Alex", "uuid": "1" * 32, "item": "bread", "count": 1}},
+            ),
+        ):
+            with self.subTest(order=order):
+                self.send.reset_mock()
+                await self.s.handle(GROUP, order)
+                await self.s.on_engine(
+                    "result",
+                    {"id": self.s.job.id, "ok": True, "detail": "看到 Alex 拾取了对应物品 ×1", **result},
+                )
+                await self.drain()
+                self.send.assert_awaited_once()
+                self.assertIn("未确认对方拾取", self.send.await_args.args[1])
+                self.assertNotIn("已完成", await self.s.receipts(GROUP))
+        self.assertEqual((await self.s.receipts(GROUP)).count("待核对"), 3)
+        self.send.reset_mock()
+        await self.s.handle(GROUP, "give bread 1")
+        job = self.s.job
+        await self.s.on_engine(
+            "result",
+            {
+                "id": job.id,
+                "ok": True,
+                "proof": job.actions[0],
+                "detail": "已向 Alex 抛出 bread ×1，看到 Alex 拾取了对应物品 ×1",
+            },
+        )
+        await self.drain()
+        self.assertIn("已完成", await self.s.receipts(GROUP))
+        self.assertIn("看到 Alex", self.send.await_args.args[1])
+
+    async def test_incomplete_combo_has_one_lookup_receipt_and_no_success(self):
+        await self.s.handle(GROUP, "wait 1 -> wait 2")
+        frame = {"id": self.s.job.id, "ok": True, "index": 0}
+        await self.s.on_engine("result", frame)
+        await self.s.on_engine("result", frame)
+        await self.drain()
+        self.send.assert_awaited_once()
+        self.assertIn("未确认全部步骤", await self.s.receipts(GROUP))
 
     async def test_wait_and_come_report_completion_once_even_without_detail(self):
         for line in ("wait 60", "come"):

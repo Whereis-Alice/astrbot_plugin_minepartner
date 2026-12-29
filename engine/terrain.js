@@ -17,8 +17,72 @@ const faces = [[0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -
 const natural = b => !!b && (rock.test(b.name) || soil.test(b.name) || ore.test(b.name))
 const foliage = b => b?.name.endsWith('_leaves') && String(b.getProperties?.()?.persistent) === 'false'
 const hazard = b => !b || DANGER.has(b.name) || b.name === 'water' || b.getProperties?.()?.waterlogged === true
-const key = p => p.x + ',' + p.y + ',' + p.z
+const key = (bot, p) => bot.game?.dimension + ':' + p.x + ',' + p.y + ',' + p.z
+const livingSoil = /^(?:dirt|grass_block|mycelium|podzol|dirt_path|farmland)$/
 const builds = new WeakMap()
+const dirty = new WeakMap()
+const maxAge = 30 * 86400000
+const capacity = 8192
+
+// Persist only placement evidence, never a player identity, work order, right to
+// build on a scaffold or ownership of a door frame. A save can only add caution.
+function rememberConstruction (bot, cfg, home, warn) {
+  if (!home) return
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const world = [cfg.host.toLowerCase(), cfg.port, cfg.username.toLowerCase(), cfg.auth]
+  const id = require('node:crypto').createHash('sha256').update(JSON.stringify(world)).digest('hex')
+  const dir = path.join(home, 'terrain'), file = path.join(dir, id + '.json')
+  const entries = new Map()
+  let timer, pending = false, warned = false
+  try {
+    if (fs.existsSync(file)) {
+      if (fs.statSync(file).size > 2 * 1024 * 1024) throw new Error()
+      const rows = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (!Array.isArray(rows) || rows.length > capacity) throw new Error()
+      const now = Date.now()
+      for (const row of rows) {
+        if (!Array.isArray(row) || row.length !== 3) throw new Error()
+        const [k, name, time] = row
+        if (typeof k !== 'string' || !/^[a-z0-9_.:/-]{1,96}:-?\d{1,9},-?\d{1,9},-?\d{1,9}$/.test(k) ||
+            typeof name !== 'string' || !/^[a-z0-9_]{1,80}$/.test(name) || !Number.isSafeInteger(time)) throw new Error()
+        if (time >= now - maxAge && time <= now) entries.set(k, { name, time })
+        else pending = true
+      }
+    }
+  } catch {
+    warn('施工记录读取失败，已保留原文件，本次仅使用现场观察')
+    return
+  }
+  builds.set(bot, entries)
+  function flush () {
+    clearTimeout(timer)
+    timer = null
+    if (!pending) return
+    const tmp = file + '.' + process.pid + '.tmp'
+    try {
+      const rows = [], cutoff = Date.now() - maxAge
+      for (const [k, e] of entries) {
+        if (e.time >= cutoff && !e.scaffold) rows.push([k, e.name, e.time])
+      }
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+      fs.writeFileSync(tmp, JSON.stringify(rows), { mode: 0o600 })
+      fs.renameSync(tmp, file)
+      pending = false
+    } catch {
+      try { fs.unlinkSync(tmp) } catch {}
+      if (!warned) warn('施工记录保存失败，本次仍使用现场观察')
+      warned = true
+    }
+  }
+  function changed () {
+    pending = true
+    if (!timer) timer = setTimeout(flush, 15000).unref()
+  }
+  dirty.set(bot, changed)
+  if (pending) changed()
+  return flush
+}
 
 // A player swing and a new solid block can arrive in either packet order.
 // Remember the block, never the player. A chunk load alone is not a placement.
@@ -27,7 +91,7 @@ function watchConstruction (bot) {
   function match (change, swing) {
     if (swing.dimension !== change.dimension || Math.abs(swing.time - change.time) > 600 ||
         swing.eye.distanceTo(change.pos.offset(0.5, 0.5, 0.5)) > 6) return
-    recordPlacement(bot, change.pos, change.name)
+    if (bot.blockAt(change.pos, false)?.name === change.name) recordPlacement(bot, change.pos, change.name)
   }
   bot.on('entitySwingArm', entity => {
     if (entity?.type !== 'player' || !entity.position || entity === bot.entity) return
@@ -39,9 +103,18 @@ function watchConstruction (bot) {
   })
   bot.on('blockUpdate', (before, after) => {
     if (!before || !after?.position || after.name === before.name) return
-    const entries = builds.get(bot)
-    if (entries && entries.dimension === bot.game.dimension) entries.blocks.delete(key(after.position))
-    if (!AIR.has(before.name) || !(natural(after) || gathered.test(after.name) || after.name.endsWith('_log'))) return
+    const entries = builds.get(bot), k = key(bot, after.position)
+    const old = entries?.get(k)
+    // Chunk resync may replay our saved block as air -> stone after login.
+    if (old && old.name === after.name) return
+    if (old?.name === before.name && livingSoil.test(before.name) && livingSoil.test(after.name)) {
+      old.name = after.name
+      dirty.get(bot)?.()
+      return
+    }
+    if (entries?.delete(k)) dirty.get(bot)?.()
+    if (!(AIR.has(before.name) || plants.test(before.name) || before.name === 'water') ||
+        !(natural(after) || gathered.test(after.name) || after.name.endsWith('_log'))) return
     const change = { pos: after.position, name: after.name, time: Date.now(), dimension: bot.game.dimension }
     for (const swing of swings) match(change, swing)
     changes.push(change)
@@ -50,22 +123,21 @@ function watchConstruction (bot) {
 }
 
 function recordPlacement (bot, pos, name, scaffold = false, batch = null) {
-  let entries = builds.get(bot)
-  if (!entries || entries.dimension !== bot.game.dimension) {
-    entries = { dimension: bot.game.dimension, blocks: new Map() }
-    builds.set(bot, entries)
-  }
-  const blocks = entries.blocks
-  blocks.delete(key(pos))
-  blocks.set(key(pos), { name, scaffold, batch })
-  if (blocks.size > 8192) blocks.delete(blocks.keys().next().value)
+  // One bounded map per login. A trip through a portal must not erase evidence
+  // in the original dimension or protect an unrelated block at the same XYZ.
+  let blocks = builds.get(bot)
+  if (!blocks) builds.set(bot, (blocks = new Map()))
+  const k = key(bot, pos)
+  blocks.delete(k)
+  blocks.set(k, { name, scaffold, batch, time: Date.now() })
+  if (blocks.size > capacity) blocks.delete(blocks.keys().next().value)
+  dirty.get(bot)?.()
 }
 
 function placed (bot, block) {
-  const entries = builds.get(bot)
-  if (!block?.position || !entries || entries.dimension !== bot.game.dimension) return null
-  const entry = entries.blocks.get(key(block.position))
-  return entry?.name === block.name ? entry : null
+  if (!block?.position) return null
+  const entry = builds.get(bot)?.get(key(bot, block.position))
+  return entry && entry.name === block.name && entry.time >= Date.now() - maxAge ? entry : null
 }
 
 function builtByBot (bot, block) {
@@ -93,11 +165,11 @@ function terrainAt (bot) {
   }
 }
 
-function nearStructure (bot, pos, at = terrainAt(bot), radius = 2, batch = null) {
+function nearStructure (bot, pos, at = terrainAt(bot), radius = 2, batch = null, top = 2) {
   for (let x = -radius; x <= radius; x++) {
     for (let z = -radius; z <= radius; z++) {
       if (Math.abs(x) + Math.abs(z) > radius + 1) continue
-      for (let y = -1; y <= 2; y++) {
+      for (let y = -1; y <= top; y++) {
         const b = at(pos.x + x, pos.y + y, pos.z + z)
         if (made(bot, b) && !(batch && placed(bot, b)?.batch === batch)) return true
       }
@@ -130,19 +202,30 @@ function embedded (pos, at, travel) {
   return true
 }
 
+// Stone or dirt can be a deep foundation. Trace its actual load-bearing
+// column above the normal neighborhood, stopping at the first gap.
+function supportsStructure (bot, pos, at) {
+  for (let dy = 1; dy <= 5; ++dy) {
+    const above = at(pos.x, pos.y + dy, pos.z)
+    if (made(bot, above)) return true
+    if (!above || above.boundingBox !== 'block') break
+  }
+  return false
+}
+
 function canClear (bot, block, at = terrainAt(bot)) {
   if (!block?.position || block.diggable === false || hazard(block) || placed(bot, block) || made(bot, block)) return false
   if (!foliage(block) && !plants.test(block.name)) {
     if (!(rock.test(block.name) || soil.test(block.name)) || !embedded(block.position, at, true)) return false
   }
-  return !nearStructure(bot, block.position, at)
+  return !supportsStructure(bot, block.position, at) && !nearStructure(bot, block.position, at)
 }
 
 // Called for both candidate selection and the final check after walking/equipping.
 // A specific log without a canopy is only loose timber if it stands alone.
 function resource (bot, block, { canopy = false, loose = false } = {}, at = terrainAt(bot)) {
   if (!block?.position || block.diggable === false || hazard(block) || placed(bot, block) || made(bot, block) ||
-      FORBIDDEN.test(block.name) || nearStructure(bot, block.position, at, loose && !canopy && block.name.endsWith('_log') ? 1 : 2)) return false
+      FORBIDDEN.test(block.name) || supportsStructure(bot, block.position, at) || nearStructure(bot, block.position, at, loose && !canopy && block.name.endsWith('_log') ? 1 : 2)) return false
   const n = block.name, p = block.position
   if (n.endsWith('_log')) {
     if (block.getProperties?.()?.axis !== 'y') return false
@@ -175,11 +258,29 @@ function intersects (bot, pos, includeBot = true) {
   })
 }
 
+// Final, live check after walking and tool selection. Even a deliberate
+// demolition order is scoped to the target, not to a newly arrived player.
+function digRisk (bot, block, ordered = false) {
+  const p = block.position
+  if (bot.entity.position.floored().offset(0, -1, 0).equals(p)) return '不能挖脚下支撑'
+  if (intersects(bot, p.offset(0, 1, 0), false)) return '目标上方有玩家或生物，暂不采掘'
+  for (const [x, y, z] of faces) {
+    const adj = bot.blockAt(p.offset(x, y, z), false)
+    if (hazard(adj)) return '附近有流体或风险方块'
+    if (y === 1) {
+      const sameDoor = ordered && block.name.endsWith('_door') && adj.name === block.name
+      if (/^(?:sand|red_sand|gravel|suspicious_sand|suspicious_gravel|dragon_egg)$|concrete_powder$|anvil$/.test(adj.name) ||
+          (!sameDoor && SENSITIVE.test(adj.name))) return '上方有落沙或受保护的方块'
+    }
+  }
+  return ''
+}
+
 function canScaffold (bot, ref, dest, at = terrainAt(bot), planned = false) {
   if (!ref || !dest || !AIR.has(dest.name) || hazard(ref)) return false
   const p = dest.position
   if (!planned && !natural(ref) && !placed(bot, ref)?.scaffold) return false
-  if (!planned && (ref.boundingBox !== 'block' || made(bot, ref))) return false
+  if (!planned && (ref.boundingBox !== 'block' || made(bot, ref) || supportsStructure(bot, ref.position, at))) return false
   if (nearStructure(bot, p, at) || intersects(bot, p, false)) return false
   for (const [x, y, z] of faces) {
     const b = at(p.x + x, p.y + y, p.z + z)
@@ -193,11 +294,16 @@ function canScaffold (bot, ref, dest, at = terrainAt(bot), planned = false) {
   return true
 }
 
-function openGround (bot, p, at = terrainAt(bot), batch = null) {
-  const floor = at(p.x, p.y - 1, p.z)
-  return (natural(floor) || (batch && placed(bot, floor)?.batch === batch)) &&
-    !hazard(floor) && floor.boundingBox === 'block' &&
-    !nearStructure(bot, p, at, 2, batch) && !intersects(bot, p)
+function buildingSite (bot, foot, at, height, bridge, batch = null) {
+  const floor = at(foot.x, foot.y - 1, foot.z)
+  const sound = (natural(floor) || (batch && placed(bot, floor)?.batch === batch)) &&
+    !hazard(floor) && floor.boundingBox === 'block'
+  return (sound || (bridge && floor?.name === 'water')) &&
+    !nearStructure(bot, foot, at, 2, batch, Math.max(2, height - 1))
 }
 
-module.exports = { builtByBot, canClear, canScaffold, cheap, intersects, isOrdinary, nearStructure, openGround, recordPlacement, resource, terrainAt, watchConstruction }
+function openGround (bot, p, at = terrainAt(bot), batch = null) {
+  return buildingSite(bot, p, at, 2, false, batch) && !intersects(bot, p)
+}
+
+module.exports = { buildingSite, builtByBot, canClear, canScaffold, cheap, digRisk, intersects, isOrdinary, nearStructure, openGround, recordPlacement, rememberConstruction, resource, terrainAt, watchConstruction }

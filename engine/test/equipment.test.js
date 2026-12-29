@@ -51,6 +51,13 @@ for (const v of ['1.20.1', '1.21.1', '1.21.11', '26.1']) {
     items.splice(items.indexOf(sharp), 1)
     assert.equal(weaponFor(bot, 'cow').item, bot.heldItem)
   })
+  test(v + ' melee avoids consuming a two-durability axe when a working sword is present', () => {
+    const { bot, add } = kit(v)
+    const axe = add('netherite_axe', { sharpness: 5 }, 2)
+    assert.equal(weaponFor(bot, 'zombie').item, axe)
+    const sword = add('iron_sword')
+    assert.equal(weaponFor(bot, 'zombie').item, sword)
+  })
   test(v + ' mining checks harvest tiers, efficiency, fortune, silk touch, and actual dig timing', () => {
     const { bot, block, add, items } = kit(v)
     const ore = block('diamond_ore')

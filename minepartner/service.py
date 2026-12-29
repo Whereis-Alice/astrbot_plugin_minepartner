@@ -26,7 +26,7 @@ from .diagnostics import (
     tracing,
 )
 from .engine import Engine
-from .goals import Goals, parse_queue, unmet
+from .goals import WOOD, Goals, parse_queue, quantity, unmet
 from .history import History
 from .intent import (
     ALIASES,
@@ -158,9 +158,11 @@ def result_line(step: dict, ok: bool, detail: str, size: int) -> str:
     if step["op"] == "give" and step.get("uuid"):
         if "有其他拾取者" in detail:
             return "好像被别的家伙捡走了，你看看背包？"
-        if "拾取了对应物品" in detail:
+        if "拾取了对应物品" in detail and "未确认" not in detail:
             return "看到你捡到了！"
         return "扔到你那边了，捡到了吗？"
+    if step["op"] == "give" and "未确认" in detail:
+        return detail
     if size > 1:
         return (
             "刚才说的几件事都做完啦。"
@@ -201,6 +203,7 @@ class Service:
         self.engine.on_progress = self.record_progress
         self.progress_stamp = None
         self.engine.on_chat = self.game_chat
+        self.engine.on_task_event = self.task_event
         self.history = History(home, lambda: self.cfg)
         diagnostics = Diagnostics(logger, self.history.record)
         self.notes, self.note = diagnostics.events, diagnostics.record
@@ -241,6 +244,8 @@ class Service:
         self.lease = 0.0
         self.jobs_lock = asyncio.Lock()
         self.receipt_locks: dict[str, asyncio.Lock] = {}
+        self.confirmed: set[asyncio.Task] = set()
+        self.receipt_scopes: dict[str, object] = {}
         self.tasks: set[asyncio.Task] = set()
         self.alive = True
         self.resume: dict[str, tuple[str, list, str]] = {}
@@ -447,16 +452,14 @@ class Service:
             if not step or step["op"] not in ("obtain", "make", "craft"):
                 return []
             item = step["item"]
-            if item in ("planks", "logs"):
-                return []
-            if stock.get(item, 0) >= int(step["count"]):
+            if quantity(stock, item) >= int(step["count"]):
                 self.note("success", "已核对生存目标 · " + describe([step]))
                 self.priority = ""
                 return []
             return [{"op": "obtain", "item": item, "count": step["count"]}]
         tool = observed.get("nextTool") or {}
         visible = {t[0] for t in observed.get("resources", []) if isinstance(t, list) and t}
-        logs = any(k.endswith("_log") for k in visible | set(stock))
+        logs = bool(visible.intersection(WOOD["logs"]) or quantity(stock, "logs"))
         item = tool.get("item")
         accessible = (
             (item == "wooden_pickaxe" and logs)
@@ -622,12 +625,16 @@ class Service:
             self.routes[key] = secrets.token_hex(12)
         return self.routes[key]
 
-    def revoke(self, key: str) -> str:
+    def revoke(self, key: str, *, game_only=False) -> str:
         self.goals.detach("会话或绑定已变化，请重新确认", room=key)
         self.interrupted.pop(key, None)
-        self.receipt_locks.pop(key, None)
+        if not game_only:
+            self.receipt_locks.pop(key, None)
+            self.receipt_scopes.pop(key, None)
         self.companion.clear(key, forget=True)
         for task, room in list(self.outbound.items()):
+            if game_only and task in self.confirmed:
+                continue
             if room == key and task is not asyncio.current_task():
                 task.cancel()
         self.proposals = {k: v for k, v in self.proposals.items() if k[0] != key}
@@ -676,6 +683,7 @@ class Service:
 
     def _done(self, task: asyncio.Task) -> None:
         self.tasks.discard(task)
+        self.confirmed.discard(task)
         self.outbound.pop(task, None)
         if not task.cancelled() and (exc := task.exception()):
             self.note("error", "后台操作失败 · " + type(exc).__name__)
@@ -724,7 +732,26 @@ class Service:
             or "本服还没有你的任务回执。"
         )
 
-    async def publish(self, room: Room, text: str, *, force: bool = False) -> None:
+    def queue_receipt(self, peer: Peer, room: Room, text: str) -> None:
+        """A factual QQ receipt belongs to the original binding, independent of game connectivity."""
+        link, journal = self.rooms.link(peer), self.journal
+        scope = self.receipt_scopes.setdefault(peer.room, object())
+
+        def current():
+            return (
+                self.receipt_scopes.get(peer.room) is scope
+                and self.journal is journal
+                and self.rooms.active(peer.room) is room
+                and self.rooms.link(peer) is link
+                and self.rooms.can_control(peer)
+            )
+
+        if room.platform != "minecraft" and current() and self.cfg.report_tasks:
+            task = self.spawn(self.publish(room, text, force=True, guard=current), room.key, urgent=True)
+            if task:
+                self.confirmed.add(task)
+
+    async def publish(self, room: Room, text: str, *, force: bool = False, guard=None) -> None:
         if not self.alive or self.rooms.active(room.key) is not room or (not force and room.relay == "off"):
             return
         if room.platform == "minecraft":
@@ -745,11 +772,15 @@ class Service:
                 self.note("warning", "QQ 消息发送未确认")
             return
         generation, journal = self.generation, self.journal
+
+        def current():
+            return guard() if guard else self.generation == generation
+
         async with lock:
             retried = False
             while (
                 self.alive
-                and self.generation == generation
+                and current()
                 and self.journal is journal
                 and self.rooms.active(room.key) is room
                 and self.cfg.report_tasks
@@ -759,7 +790,7 @@ class Service:
                     await asyncio.sleep(0.5)
                     continue
                 delivered = await self._deliver(room, text)
-                if self.generation != generation or self.rooms.active(room.key) is not room:
+                if not current() or self.rooms.active(room.key) is not room:
                     return
                 if delivered:
                     self.note(
@@ -964,7 +995,7 @@ class Service:
         left, right = self.rooms.link(first), self.rooms.link(second)
         return bool(left and right and left.uuid == right.uuid)
 
-    def reserve(self, peer: Peer) -> int:
+    def reserve(self, peer: Peer, *, queued=False) -> int:
         self.ensure_control(peer)
         if not self.engine.online:
             raise Refused("游戏尚未连接，请在管理页加入服务器。")
@@ -978,7 +1009,11 @@ class Service:
         self.last_user_action = time.monotonic()
         self.ticket += 1
         self.engine.invalidate_actions(self.action_serial)
-        self.owner, self.lease = peer, time.monotonic() + 12
+        # Protect the player's live turn, but never renew its lease just because
+        # a background queue has more short steps for the same person.
+        if not queued:
+            self.lease = time.monotonic() + 12
+        self.owner = peer
         return self.ticket
 
     def checkpoint(self, state: dict) -> None:
@@ -1005,7 +1040,38 @@ class Service:
         finally:
             self.replies.pop(task, None)
 
-    def reset(self, state: dict) -> None:
+    def interrupt_jobs(self) -> None:
+        # A result can precede its RPC acknowledgement. Commit it before detaching
+        # the old world. With no terminal frame, never infer success or replay a job.
+        for job in (self.job, self.submitting):
+            if not job or job.autonomous:
+                continue
+            if job is self.submitting and self.early_result is not None:
+                self.settle(job, self.early_result, ending=True)
+                continue
+            self.unconfirmed(job, "连接变化", notify=job is self.job)
+
+    def unconfirmed(self, job: Job, reason: str, *, notify: bool) -> None:
+        detail = reason + " · 完成情况未确认，请核对现场和背包 · " + describe(job.actions)
+        self.note(
+            "task",
+            detail,
+            level="warning",
+            trace=job.trace,
+            goal=job.goal_id,
+            recipient=self.goals.owner(job.peer) if not job.autonomous and self.rooms.link(job.peer) else "",
+        )
+        room = self.rooms.active(job.peer.room)
+        if room and notify:
+            with tracing(job.trace, goal=job.goal_id):
+                self.queue_receipt(
+                    job.peer,
+                    room,
+                    "[旅伴] " + (f"待办 #{job.goal_id} · " if job.goal_id else "") + detail,
+                )
+
+    def reset(self, state: dict, *, switching=False) -> None:
+        self.interrupt_jobs()
         self.goals.detach()
         self.idle_scene = self.routine_miss = None
         self.checkpoint(state)
@@ -1025,8 +1091,8 @@ class Service:
         self.accepted_id = ""
         self.submitting = self.early_result = None
         self.generation += 1
-        for key in list(self.routes):
-            self.revoke(key)
+        for key in set(self.routes) | set(self.outbound.values()):
+            self.revoke(key, game_only=not switching)
         for reply in waiting:
             self.interrupted[reply.peer.room] = reply
         self.lease = 0
@@ -1043,6 +1109,7 @@ class Service:
         return await self.execute(peer, previous[1], "resume", self.reserve(peer), game=game)
 
     async def stop(self, hard: bool = True) -> str:
+        self.receipt_scopes.clear()
         self.goals.detach("已停止，请确认后继续")
         self.auto_paused = True
         self.priority = ""
@@ -1159,15 +1226,18 @@ class Service:
                     **({"_guard": guard} if guard else {}),
                 )
             except BaseException as exc:
-                if self.submitting is job:
+                if self.submitting is not job:
+                    raise
+                # The matching terminal frame is stronger evidence than a missing ACK.
+                if self.early_result is None or not isinstance(exc, Exception):
                     self.submitting = self.early_result = None
-                if isinstance(exc, Exception):
-                    self.note(
-                        "task",
-                        "引擎未接单 · " + (str(exc) if isinstance(exc, Refused) else type(exc).__name__),
-                        level="warning",
-                    )
-                raise
+                    if isinstance(exc, Exception):
+                        self.note(
+                            "task",
+                            "引擎未接单 · " + (str(exc) if isinstance(exc, Refused) else type(exc).__name__),
+                            level="warning",
+                        )
+                    raise
             if self.submitting is not job or generation != self.generation or not self.alive:
                 raise Refused("操作已被停止或连接已变化。")
             early = self.early_result
@@ -1634,7 +1704,15 @@ class Service:
                 self.spawn(self.acknowledge_interruption(reply))
         elif event == "reaction":
             self.reaction(data)
-        elif event == "notice":
+        elif event in ("notice", "result"):
+            self.task_event(event, data)
+        elif event == "chat":
+            self.game_chat(data)
+
+    def task_event(self, event: str, data: dict) -> None:
+        if not self.alive:
+            return
+        if event == "notice":
             notice = engine_detail(data.get("text"), "引擎发出未分类提示，详情已隐去")
             job = self.job if self.job and data.get("id") == self.job.id else None
             escort = self.engine.state.get("escort") or {}
@@ -1671,138 +1749,157 @@ class Service:
             if not self.job or data.get("id") != self.job.id:
                 return
             job, self.job = self.job, None
-            text = clean(data.get("detail"), 300)
-            ok = data.get("ok") is True
-            goal_report = ""
-            index = data.get("index", 0 if len(job.actions) == 1 else None)
-            if job.goal_id:
-                if (
-                    type(index) is not int
-                    or not 0 <= index < len(job.actions)
-                    or (ok and index != len(job.actions) - 1)
-                ):
-                    ok, text, index = False, "引擎未确认全部步骤，请核对现场", len(job.actions) - 1
-                if ok and (issue := unmet(job.actions[-1], data, text)):
-                    ok, text = False, issue
-                goal_report = self.goals.finish(job.goal_id, ok, text, cancelled=bool(data.get("cancelled")))
-            if job.autonomous:
-                self.auto_results.append(
-                    {
-                        "行动": [
-                            {k: v for k, v in step.items() if k not in ("design", "uuid")}
-                            for step in job.actions
-                        ],
-                        "步骤": data.get("index", 0) + 1 if type(data.get("index")) is int else None,
-                        "完成": ok,
-                        "结果": clean(text, 180),
-                    }
-                )
-            if type(index) is int and 0 <= index < len(job.actions):
-                step = job.actions[index]
-                stage = "已完成" if ok else "已中断" if data.get("cancelled") else "执行失败"
-                summary = f"{stage} · 第 {index + 1}/{len(job.actions)} 步 · {describe([step])}"
-                if not text:
-                    text = summary
-                detail = (
-                    engine_detail(text, "" if ok else "引擎未提供可公开的原因")
-                    if step["op"] != "command"
-                    else ""
-                )
-                if detail:
-                    summary += " · " + detail
-                self.note(
-                    "success" if ok else "task",
-                    summary,
-                    level="info" if ok else "warning",
-                    trace=job.trace,
-                    goal=job.goal_id,
-                    recipient=self.goals.owner(job.peer)
-                    if not job.autonomous and self.rooms.link(job.peer)
-                    else "",
-                )
-            else:
-                self.note("error", "引擎回执缺少有效步骤编号", trace=job.trace)
+            self.settle(job, data)
+
+    def settle(self, job: Job, data: dict, *, ending=False) -> None:
+        text = clean(data.get("detail"), 300)
+        ok = data.get("ok") is True and not data.get("cancelled")
+        goal_report = ""
+        index = data.get("index", 0 if len(job.actions) == 1 else None)
+        if (
+            type(index) is not int
+            or not 0 <= index < len(job.actions)
+            or (ok and index != len(job.actions) - 1)
+        ):
+            if not job.goal_id:
+                self.unconfirmed(job, "引擎未确认全部步骤", notify=not job.autonomous)
                 return
-            if job.autonomous or (data.get("cancelled") and self.submitting):
-                return
-            room = self.rooms.active(job.peer.room)
-            if job.peer.room != "@panel" and (not room or not self.rooms.can_control(job.peer)):
-                return
-            if any(action["op"] in ("build", "design") for action in job.actions[:index]):
+            ok, text, index = False, "引擎未确认全部步骤，请核对现场", len(job.actions) - 1
+        if job.goal_id:
+            if ok and (issue := unmet(job.actions[-1], data, text)):
+                ok, text = False, issue
+            goal_report = self.goals.finish(job.goal_id, ok, text, cancelled=bool(data.get("cancelled")))
+        if job.autonomous:
+            self.auto_results.append(
+                {
+                    "行动": [
+                        {k: v for k, v in step.items() if k not in ("design", "uuid")} for step in job.actions
+                    ],
+                    "步骤": data.get("index", 0) + 1 if type(data.get("index")) is int else None,
+                    "完成": ok,
+                    "结果": clean(text, 180),
+                }
+            )
+        step = job.actions[index]
+        review = data.get("unconfirmed")
+        if type(review) is not int or not 0 <= review <= index or job.actions[review]["op"] != "give":
+            review = None
+        if ok and step["op"] == "give" and not job.goal_id:
+            proof = data.get("proof")
+            # Direct orders may name a visible player other than the bound caller.
+            expected = step
+            if not step.get("uuid") and isinstance(proof, dict):
+                expected = {**step, "uuid": player_id(proof.get("uuid"))}
+            if unmet(expected, data, text):
+                review = index
+        if review is not None:
+            detail = "有其他拾取者，未确认交给目标" if "有其他拾取者" in text else "未确认对方拾取"
+            check = f"第 {review + 1} 步 · {describe([job.actions[review]])} · {detail}，请核对背包"
+            text = check if ok or review == index else check + "；" + text
+        if review is not None and ok:
+            summary = "待核对 · " + text
+        else:
+            stage = "已完成" if ok else "已中断" if data.get("cancelled") else "执行失败"
+            summary = f"{stage} · 第 {index + 1}/{len(job.actions)} 步 · {describe([step])}"
+            if not text:
+                text = summary
+            detail = (
+                engine_detail(text, "" if ok else "引擎未提供可公开的原因") if step["op"] != "command" else ""
+            )
+            if detail:
+                summary += " · " + detail
+        verified = ok and review is None
+        self.note(
+            "success" if verified else "task",
+            summary,
+            level="info" if verified else "warning",
+            trace=job.trace,
+            goal=job.goal_id,
+            recipient=self.goals.owner(job.peer) if not job.autonomous and self.rooms.link(job.peer) else "",
+        )
+        if job.autonomous or (data.get("cancelled") and self.submitting):
+            return
+        room = self.rooms.active(job.peer.room)
+        if job.peer.room != "@panel" and (not room or not self.rooms.can_control(job.peer)):
+            return
+        if any(action["op"] in ("build", "design") for action in job.actions[:index]):
+            self.resume.pop(job.peer.room, None)
+        if step["op"] in ("build", "design"):
+            if ok:
                 self.resume.pop(job.peer.room, None)
-            if step["op"] in ("build", "design"):
-                if ok:
-                    self.resume.pop(job.peer.room, None)
-                elif data.get("origin"):
-                    self.resume[job.peer.room] = (
-                        job.peer.uid,
-                        [{**step, "pos": data["origin"]}],
-                        self.engine.state.get("dimension", ""),
-                    )
-                    text += " · 修复后可 /mp resume 续建"
-            if not room:
-                return
-            if goal_report:
-                text = goal_report + (" · " + text if text else "")
-            self.journal.remember(room.key, "任务", self.display_name, text)
+            elif data.get("origin"):
+                self.resume[job.peer.room] = (
+                    job.peer.uid,
+                    [{**step, "pos": data["origin"]}],
+                    self.engine.state.get("dimension", ""),
+                )
+                text += " · 修复后可 /mp resume 续建"
+        if not room:
+            return
+        if goal_report:
+            text = goal_report + (" · " + text if text else "")
+        self.journal.remember(room.key, "任务", self.display_name, text)
 
-            # A shared remark may replace the receipt, but a silent model or a timeout
-            # should not leave the requester guessing whether the build succeeded.
-            def receipt(allow_game=True):
-                if (
-                    not self.cfg.report_tasks
-                    or (self.accepted_id != job.id and not job.goal_id)
-                    or self.rooms.active(job.peer.room) is not room
-                    or not self.rooms.can_control(job.peer)
-                    or (
-                        ok
-                        and len(job.actions) == 1
-                        and step["op"] in ("follow", "guard", "wave", "look", "jump", "face")
-                    )
-                ):
-                    return
-                quiet = self.companion.mode(job.peer) == "quiet"
-                if not job.game or not ok or not quiet:
-                    with tracing(job.trace, goal=job.goal_id):
-                        self.spawn(self.publish(room, "[旅伴] " + text, force=True), room.key, urgent=True)
-                if (
-                    allow_game
-                    and job.game
-                    and room.relay != "off"
-                    and not quiet
-                    and not data.get("cancelled")
-                ):
-                    line = result_line(step, ok, text, len(job.actions))
-                    if line:
-                        with tracing(job.trace, goal=job.goal_id):
-                            self.spawn(self.task_reply(job, line), room.key, urgent=True)
-
-            link = self.rooms.link(job.peer)
-            if not (
-                ok
-                and link
-                and self.accepted_id == job.id
-                and self.active_peer == job.peer
-                and not data.get("cancelled")
-                and not job.goal_id
-                and step["op"] in ("build", "design")
-                and self.companion.react(
-                    {"kind": "built", "player": link.player, "uuid": link.uuid}, on_silent=receipt
+        # A shared remark may replace the receipt, but a silent model or a timeout
+        # should not leave the requester guessing whether the build succeeded.
+        def receipt(allow_game=True):
+            if (
+                not self.cfg.report_tasks
+                or self.rooms.active(job.peer.room) is not room
+                or not self.rooms.can_control(job.peer)
+                or (
+                    ok
+                    and len(job.actions) == 1
+                    and step["op"] in ("follow", "guard", "wave", "look", "jump", "face")
                 )
             ):
-                receipt()
-            # A partial craft consumes materials. Never retry it or replay a previous step.
+                return
+            quiet = self.companion.mode(job.peer) == "quiet"
+            if not job.game or not verified or not quiet:
+                with tracing(job.trace, goal=job.goal_id):
+                    self.queue_receipt(job.peer, room, "[旅伴] " + text)
             if (
-                not ok
+                allow_game
+                and not ending
+                and (self.accepted_id == job.id or bool(job.goal_id))
+                and job.game
+                and room.relay != "off"
+                and not quiet
                 and not data.get("cancelled")
-                and job.retry
-                and self.ticket == job.ticket
-                and index == 0
-                and step["op"] in ("go", "come", "sleep", "equip")
             ):
-                self.spawn(self.recover(job, text), room.key)
-        elif event == "chat":
-            self.game_chat(data)
+                line = result_line(
+                    job.actions[review] if review is not None else step, ok, text, len(job.actions)
+                )
+                if line:
+                    with tracing(job.trace, goal=job.goal_id):
+                        self.spawn(self.task_reply(job, line), room.key, urgent=True)
+
+        link = self.rooms.link(job.peer)
+        if not (
+            verified
+            and not ending
+            and link
+            and self.accepted_id == job.id
+            and self.active_peer == job.peer
+            and not data.get("cancelled")
+            and not job.goal_id
+            and step["op"] in ("build", "design")
+            and self.companion.react(
+                {"kind": "built", "player": link.player, "uuid": link.uuid}, on_silent=receipt
+            )
+        ):
+            receipt()
+        # A partial craft consumes materials. Never retry it or replay a previous step.
+        if (
+            not ok
+            and not ending
+            and not data.get("cancelled")
+            and job.retry
+            and self.ticket == job.ticket
+            and index == 0
+            and step["op"] in ("go", "come", "sleep", "equip")
+        ):
+            self.spawn(self.recover(job, text), room.key)
 
     async def acknowledge_interruption(self, reply: PendingReply) -> None:
         """A respawn may interrupt speech. Never replay actions or cross a new login."""
@@ -1898,7 +1995,10 @@ class Service:
             return False
         self.journal.remember(room.key, "旅伴", self.display_name, text)
         if room.platform != "minecraft":
-            self.spawn(self.publish(room, f"[旅伴] {text}", force=receipt), room.key, urgent=receipt)
+            if receipt:
+                self.queue_receipt(peer, room, f"[旅伴] {text}")
+            else:
+                self.spawn(self.publish(room, f"[旅伴] {text}"), room.key)
         self.companion.last_chat[peer.room] = time.monotonic()
         return True
 
@@ -2275,10 +2375,14 @@ class Service:
             self.companion.heard(peer.room)
         if match:
             body = match.group(1).strip()
-            public_action = not play_order(body) and not re.match(
-                r"^(?:apply|link|接入|help|帮助|陪伴|companion|安静|聊起来|台词|lines|source|源码|bind|绑定|confirm|确认|解绑|unbind|say|说|log|记录|receipts|任务回执|回执|查看回执|身份|我是谁|whoami|cmd|command|suggest|previewcmd|预览指令|approve|建议指令|执行指令|mark|标记|unmark|play|servers|server|切服|换服|加入服务器|服务器列表)(?:\s|$)",
-                body,
-                re.IGNORECASE,
+            public_action = (
+                not play_order(body)
+                and not parse_queue(body)
+                and not re.match(
+                    r"^(?:apply|link|接入|help|帮助|陪伴|companion|安静|聊起来|台词|lines|source|源码|bind|绑定|confirm|确认|解绑|unbind|say|说|log|记录|receipts|任务回执|回执|查看回执|身份|我是谁|whoami|cmd|command|suggest|previewcmd|预览指令|approve|建议指令|执行指令|mark|标记|unmark|play|servers|server|切服|换服|加入服务器|服务器列表)(?:\s|$)",
+                    body,
+                    re.IGNORECASE,
+                )
             )
             if public_action and body and room and self.rooms.can_control(peer) and not SECRET.search(body):
                 self.journal.remember(peer.room, "QQ", self.author(peer), body)

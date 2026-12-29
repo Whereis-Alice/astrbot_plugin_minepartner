@@ -270,6 +270,7 @@ class Turn:
     committed: bool = False
     spoken: bool = False
     proposed: bool = False
+    personal: bool = False
     calls: int = 0
     usage_recorded: bool = False
     proxies: dict = field(default_factory=dict)
@@ -403,12 +404,14 @@ class Turn:
                     "请使用 servers、switch、connect、play、disconnect、status、auto_survival、auto_assist 或 auto_off。"
                 )
             if name == QUERY:
-                if line.lower() in ("receipts", "回执", "任务回执"):
+                if line.lower() in ("receipts", "回执", "任务回执", "查看回执"):
+                    self.personal = True
                     result = await s.receipts(peer)
                     if not valid():
                         raise Refused(EXPIRED)
                     return result
                 if line.lower() in ("tasks", "queue", "待办", "任务进度"):
+                    self.personal = True
                     return s.goals.summary(peer)[:1200]
                 if not s.engine.online:
                     raise Refused("当前离线，可用 tasks 看待办或 receipts 补看任务结果。")
@@ -474,6 +477,7 @@ class Turn:
                 )
                 return f"已提交 /{line}，结果以游戏服为准。"
             if name == ACTION and (change := parse_queue(line)):
+                self.personal = True
                 kind = change["kind"]
                 if kind == "list":
                     return s.goals.summary(peer)[:1200]

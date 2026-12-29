@@ -280,7 +280,7 @@ class Controller {
 
   async run (job) {
     const skills = new Skills(this, job)
-    let ok = false
+    let ok = false, unconfirmed
     const notes = []
     try {
       for (let i = 0; i < job.actions.length; i++) {
@@ -294,6 +294,8 @@ class Controller {
         }
         const result = await skills.perform(job.actions[i])
         skills.check()
+        // A later follow or build must not mask an unverified handover.
+        if (job.actions[i].op === 'give' && job.proof?.count !== job.actions[i].count) unconfirmed ??= i
         if (result) notes.push(result)
         this.clearMotion()
       }
@@ -303,7 +305,9 @@ class Controller {
     this.job = null
     this.clearMotion()
     this.state()
-    this.emit('result', { id: job.id, index: job.index, ok, ...(ok && job.proof ? { proof: job.proof } : {}), detail: notes.join('；').slice(-420),
+    this.emit('result', { id: job.id, index: job.index, ok,
+      ...(unconfirmed != null ? { unconfirmed } : {}),
+      ...(ok && job.proof ? { proof: job.proof } : {}), detail: notes.join('；').slice(-420),
       origin: job.actions[job.index]?.pos })
   }
 

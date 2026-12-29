@@ -1,7 +1,7 @@
 'use strict'
 
 const { Vec3 } = require('vec3')
-const { openGround, terrainAt, intersects, nearStructure } = require('./terrain')
+const { buildingSite, terrainAt, intersects } = require('./terrain')
 const { ensure, ITEM, FORBIDDEN, AIR, checkPoint } = require('./safety')
 
 // Rows run west to east, the first row faces north. Layers are bottom-up.
@@ -114,8 +114,7 @@ function selectSite (bot, cfg, step, width, depth, height) {
     for (let x = 0; x < width; ++x) {
       for (let z = 0; z < depth; ++z) {
         const foot = p.offset(x, 0, z)
-        const overWater = step.name === 'bridge' && at(foot.x, foot.y - 1, foot.z)?.name === 'water'
-        if (overWater ? nearStructure(bot, foot, at) : !openGround(bot, foot, at)) return false
+        if (!buildingSite(bot, foot, at, height, step.name === 'bridge')) return false
         for (let y = 0; y < Math.max(2, height); ++y) {
           const pos = foot.offset(0, y, 0)
           if (!AIR.has(at(pos.x, pos.y, pos.z)?.name) || intersects(bot, pos)) return false

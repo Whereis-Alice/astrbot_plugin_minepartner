@@ -11,7 +11,7 @@ const { DANGER, SENSITIVE } = require('../safety')
 const { Skills } = require('../skills')
 const { doorway, frontDoor, chooseDoor } = require('../doors')
 const { viewpoints } = require('../exploration')
-const { canClear, canScaffold, recordPlacement, resource, watchConstruction } = require('../terrain')
+const { builtByBot, canClear, canScaffold, recordPlacement, rememberConstruction, resource, watchConstruction } = require('../terrain')
 
 function room (version = '1.20.1') {
   const registry = require('prismarine-registry')(version)
@@ -47,6 +47,57 @@ function room (version = '1.20.1') {
   }
   return { moves, bot, put, start, plan, door }
 }
+
+test('evidence survives reconnect but never grants privileges or crosses servers, accounts or dimensions', t => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const home = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'mp-terrain-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const cfg = { host: 'example.org', port: 25565, username: 'Scout', auth: 'offline' }
+  const p = new Vec3(3, 64, 0)
+  const warnings = []
+  function session (changes = {}, dim = 'overworld') {
+    const { bot, put } = room()
+    bot.game.dimension = dim
+    put(p.x, p.y, p.z, 'redstone_ore')
+    const flush = rememberConstruction(bot, { ...cfg, ...changes }, home, m => warnings.push(m))
+    watchConstruction(bot)
+    return { bot, put, flush, block: bot.blockAt(p) }
+  }
+  const first = session()
+  recordPlacement(first.bot, p, 'redstone_ore', false, 'private-work-order')
+  assert.ok(builtByBot(first.bot, first.block))
+  first.flush()
+  const dir = path.join(home, 'terrain')
+  const file = path.join(dir, fs.readdirSync(dir)[0])
+  const data = fs.readFileSync(file, 'utf8')
+  assert.doesNotMatch(data, /Scout|example|private-work-order/)
+  for (const other of [session({ host: 'other.example' }), session({ port: 25566 }), session({ username: 'Steve' }),
+    session({ auth: 'microsoft' }), session({}, 'the_nether')]) assert.ok(resource(other.bot, other.block))
+  const back = session({ host: 'EXAMPLE.ORG' })
+  assert.ok(!resource(back.bot, back.block))
+  assert.ok(!builtByBot(back.bot, back.block))
+  back.put(p.x, p.y, p.z, 'air')
+  back.bot.emit('blockUpdate', back.block, back.bot.blockAt(p))
+  back.flush()
+  const removed = session()
+  assert.ok(resource(removed.bot, removed.block))
+  const rows = JSON.parse(data)
+  rows[0][2] -= 31 * 86400000
+  fs.writeFileSync(file, JSON.stringify(rows))
+  const old = session()
+  assert.ok(resource(old.bot, old.block))
+  old.flush()
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), [])
+  assert.deepEqual(warnings, [])
+  fs.writeFileSync(file, '{unfinished')
+  const damaged = session()
+  recordPlacement(damaged.bot, p, 'redstone_ore')
+  assert.ok(!resource(damaged.bot, damaged.block))
+  damaged.flush?.()
+  assert.equal(fs.readFileSync(file, 'utf8'), '{unfinished')
+  assert.equal(warnings.length, 1)
+})
 
 for (const version of ['1.20.1', '1.21.11']) {
   test(version + ' front door lookup honors yaw, rejects ambiguous double doors and never sees through a wall', () => {
@@ -147,7 +198,78 @@ for (const version of ['1.20.1', '1.21.11']) {
       assert.ok(!resource(bot, ore))
       bot.game.dimension = 'the_nether'
       assert.ok(resource(bot, ore))
+      recordPlacement(bot, p.offset(1, 0, 0), 'stone')
+      bot.game.dimension = undefined
+      assert.ok(!resource(bot, ore), 'travel back restores protection')
     }
+  })
+
+  test(version + ' construction evidence survives dimension travel and natural soil changes', () => {
+    const { bot, put } = room(version)
+    bot.game.dimension = 'overworld'
+    watchConstruction(bot)
+    const p = new Vec3(1, 64, 0)
+    for (const x of [1, 2, 3]) for (const z of [-1, 0, 1]) put(x, 64, z, 'dirt')
+    put(1, 64, 0, version === '1.20.1' ? 'grass' : 'short_grass')
+    const grass = bot.blockAt(p)
+    put(1, 64, 0, 'dirt')
+    const dirt = bot.blockAt(p)
+    assert.ok(resource(bot, dirt))
+    bot.emit('entitySwingArm', { type: 'player', position: p.offset(1, 0, 0) })
+    bot.emit('blockUpdate', grass, dirt)
+    assert.ok(!resource(bot, dirt), 'a player replaced grass with dirt')
+    bot.game.dimension = 'the_nether'
+    assert.ok(resource(bot, dirt))
+    recordPlacement(bot, p.offset(5, 0, 0), 'stone')
+    bot.game.dimension = 'overworld'
+    assert.ok(!resource(bot, dirt), 'the other dimension must not evict this placement')
+    put(1, 64, 0, 'grass_block')
+    bot.emit('blockUpdate', dirt, bot.blockAt(p))
+    assert.ok(!resource(bot, bot.blockAt(p)), 'grass spreading preserves the foundation')
+    const top = bot.blockAt(p)
+    put(1, 64, 0, 'air')
+    bot.emit('blockUpdate', top, bot.blockAt(p))
+    put(1, 64, 0, 'dirt')
+    assert.ok(resource(bot, bot.blockAt(p)), 'a removed block no longer protects the coordinate')
+  })
+
+  test(version + ' a supported building overhead protects its natural-looking foundation', () => {
+    const { bot, put, moves } = room(version)
+    moves.canDig = true
+    for (const x of [1, 2, 3]) for (const z of [-1, 0, 1]) for (let y = 64; y < 68; ++y) put(x, y, z, 'stone')
+    const p = new Vec3(1, 64, 0), block = bot.blockAt(p)
+    assert.ok(moves.safeToBreak(block))
+    assert.ok(resource(bot, block))
+    put(1, 68, 0, 'oak_planks')
+    assert.ok(!moves.safeToBreak(block))
+    assert.ok(!resource(bot, block))
+    put(1, 67, 0, 'air')
+    assert.ok(moves.safeToBreak(block), 'a gap breaks the column of support')
+  })
+
+  test(version + ' automatic construction rechecks the site after equipping and spares fresh neighbors', async () => {
+    const { bot, put } = room(version)
+    const job = { id: 'site', until: Date.now() + 5000, controller: new AbortController(),
+      autonomous: false, actions: [{ op: 'build' }], index: 0 }
+    const skills = new Skills({ bot, job, cfg: { max_range: 24, allow_build: true }, ready: true }, job)
+    const dest = new Vec3(2, 64, 0), next = dest.offset(0, 0, 1)
+    const site = { base: 64, height: 4, bridge: false }
+    bot.world = { getBlock: p => bot.blockAt(p), raycast: () => ({ position: dest.offset(0, -1, 0), face: 1 }) }
+    bot.setControlState = () => {}
+    let writes = 0
+    bot.placeBlock = async () => { ++writes; put(2, 64, 0, 'oak_planks') }
+    skills.equip = async () => put(2, 64, 1, 'chest')
+    await assert.rejects(skills.place(dest, 'oak_planks', null, site), /工地/)
+    assert.equal(writes, 0)
+    skills.equip = async () => {}
+    put(2, 64, 1, 'oak_planks')
+    recordPlacement(bot, next, 'oak_planks', false, job.id)
+    await skills.place(dest, 'oak_planks', null, site)
+    assert.equal(writes, 1)
+    put(2, 64, 0, 'air')
+    put(2, 64, 1, 'chest')
+    await skills.place(dest, 'oak_planks')
+    assert.equal(writes, 2, 'an exact manual location remains usable')
   })
 
   test(version + ' a natural bank can be opened, unless the live site now has a structure', () => {

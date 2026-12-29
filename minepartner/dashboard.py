@@ -186,7 +186,7 @@ class Dashboard:
                 await e.initialize(autostart=False)
             raise
         if changed_world:
-            s.reset(s.engine.state)
+            s.reset(s.engine.state, switching=True)
             s.rooms = s.brain.rooms = s.rooms.switch(cfg.world)
             s.journal = s.brain.journal = Journal(cfg.history_lines)
             s.resume.clear()

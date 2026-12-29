@@ -8,7 +8,7 @@ const readline = require('node:readline')
 const path = require('node:path')
 const fs = require('node:fs')
 const { ensure, readable, safeChat, validName, clean } = require('./safety')
-let bot, controller, cfg
+let bot, controller, cfg, saveTerrain
 let closing = false
 let fault = ''
 let loginTimer
@@ -20,6 +20,7 @@ function fatal (reason) {
   closing = true
   clearTimeout(loginTimer)
   if (controller) controller.ready = false
+  saveTerrain?.()
   emit('end', { reason: reason || '已断开' })
   try { bot?.end('MinePartner disconnect') } catch {}
   setTimeout(() => process.exit(reason ? 1 : 0), 90)
@@ -52,6 +53,8 @@ function connect (args) {
     onMsaCode: data => emit('login', { code: clean(data.user_code, 20), expires: Math.min(data.expires_in || 900, 900) })
   })
   bot.loadPlugin(travelPlugin)
+  saveTerrain = require('./terrain').rememberConstruction(bot, cfg, process.env.MINEPARTNER_DATA,
+    text => emit('notice', { text }))
   controller = new Controller(bot, cfg, emit)
   attachChat(bot, cfg, emit)
   bot.on('spawn', () => {

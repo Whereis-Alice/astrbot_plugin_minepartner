@@ -64,7 +64,7 @@ function weaponFor (bot, mob) {
     const score = damage * (0.78 * speed + 0.22) + (ench.looting || 0) * 0.12 +
       (ench.fire_aspect || 0) * (bot.entity?.isInWater ? 0 : 0.15) +
       (sameStack(item, bot.heldItem) ? 0.03 : 0) + Math.min(1, spare / 100) * 0.02
-    const last = spare <= (/_pickaxe$|_shovel$/.test(item.name) ? 2 : 1)
+    const last = spare <= (/_(?:axe|pickaxe|shovel)$/.test(item.name) ? 2 : 1)
     if (!best || (last !== best.last ? !last : score > best.score)) {
       best = { item, score, last, cooldown: Math.ceil(1000 / speed / 50) * 50 + 10 }
     }

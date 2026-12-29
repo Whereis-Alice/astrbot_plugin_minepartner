@@ -659,6 +659,33 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("待办", req.system_prompt)
         self.assertIsNone(service.job)
 
+    async def test_personal_tool_results_do_not_mirror_even_with_full_chat_relay(self):
+        from astrbot.core.message.message_event_result import ResultContentType
+
+        m = self.m
+        service = self.plugin.service
+        peer = self.approve(self.event("接入"))
+        service.rooms.edit(peer.room, "all", "bound", True)
+        service.quiet_say = AsyncMock()
+        for tool, arg, text in (
+            (m.ACTION, {"action": "queue obtain torch 8"}, "把八根火把加入待办"),
+            (m.QUERY, {"query": "tasks"}, "还有哪些待办？"),
+            (m.QUERY, {"query": "receipts"}, "最近完成了什么任务？"),
+            (m.QUERY, {"query": "inventory"}, "身上有面包吗？"),
+        ):
+            event = self.event(text)
+            req = self.request(event)
+            await self.plugin.extend_request(event, req)
+            event.set_extra(m.MIRROR, (peer.room, peer.uid, service.engine.session, service.route(peer.room)))
+            reply = await self.invoke(req.func_tool.get_tool(tool), event, **arg)
+            self.assertTrue(reply)
+            event.set_result(
+                event.plain_result("回答 " + text).set_result_content_type(ResultContentType.LLM_RESULT)
+            )
+            await self.plugin.after_reply(event)
+            await asyncio.gather(*tuple(service.tasks))
+        service.quiet_say.assert_awaited_once_with(peer, "回答 身上有面包吗？")
+
     async def test_each_part_of_composite_plans_is_authorized_before_submission(self):
         m = self.m
         svc = self.plugin.service

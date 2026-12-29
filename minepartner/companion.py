@@ -385,16 +385,18 @@ class Companion:
         if not local and task:
             self.pending[peer.room] = task
         if task and on_silent:
+            receipt_scope = s.receipt_scopes.setdefault(peer.room, object())
+
             # A player can interrupt before speak() even starts. A completed build still
             # deserves one factual receipt, without speaking over the new conversation.
             def finish(_task):
                 if (
                     not delivered
                     and s.alive
-                    and s.generation == generation
-                    and s.engine.session == session
+                    and s.receipt_scopes.get(peer.room) is receipt_scope
+                    and s.rooms.active(peer.room) is room
                     and s.rooms.link(peer) is link
-                    and s.routes.get(peer.room) == scope
+                    and s.rooms.can_control(peer)
                 ):
                     on_silent(may_speak and valid() and together())
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -23,6 +24,15 @@ from .settings import Refused, Settings, clean, player_id
 # in its original turn only. Non-repeatable jobs are never retried on their own.
 REPEATABLE = {"obtain", "supply", "seek", "equip", "gear", "come"}
 ONCE = {"collect", "make", "craft", "prepare", "build", "door", "give", "eat", "sleep", "tend"}
+# Match workshop.treeLogs. Bamboo, nether planks and stripped logs are separate items.
+TREE_SPECIES = "oak birch spruce jungle acacia dark_oak cherry mangrove pale_oak".split()
+WOOD = {"logs": tuple(x + "_log" for x in TREE_SPECIES), "planks": tuple(x + "_planks" for x in TREE_SPECIES)}
+
+
+def quantity(stock: dict, item: str) -> int:
+    return sum(stock.get(k, 0) for k in WOOD.get(item, (item,)))
+
+
 DISPLAY = {v: k for k, v in {**MATERIAL, **STRUCTURES}.items()} | {
     "logs": "原木",
     "planks": "木板",
@@ -344,17 +354,41 @@ class Goals:
         owner = self.owner(peer)
         return [row for row in rows if row["owner"] == owner]
 
+    def delay(self, row: dict, now: float, clock: float) -> str:
+        retry = row.get("retry_at", 0) - now
+        if retry > 0:
+            return f"避险后等待复查，{math.ceil(retry)} 秒后重试"
+        grant = self.grants.get(row["owner"])
+        s = self.s
+        if s.owner and s.lease > clock and grant and not s.same_controller(grant.peer, s.owner):
+            return f"等待当前玩家交接，约 {math.ceil(s.lease - clock)} 秒"
+        return ""
+
     def view(self, peer: Peer | None = None) -> dict:
+        now, clock = time.time(), time.monotonic()
+        visible = self.visible(peer, self.rows)
+        prior = {}
+
         def public(row):
             data = {k: row[k] for k in ("id", "status", "source", "reason", "time", "dimension") if k in row}
             data["title"] = title(row["step"])
             data["retryable"] = row["step"]["op"] in REPEATABLE
             data["authorized"] = row["owner"] in self.grants or row["source"] == "管理页"
+            if row["status"] == "active" and row.get("pause_after"):
+                data.update(pause_after=True, reason="当前项完成后暂停")
+            if row["status"] == "waiting":
+                if ahead := prior.get(row["owner"]):
+                    data["reason"] = f"等待 #{ahead} 完成或移除"
+                elif wait := self.delay(row, now, clock):
+                    data["reason"] = wait
+            prior.setdefault(row["owner"], row["id"])
             return data
 
+        upcoming = self.ready(dispatch=True)
         return {
             "revision": self.revision,
-            "items": [public(row) for row in self.visible(peer, self.rows)],
+            "next_id": upcoming["id"] if upcoming and upcoming in visible else None,
+            "items": [public(row) for row in visible],
             "recent": [public(row) for row in self.visible(peer, self.board["recent"])[:8]],
             "error": "待办文件无法读取，已保留原文件" if self.corrupt else "",
         }
@@ -581,7 +615,7 @@ class Goals:
                     row.pop("retry_at", None)
                 for row in selected:
                     row.pop("pause_after", None)
-                reply = f"已恢复 {len(targets)} 项待办。"
+                reply = f"已恢复 {len(targets)} 项待办。" if targets else "已取消完成后暂停。"
             elif kind == "cancel" and number is not None:
                 row = selected[0]
                 if row["status"] != "active" or not s.job or s.job.goal_id != number:
@@ -650,14 +684,22 @@ class Goals:
             s.note("control", reply + f" · 待办 #{row['id']}", goal=row["id"])
         return reply
 
-    def ready(self) -> dict | None:
-        prior = set()
+    def ready(self, *, dispatch=False) -> dict | None:
+        """Only each owner's first row can run. Backoff still reserves time ahead of autonomy."""
         if any(row["status"] == "active" for row in self.rows):
             return None
+        now, clock = time.time(), time.monotonic()
+        prior = set()
         for row in self.rows:
-            if row["owner"] not in prior and row["status"] == "waiting":
-                return row
-            prior.add(row["owner"])
+            owner = row["owner"]
+            if owner in prior:
+                continue
+            prior.add(owner)
+            if row["status"] != "waiting":
+                continue
+            if dispatch and self.delay(row, now, clock):
+                continue
+            return row
         return None
 
     def finish(self, number: int, ok: bool, detail: str, *, cancelled=False):
@@ -757,8 +799,8 @@ class Goals:
             return
         if self.dirty:
             await self.flush()
-        row = self.ready()
-        if not row or row.get("retry_at", 0) > time.time() or self.driving or self.editing.locked():
+        row = self.ready(dispatch=True)
+        if not row or self.driving or self.editing.locked():
             return
         with tracing(row["trace"], goal=row["id"]):
             await self._dispatch(row)
@@ -791,8 +833,6 @@ class Goals:
             self._park(row, "控制关系已变化，请重新确认")
             return
         peer = grant.peer
-        if s.owner and not s.same_controller(peer, s.owner) and s.lease > time.monotonic():
-            return
         if row["dimension"] and row["dimension"] != state.get("dimension"):
             self._park(row, "请回到原维度后继续")
             return
@@ -804,13 +844,7 @@ class Goals:
             correction = row.pop("detour", False)
             if step.pop("fresh", False):
                 stock = state.get("inventory", {})
-                item = step["item"]
-                count = stock.get(item, 0)
-                if item in ("planks", "logs"):
-                    ending = "_planks" if item == "planks" else "_log"
-                    count = sum(
-                        n for k, n in stock.items() if k.endswith(ending) and not k.startswith("stripped_")
-                    )
+                count = quantity(stock, step["item"])
                 if step["count"] + count > 999999999:
                     row.update(status="blocked", reason="额外制作数量超出可执行范围，请调整目标。")
                     self.changed()
@@ -856,7 +890,7 @@ class Goals:
                 actions.insert(0, await self.detour(peer, row, live))
                 if not live():
                     raise Refused("当前行动已变化，暂不重试。")
-            ticket = s.reserve(peer)
+            ticket = s.reserve(peer, queued=True)
             await s.execute(
                 peer,
                 actions,
@@ -879,11 +913,7 @@ class Goals:
                         recipient=owner if not self.panel(peer) and s.rooms.link(peer) is grant.link else "",
                     )
                     if not self.panel(peer) and s.cfg.report_tasks and (room := s.rooms.active(peer.room)):
-                        s.spawn(
-                            s.publish(room, f"[旅伴] 待办 #{row['id']} 已暂停 · " + reason, force=True),
-                            peer.room,
-                            urgent=True,
-                        )
+                        s.queue_receipt(peer, room, f"[旅伴] 待办 #{row['id']} 已暂停 · " + reason)
             raise
         finally:
             self.driving = False

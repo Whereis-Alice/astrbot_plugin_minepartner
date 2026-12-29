@@ -1124,6 +1124,49 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum("tookOutput" in p for p in self.packets), 1)
         self.assertEqual(await e.rpc("query", op="inventory"), {"iron_ingot": 3, "raw_iron": 3})
 
+    async def test_mix_ore_types_with_one_coal_using_the_servers_remaining_heat(self):
+        e = await self.laboratory("1.20.1", allow_storage=True)
+        await self._inject("quarry", "coal raw_iron:2 deepslate_iron_ore:3")
+        await self._inject("resource", "furnace 10 64 5")
+        await wait_for(lambda: e.state.get("inventory", {}).get("raw_iron") == 2)
+        await e.rpc("action", id="heat", actions=[{"op": "obtain", "item": "iron_ingot", "count": 5}])
+        result = await wait_for(lambda: self.result_for("heat"), 40)
+        self.assertTrue(result["ok"], (result, [p for p in self.packets if "moved" not in p][-14:]))
+        self.assertEqual(
+            [(p["smelting"], p["fuel"]) for p in self.packets if "smelting" in p], [(2, "coal"), (3, "heat")]
+        )
+        self.assertEqual(await e.rpc("query", op="inventory"), {"iron_ingot": 5})
+
+    async def test_remember_plain_building_block_on_a_new_engine_process_and_honor_explicit_order(self):
+        e = await self.laboratory("1.20.1", allow_build=True, allow_dig=True)
+        await self._inject("quarry", "iron_ore iron_pickaxe")
+        await wait_for(lambda: e.state.get("inventory", {}).get("iron_ore"))
+        pos = [10, 64, 5]
+        await e.rpc("action", id="place", actions=[{"op": "place", "item": "iron_ore", "pos": pos}])
+        self.assertTrue((await wait_for(lambda: self.result_for("place"), 30))["ok"])
+        self.assertFalse((await e.rpc("query", op="block", pos=pos))["harvestable"])
+        await e.disconnect()
+        await wait_for(lambda: any(p.get("left") for p in self.packets))
+        paths = list((self.home / "terrain").glob("*.json"))
+        self.assertEqual(len(paths), 1)
+        self.assertIn("iron_ore", paths[0].read_text("utf-8"))
+        await e.start()
+        await wait_for(lambda: e.online, 20)
+        await self._inject("quarry", "iron_pickaxe")
+        await self._inject("resource", "iron_ore 10 64 5")
+        await wait_for(lambda: e.state.get("inventory", {}).get("iron_pickaxe"))
+        block = await e.rpc("query", op="block", pos=pos)
+        self.assertEqual(block["name"], "iron_ore")
+        self.assertFalse(block["harvestable"])
+        await e.rpc(
+            "action",
+            id="authorized",
+            actions=[{"op": "dig", "item": "iron_ore", "pos": pos, "ordered": True}],
+        )
+        result = await wait_for(lambda: self.result_for("authorized"), 30)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(sum("dug" in p for p in self.packets), 1)
+
     async def test_survival_from_tree_to_stone_pickaxe_and_iron_without_coordinates(self):
         e = await self.laboratory("1.20.1", allow_storage=True)
         await self._inject("quarry", "iron_axe coal")

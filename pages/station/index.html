@@ -153,7 +153,7 @@
         <article class="card goalInfo">
           <h2>怎么接着做？</h2>
           <p>同一玩家的任务按顺序执行。遇到缺料或走不通时，可以先安排别的事，或补齐材料后点继续。</p>
-          <p>暂停队列会做完当前项，急停会立即停手。换服及重启后保留各服的待办，QQ 或游戏发起的任务需由原玩家在原会话说「继续待办」。</p>
+          <p>暂停队列会做完当前项，急停会立即停手。每个人的待办依次执行，等待避险重试时可以先帮其他玩家。切服或重启后，请原玩家回到原会话说「继续待办」。</p>
           <p>原地施工、交付等操作中断后请核对现场，再移除或重新下达。拆除和管理员指令请在现场单独提出。</p>
         </article>
       </aside>
@@ -194,6 +194,7 @@
       <aside class="stack">
         <article class="card"><div class="row between"><h2>任务怎么分工</h2><button class="link" data-nav="history">查日志 <i data-icon="arrow"></i></button></div>
           <p>排队、清点、选工具和避险由本地处理。复杂待办可请模型拆解，找不到目标时可请纠错模型换一个观察点。</p>
+          <small id="routingMode" aria-live="polite"></small>
           <div id="routing"></div><p id="localWork"></p>
         </article>
         <article class="card"><div class="row between"><h2>聊天工具</h2><small id="registered"></small></div>
@@ -255,7 +256,7 @@
   </section>
   <section id="rules" hidden><h1>行动设置</h1><p>采集、施工、破障和垫脚默认都能用。修改引擎选项前请先离开游戏。</p>
     <div class="split settings"><article class="card"><h2><i data-icon="shield"></i>本地反应与权限</h2><form id="rulesForm" class="fields"></form></article>
-    <aside class="stack"><article class="card"><h2>怎样让旅伴帮忙</h2><p>“跟我走”会优先绕路、开门。周围像建筑、农田或设备时，会避开破障和垫脚。</p><p>“去砍三根木头”会找带自然树冠的树干。“把我指的这块拆掉”会按你的视线定位。普通客户端无法确定方块归属，相似地形可能判断有误。</p><p>“你自己去生存吧，优先做石镐”会把目标留给接下来的自主决策。</p></article><article class="card"><h2>遇到危险时</h2><p>急停会中断当前动作并暂停待办、跟随和自动反应。重新下达动作可恢复防护，排队的目标请用「继续待办」恢复。需要留在原地并继续防御时用 <code>/mp stay</code>。</p><p>护卫优先保护身边的队友，避开苦力怕和监守者。队友挡住攻击路线时会停手。<code>/mp 脱战</code> 改为普通跟随，20 秒内不还击。</p><p>在转角走散时，旅伴会先去最后见面的位置找你。仍看不到你时默认等 90 秒，可以自定时长或设为 0 一直等。使用 <code>/mp recall 工作台</code> 查询见过的地点，旧位置会标注时间。</p></article><article class="card"><h2>管理员指令</h2><p>游戏指令默认关闭。启用后，获授权的 QQ 管理员可以直接让旅伴执行。指令名单留空会放行所有指令名，游戏账号仍需对应的服务器权限。</p><p>二次确认默认关闭。开启后，本人须在原会话发送 <code>/mp approve 确认码</code>。想先看内容，也可以明确说「只预览」。</p></article></aside></div>
+    <aside class="stack"><article class="card"><h2>怎样让旅伴帮忙</h2><p>“跟我走”会优先绕路、开门。周围像建筑、农田或设备时，会避开破障和垫脚。</p><p>“去砍三根木头”会找带自然树冠的树干。“把我指的这块拆掉”会按你的视线定位。会记住近 30 天亲眼见过的施工位置，按服务器、账号和维度区分。普通客户端无法确定所有方块的归属，相似地形可能判断有误。</p><p>“你自己去生存吧，优先做石镐”会把目标留给接下来的自主决策。</p></article><article class="card"><h2>遇到危险时</h2><p>急停会中断当前动作并暂停待办、跟随和自动反应。重新下达动作可恢复防护，排队的目标请用「继续待办」恢复。需要留在原地并继续防御时用 <code>/mp stay</code>。</p><p>护卫优先保护身边的队友，避开苦力怕和监守者。队友挡住攻击路线时会停手。<code>/mp 脱战</code> 改为普通跟随，20 秒内不还击。</p><p>在转角走散时，旅伴会先去最后见面的位置找你。仍看不到你时默认等 90 秒，可以自定时长或设为 0 一直等。使用 <code>/mp recall 工作台</code> 查询见过的地点，旧位置会标注时间。</p></article><article class="card"><h2>管理员指令</h2><p>游戏指令默认关闭。启用后，获授权的 QQ 管理员可以直接让旅伴执行。指令名单留空会放行所有指令名，游戏账号仍需对应的服务器权限。</p><p>二次确认默认关闭。开启后，本人须在原会话发送 <code>/mp approve 确认码</code>。想先看内容，也可以明确说「只预览」。</p></article></aside></div>
   </section>
   <footer><span>方块旅伴　·　源码 <code>/mp source</code></span><span id="fresh"></span></footer>
 </main>

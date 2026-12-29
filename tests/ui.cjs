@@ -236,6 +236,14 @@ async function run () {
     assert.equal(await page.isChecked('[name="visitor_chat"]'), true)
     assert.equal(await page.getAttribute('[name="autonomy_interval"]', 'min'), '1')
     await page.selectOption('[name="autonomy_provider"]', 'demo')
+    assert.match(await page.textContent('#routingMode'), /预览中/)
+    assert.match(await page.textContent('#routing'), /普通 QQ 聊天AstrBot 当前会话/)
+    assert.match(await page.textContent('#routing'), /自主决策demo主备相同/)
+    assert.match(await page.textContent('#routing'), /任务规划跟随当前会话备用 · demo/)
+    await page.uncheck('[name="goal_assist"]')
+    await page.evaluate(() => refresh(true))
+    assert.match(await page.textContent('#routing'), /待办拆解仅本地解析/)
+    await page.check('[name="goal_assist"]')
     await page.fill('[name="autonomy_interval"]', '3')
     assert.equal(await page.inputValue('[name="worldtree_mode"]'), 'follow')
     assert.equal(await page.isChecked('[name="worldtree_visitors"]'), true)
@@ -264,6 +272,7 @@ async function run () {
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.scene_calls_hour), 6)
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.model_timeout), 600)
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.scene_timeout), 0)
+    assert.match(await page.textContent('#routingMode'), /已保存/)
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.fallback_provider), 'demo')
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.autonomy_interval), 3)
     assert.equal(await page.evaluate(() => window.actions.at(-1).settings.visitor_chat), false)
@@ -398,6 +407,38 @@ async function run () {
     assert.equal(await page.evaluate(() => window.actions.at(-1).kind), 'top')
     assert.match(await page.textContent('#goalLive'), /烧炼铁锭/)
     assert.match(await page.textContent('#finishedGoals'), /石镐/)
+    await page.focus('#goalLive [data-kind="history"]')
+    await page.evaluate(() => refresh(true))
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.kind), 'history')
+    await page.evaluate(() => {
+      window.originalGoals = window.mock.state.goals
+      window.originalTask = window.mock.state.state.task
+      window.mock.state.state.task = null
+      window.mock.state.goals = { revision: 'wait', next_id: 9, items: [
+        { id: 5, title: '找铁矿', status: 'waiting', source: 'QQ', authorized: true, reason: '避险后等待复查，4 秒后重试' },
+        { id: 7, title: '做一把铁镐', status: 'waiting', source: 'QQ', authorized: true, reason: '等待 #5 完成或移除' },
+        { id: 9, title: '找工作台', status: 'waiting', source: '游戏', authorized: true }
+      ], recent: [] }
+      return refresh(true)
+    })
+    assert.match(await page.textContent('#goalSummary'), /下一项 #9/)
+    assert.match(await page.textContent('#goalLive'), /#9 找工作台/)
+    assert.match(await page.textContent('[data-goal="5"]'), /4 秒后重试/)
+    assert.match(await page.textContent('[data-goal="7"]'), /等待 #5/)
+    await page.evaluate(() => {
+      window.mock.state.goals = { revision: 'paused', items: [
+        { id: 8, title: '找床', status: 'active', source: 'QQ', pause_after: true, authorized: true }
+      ], recent: [] }
+      return refresh(true)
+    })
+    assert.match(await page.textContent('#goalLive'), /完成后暂停/)
+    assert.equal(await page.isDisabled('#resumeGoals'), false)
+    assert.equal(await page.isDisabled('#pauseGoals'), true)
+    await page.evaluate(() => {
+      window.mock.state.goals = window.originalGoals
+      window.mock.state.state.task = window.originalTask
+      return refresh(true)
+    })
     await page.click('#goalLive [data-kind="history"]')
     assert.equal(await page.locator('#historyRows li').count(), 10)
     assert.match(await page.textContent('#historyRows li:first-child'), /已加入待办/)

@@ -211,7 +211,12 @@ function renderForm (id) {
   }), save)
   form.append(foot)
   dirty.delete(id)
-  form.oninput = () => { dirty.add(id); notice.textContent = '有未保存的更改' }
+  if (id === 'brain') renderRouting()
+  form.oninput = () => {
+    dirty.add(id)
+    notice.textContent = '有未保存的更改'
+    if (id === 'brain') renderRouting()
+  }
   form.onsubmit = async e => {
     e.preventDefault()
     const settings = readForm(form, keys)
@@ -456,6 +461,43 @@ function renderEvents () {
   list.replaceChildren(...(entries.length ? entries : [blank(notes.length ? '没有匹配的记录，试试清除筛选。' : '还没有旅途记录。连接、行动和异常会显示在这里。', !notes.length)]))
   if (reset) list.scrollTop = 0
 }
+function renderRouting () {
+  // Preview the same inheritance and duplicate-provider rules as Brain.
+  const preview = dirty.has('brain')
+  const cfg = preview ? readForm($('brainForm'), groups.brain.split(' ')) : config.settings
+  const general = cfg.plan_provider || ''
+  const chat = cfg.chat_provider || ''
+  const rows = [
+    ['自主决策', cfg.autonomy_provider || general, true],
+    ['任务规划', general],
+    ['待办拆解', cfg.goal_provider || general, false, !cfg.goal_assist && '仅本地解析'],
+    ['设计建筑', cfg.build_provider || general],
+    ['失败纠错', cfg.replan_provider || general, false, !cfg.allow_replan && '已关闭'],
+    ['游戏对话', chat],
+    ['访客对话', cfg.visitor_provider || chat, true, !cfg.visitor_chat && '已关闭'],
+    ['主动发言', cfg.scene_provider || chat, true, cfg.scene_calls_hour === 0 && '已关闭']
+  ]
+  const badge = $('routingMode')
+  badge.textContent = preview ? '预览中 · 保存后生效' : '已保存的分工'
+  badge.classList.toggle('warning', preview)
+  const item = (title, value, note, warn) => {
+    const details = div('routeDetails', el('strong', value))
+    if (note) details.append(el('small', note, warn ? 'warning' : ''))
+    return line(title, details)
+  }
+  $('routing').replaceChildren(
+    item('普通 QQ 聊天', 'AstrBot 当前会话'),
+    ...rows.map(([title, provider, light, disabled]) => {
+      if (disabled || cfg.max_calls_hour === 0) return item(title, disabled || '插件直调已关闭')
+      let backup = (light && cfg.routine_fallback_provider) || cfg.fallback_provider
+      if (light && backup === provider && cfg.fallback_provider) backup = cfg.fallback_provider
+      const duplicate = !!backup && backup === provider
+      const note = duplicate ? '主备相同，不会重复调用' : backup ? '备用 · ' + backup : ''
+      return item(title, provider || '跟随当前会话', note, duplicate)
+    })
+  )
+}
+
 function render () {
   const b = state.state
   renderGoals()
@@ -499,15 +541,7 @@ function render () {
   if (today?.error || today?.records > today?.reported || today?.partial) $('usage').append(el('small', today.error ? '用量存储异常，详见明细' : '今日有未完整报告的用量', 'warning'))
   if (current === 'report') loadReport()
   $('modelUsage').replaceChildren(...Object.entries(roles).map(([k, v]) => line(v, (u.calls[k] || 0) + ' 次')), line('报告用量的请求', u.reported + ' 次'), line('已报告 Token', u.tokens.toLocaleString()))
-  const general = cfg.plan_provider || '当前会话'
-  const chat = cfg.chat_provider || '当前会话'
-  $('routing').replaceChildren(...[
-    ['自主决策', cfg.autonomy_provider || general], ['任务规划', general],
-    ['待办拆解', cfg.goal_assist ? cfg.goal_provider || general : '仅本地解析'],
-    ['设计建筑', cfg.build_provider || general], ['失败纠错', cfg.allow_replan ? cfg.replan_provider || general : '已关闭'],
-    ['游戏对话', chat], ['访客对话', cfg.visitor_provider || chat], ['主动发言', cfg.scene_provider || chat],
-    ['轻量任务备用', cfg.routine_fallback_provider || cfg.fallback_provider || '未指定'], ['通用备用', cfg.fallback_provider || '未指定']
-  ].map(([key, value]) => line(key, value)))
+  renderRouting()
   $('localWork').textContent = '本次运行由本地安排了 ' + (state.local_routines || 0) + ' 次生存行动，场景未变跳过了 ' + (state.idle_skips || 0) + ' 次空闲判断。' + (cfg.worldtree_mode === 'follow' ? '世界树条目可指定游戏请求的模型。待办拆解和纠错使用这里的分工。' : '')
   const latest = u.latest || []
   $('modelResults').replaceChildren(...(latest.length ? latest.map(item => {

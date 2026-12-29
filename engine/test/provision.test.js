@@ -54,6 +54,10 @@ function oven (lab, output, mode = '') {
   const { bot, stock } = lab
   let raw = null, product = mode === 'busy' ? { name: 'gold_ingot', count: 1 } : null
   const ops = []
+  function cook () {
+    product = { name: mode === 'changed' ? 'gold_ingot' : output, count: raw.count }
+    raw = null
+  }
   const window = {
     inputItem: () => raw, outputItem: () => product, fuelItem: () => null,
     async putInput (type, _, count) {
@@ -69,8 +73,7 @@ function oven (lab, output, mode = '') {
       ops.push(['fuel', name, count])
       assert.ok(stock[name] >= count)
       stock[name] -= count
-      product = { name: mode === 'changed' ? 'gold_ingot' : output, count: raw.count }
-      raw = null
+      cook()
     },
     async takeOutput () {
       ops.push(['output', product.name, product.count])
@@ -79,7 +82,7 @@ function oven (lab, output, mode = '') {
     },
     close () { bot.currentWindow = null; ops.push(['close']) }
   }
-  return { window, ops }
+  return { window, ops, cook }
 }
 
 for (const version of ['1.20.1', '1.21.1', '1.21.11', '26.1']) {
@@ -166,6 +169,65 @@ test('smelting uses a verified unoccupied furnace and skips someone else’s out
   assert.deepEqual(free.ops,[['input','raw_iron',2],['fuel','coal',1],['output','iron_ingot',2],['close']])
   assert.equal(f.stock.iron_ingot,3)
   assert.equal(f.stock.raw_iron,3)
+})
+
+test('mixed ore batches reuse verified heat instead of gathering fuel again', async () => {
+  for (const coal of [1, 2]) {
+    const f = lab('1.21.11', { raw_iron: 2, deepslate_iron_ore: 3, coal })
+    const first = oven(f, 'iron_ingot')
+    const next = oven(f, 'iron_ingot')
+    next.window.fuel = 0.7
+    next.window.fuelSeconds = 56
+    next.window.totalProgressSeconds = 10
+    const windows = [first, next]
+    f.bot.openFurnace = async () => (f.bot.currentWindow = windows.shift().window)
+    f.bot.waitForTicks = async () => {
+      if (f.bot.currentWindow === next.window && next.window.inputItem()) next.cook()
+    }
+    await f.work.obtain('iron_ingot', 5)
+    assert.equal(f.stock.iron_ingot, 5)
+    assert.equal(f.stock.coal, coal - 1)
+    assert.deepEqual(f.gathered, [])
+    assert.equal(next.ops.filter(([op]) => op === 'fuel').length, 0)
+  }
+})
+
+test('fuel updates arriving before the window resolve are scoped and detached', async () => {
+  const f = lab('1.21.11', { raw_iron: 1 })
+  const stove = oven(f, 'iron_ingot')
+  f.bot._client = new (require('node:events').EventEmitter)()
+  f.work.usedFurnaces.add(f.station.position.toString())
+  stove.window.id = 4
+  f.bot.openFurnace = async () => {
+    for (const [windowId, value] of [[4, 1100], [8, 0]]) {
+      f.bot._client.emit('craft_progress_bar', { windowId, property: 0, value })
+    }
+    return (f.bot.currentWindow = stove.window)
+  }
+  f.bot.waitForTicks = async () => { if (stove.window.inputItem()) stove.cook() }
+  await f.work.obtain('iron_ingot', 1)
+  assert.equal(f.bot._client.listenerCount('craft_progress_bar'), 0)
+  assert.deepEqual(stove.ops, [['input', 'raw_iron', 1], ['output', 'iron_ingot', 1], ['close']])
+  f.stock.raw_iron = 1
+  f.bot.openFurnace = async () => { throw new Error('closed') }
+  await assert.rejects(f.work.obtain('iron_ingot', 2), /closed/)
+  assert.equal(f.bot._client.listenerCount('craft_progress_bar'), 0)
+})
+
+test('additional fuel is prepared when the same furnace is cold, not when a foreign one is burning', async () => {
+  const f = lab('1.20.1', { raw_iron: 9, coal: 2 })
+  const other = oven(f, 'iron_ingot')
+  other.window.fuelSeconds = 25
+  other.window.fuel = 0.3
+  const first = oven(f, 'iron_ingot')
+  const next = oven(f, 'iron_ingot')
+  const windows = [other, first, next]
+  f.bot.openFurnace = async () => (f.bot.currentWindow = windows.shift().window)
+  await f.work.obtain('iron_ingot', 9)
+  assert.deepEqual(other.ops, [['close']])
+  assert.equal(f.stock.iron_ingot, 9)
+  assert.equal(f.stock.coal, 0)
+  assert.deepEqual(f.gathered, [])
 })
 
 test('wood-only fuel reserves the actual input and never burns the target charcoal', async () => {

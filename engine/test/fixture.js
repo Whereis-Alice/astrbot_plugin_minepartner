@@ -18,6 +18,7 @@ let workshopOnly = false
 let woodland = false
 let quarry = false
 const kiln = [null, null, null]
+let heat = 0, smelting = false
 let denied = false
 const items = ['oak_log', 'oak_planks', 'glass', 'cobblestone', 'stone_bricks', 'oak_fence', 'iron_axe', 'iron_pickaxe']
 const Item = require('prismarine-item')(version)
@@ -97,13 +98,17 @@ server.on('playerJoin', client => {
         else if (change.location >= 0) kiln[change.location] = item
       }
       if (packet.slot === 2) out({ tookOutput: true })
-      if (kiln[0]?.name === 'raw_iron' && !kiln[2] && ['coal', 'charcoal', 'oak_planks'].includes(kiln[1]?.name)) {
+      if (!smelting && ['raw_iron', 'deepslate_iron_ore', 'iron_ore'].includes(kiln[0]?.name) && !kiln[2]) {
         const n = kiln[0].count
-        const fuel = kiln[1].count * (kiln[1].name === 'oak_planks' ? 1.5 : 8)
+        const fuel = heat + (kiln[1] && ['coal', 'charcoal', 'oak_planks'].includes(kiln[1].name)
+          ? kiln[1].count * (kiln[1].name === 'oak_planks' ? 1.5 : 8) : 0)
         if (fuel < n) return
-        out({ smelting: n, fuel: kiln[1].name })
+        smelting = true
+        out({ smelting: n, fuel: kiln[1]?.name || 'heat' })
         setTimeout(() => {
           if (peer !== client) return
+          smelting = false
+          heat = fuel - n
           kiln[0] = kiln[1] = null
           kiln[2] = new Item(data.itemsByName.iron_ingot.id, n)
           for (let i = 0; i < 3; i++) client.write('set_slot', { windowId: 2, stateId: 12+i, slot: i, item: Item.toNotch(kiln[i]) })
@@ -157,7 +162,14 @@ server.on('playerJoin', client => {
     if (placed.get(new Vec3(loc.x, loc.y, loc.z).toString()) === 'furnace' && version === '1.20.1') {
       out({ openedFurnace: true })
       client.write('open_window', { windowId: 2, inventoryType: 13, windowTitle: chatComponent('Furnace') })
-      return client.write('window_items', { windowId: 2, stateId: 11, items: [...kiln, ...stock.slice(9, 45)].map(i => Item.toNotch(i)), carriedItem: Item.toNotch(null) })
+      client.write('window_items', { windowId: 2, stateId: 11, items: [...kiln, ...stock.slice(9, 45)].map(i => Item.toNotch(i)), carriedItem: Item.toNotch(null) })
+      if (heat > 0) setTimeout(() => {
+        if (peer !== client) return
+        for (const [property, value] of [[1, 1600], [3, 200], [0, heat * 200]]) {
+          client.write('craft_progress_bar', { windowId: 2, property, value })
+        }
+      }, 30)
+      return
     }
     const [x,y,z] = directions[packet.direction]
     const position = new Vec3(loc.x + x,loc.y + y,loc.z + z)

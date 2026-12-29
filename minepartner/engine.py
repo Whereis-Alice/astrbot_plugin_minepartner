@@ -29,6 +29,7 @@ class Engine:
         self.on_reset: Callable[[dict], None] | None = None
         self.on_progress: Callable[[dict], None] | None = None
         self.on_chat: Callable[[dict], None] | None = None
+        self.on_task_event: Callable[[str, dict], None] | None = None
         self.proc: asyncio.subprocess.Process | None = None
         self.request_id = 0
         self.waiting: dict[int, asyncio.Future] = {}
@@ -139,9 +140,12 @@ class Engine:
                 try:
                     await self.receive(event, data)
                 except Exception as exc:  # noqa: BLE001 - keep the lifecycle reader alive.
-                    self.reason = "处理游戏事件失败 · " + type(exc).__name__
-                    if self.on_event:
-                        self.on_event("error", self.reason)
+                    self.event_error(exc)
+
+    def event_error(self, exc: Exception) -> None:
+        self.reason = "处理游戏事件失败 · " + type(exc).__name__
+        if self.on_event:
+            self.on_event("error", self.reason)
 
     def enqueue(self, event: str, data: dict) -> None:
         # Bound ambient traffic at admission. Never evict an earlier result
@@ -334,6 +338,13 @@ class Engine:
             # Classify synchronously before any bounded conversation queue. A
             # verified stop must be routable even if ordinary chat is saturated.
             self.on_chat(data)
+        elif self.on_task_event and (event == "result" or (event == "notice" and data.get("id"))):
+            # Commit terminal state on the reader's turn. An immediately following
+            # disconnect must not discard a result or its preceding task notices.
+            try:
+                self.on_task_event(event, data)
+            except Exception as exc:  # noqa: BLE001 - keep the transport alive.
+                self.event_error(exc)
         elif event in ("chat", "result", "notice", "reaction"):
             self.enqueue(event, data)
 

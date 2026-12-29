@@ -4,7 +4,7 @@ const { Movements, pathfinder } = require('mineflayer-pathfinder')
 const { Vec3 } = require('vec3')
 const { AIR, DANGER, SENSITIVE, clearRay, eyeOf, ensure } = require('./safety')
 const { harvestTool, liveMiningTime } = require('./equipment')
-const { canClear, canScaffold, cheap, isOrdinary, recordPlacement, terrainAt } = require('./terrain')
+const { canClear, canScaffold, cheap, digRisk, isOrdinary, recordPlacement, terrainAt } = require('./terrain')
 
 const entrance = /(?:^|_)(?:door|fence_gate)$/
 const protectedDoor = /(?:^|_)(?:door|trapdoor|fence_gate)$/
@@ -153,6 +153,8 @@ function travelPlugin (bot) {
       const live = bot.blockAt(block.position, false)
       ensure(pf.goal && pf.isMining() && live && live.stateId === block.stateId &&
         pf.movements instanceof SafeMovements && pf.movements.safeToBreak(live), '目标方块已变化')
+      const risk = digRisk(bot, live)
+      ensure(!risk, risk)
       bot.emit('minepartnerRouteEdit', '寻路破障 · ' + live.name)
       return bot.dig(live, ...args)
     },

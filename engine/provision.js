@@ -232,7 +232,7 @@ class Provision {
     }
     ensure(p && allowed(p), '附近没有可安全放置设施的空地，已保留 ' + name)
     checkPoint(b, cfg, xyz(p))
-    await s.place(p, name)
+    await s.place(p, name, null, { base: p.y, height: 2, bridge: false })
     const block = inspect(b, p)
     ensure(block?.name === name, '服务端没有确认放置 ' + name)
     this.stations.set(name, p)
@@ -261,6 +261,16 @@ class Provision {
       }
       let amount = Math.min(count, quantity(b, input))
       let fuel = fuelFor(inventory(b), amount, input, item)
+      if (!fuel && this.usedFurnaces.has(place)) {
+        // A second raw material (e.g. deep ore after raw iron) can use the
+        // remaining burn. Check before walking away to cut another tree.
+        const result = await this.tryFurnace(block, input, null, item, amount)
+        if (result === 'done') return
+        if (result === 'busy') {
+          ensure(skipped.size < 4, '炉子已被占用')
+          continue
+        }
+      }
       if (!fuel) {
         // Smelt a smaller batch if a mix of planks would not fit in one slot.
         const partial = fuelFor(inventory(b), 1, input, item)
@@ -280,25 +290,55 @@ class Provision {
           fuel = fuelFor(inventory(b), amount, input, item)
         }
       }
-      await s.reach(block)
-      s.check()
-      ensure(fuel && quantity(b, input) >= amount && quantity(b, fuel.name) >= fuel.cost, '缺少可用燃料或原料')
-      ensure(inspect(b, block.position)?.name === 'furnace', '原定熔炉已变化')
-      const window = await s.wait(b.openFurnace(block))
-      try {
-        await s.wait(b.waitForTicks(2), 4000)
-        ensure(b.currentWindow === window, '熔炉窗口已关闭')
-        if (window.inputItem() || window.outputItem() || window.fuelItem() ||
-            (!this.usedFurnaces.has(place) && window.fuel > 0)) {
-          ensure(skipped.size < 4, '炉子已被占用')
-          continue
-        }
-        await this.fire(window, block, input, fuel, item, amount)
-        this.usedFurnaces.add(place)
-        return
-      } finally {
-        if (b.currentWindow === window) window.close()
+      ensure(fuel, '缺少可用燃料或原料')
+      if (await this.tryFurnace(block, input, fuel, item, amount) === 'done') return
+      ensure(skipped.size < 4, '炉子已被占用')
+    }
+  }
+
+  async tryFurnace (block, input, fuel, item, amount) {
+    const { s, b } = this
+    const place = block.position.toString()
+    await s.reach(block)
+    s.check()
+    ensure(quantity(b, input) >= amount && (!fuel || quantity(b, fuel.name) >= fuel.cost), '缺少可用燃料或原料')
+    ensure(inspect(b, block.position)?.name === 'furnace', '原定熔炉已变化')
+    // Fuel may arrive in the same packet burst as window_items, before
+    // Mineflayer has attached its window listener, or before total fuel.
+    const properties = new Map()
+    const observe = ({ windowId, property, value }) => {
+      if ((property !== 0 && property !== 3) || !Number.isSafeInteger(value) || value < 0) return
+      if (!properties.has(windowId)) properties.set(windowId, {})
+      properties.get(windowId)[property] = value
+    }
+    b._client?.on('craft_progress_bar', observe)
+    let window
+    try {
+      window = await s.wait(b.openFurnace(block))
+      await s.wait(b.waitForTicks(2), 4000)
+      if (b._client && window.fuelSeconds == null && properties.get(window.id)?.[0] == null) {
+        await s.wait(b.waitForTicks(4), 4000)
       }
+      ensure(b.currentWindow === window, '熔炉窗口已关闭')
+      const ticks = properties.get(window.id)
+      const heat = ticks?.[0] != null ? ticks[0] / 20 : window.fuelSeconds
+      const ours = this.usedFurnaces.has(place)
+      if (window.inputItem() || window.outputItem() || window.fuelItem() ||
+          (!ours && (window.fuel > 0 || heat > 0))) return 'busy'
+      // Leave time for inventory packets. Only trust heat reported by the
+      // currently open, empty furnace we actually used during this task.
+      const seconds = Math.max(10, window.totalProgressSeconds || 0, (ticks?.[3] || 0) / 20)
+      const hot = ours && Number.isFinite(heat) ? Math.floor((heat - 1.5) / seconds) : 0
+      if (hot > 0) {
+        amount = Math.min(hot, amount)
+        fuel = null
+      } else if (!fuel) return 'cold'
+      await this.fire(window, block, input, fuel, item, amount)
+      this.usedFurnaces.add(place)
+      return 'done'
+    } finally {
+      b._client?.off('craft_progress_bar', observe)
+      if (window && b.currentWindow === window) window.close()
     }
   }
 
@@ -311,17 +351,17 @@ class Provision {
       const raw = window.inputItem()
       const burning = window.fuelItem()
       ensure((!raw || (raw.name === input && raw.count <= count)) &&
-        (!burning || (burning.name === fuel.name && burning.count <= fuel.cost)) &&
+        (!burning || (fuel && burning.name === fuel.name && burning.count <= fuel.cost)) &&
         (!output || (output.name === item && output.count <= count)), '熔炉内容已变化，未取出未知物品')
       return output?.count || 0
     }
     const before = quantity(b, item)
     ensure(!current() && !window.inputItem() && !window.fuelItem(), '炉子已被占用')
     ensure(canFit(b, item, count) || b.inventory.items().some(i => (i.name === input && i.count <= count) ||
-      (i.name === fuel.name && i.count <= fuel.cost)), '背包空间不足，无法收取烧炼产物')
+      (fuel && i.name === fuel.name && i.count <= fuel.cost)), '背包空间不足，无法收取烧炼产物')
     await s.wait(window.putInput(b.registry.itemsByName[input].id, null, count))
     ensure(!current() && window.inputItem()?.count === count && !window.fuelItem(), '熔炉内容已变化')
-    await s.wait(window.putFuel(b.registry.itemsByName[fuel.name].id, null, fuel.cost))
+    if (fuel) await s.wait(window.putFuel(b.registry.itemsByName[fuel.name].id, null, fuel.cost))
     let last = -1, deadline = 0
     for (;;) {
       const done = current()

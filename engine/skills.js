@@ -10,7 +10,7 @@ const { harvestTool, sameStack } = require('./equipment')
 const { obtain, supply, canFit } = require('./provision')
 const { blueprint, survey } = require('./blueprints')
 const { watchDelivery } = require('./delivery')
-const { canClear, intersects, nearStructure, openGround, recordPlacement, resource, terrainAt } = require('./terrain')
+const { buildingSite, canClear, digRisk, intersects, nearStructure, openGround, recordPlacement, resource, terrainAt } = require('./terrain')
 const { inventory, optionsFor, demand, supplies, craftPlan, planBench, freeBenchSite, treeLogs, plankPlan } = require('./workshop')
 
 const EDIBLE = ('cooked_beef cooked_porkchop golden_carrot cooked_mutton cooked_chicken cooked_salmon ' +
@@ -66,6 +66,7 @@ function focus (bot, cfg, args) {
 // inbound server update as well. A sequence acknowledgement alone says nothing
 // about a protection plugin accepting the edit. Stop the batch if unsure.
 class DigUnconfirmed extends Error {}
+class SiteChanged extends Error {}
 function watchDig (bot, pos) {
   let resolve, confirmed = false
   const answer = new Promise(done => { resolve = done })
@@ -320,7 +321,7 @@ class Skills {
       const tool = harvestTool(bot, obs, { travel: true })
       if (tool && !sameStack(tool, bot.heldItem)) await this.wait(bot.equip(tool, 'hand'))
       const live = bot.blockAt(hit.position)
-      if (live?.name !== obs.name || live.stateId !== obs.stateId || !bot.canDigBlock(live) || !canClear(bot, live)) break
+      if (live?.name !== obs.name || live.stateId !== obs.stateId || !bot.canDigBlock(live) || !canClear(bot, live) || digRisk(bot, live)) break
       try { await this.wait(bot.dig(live, true), 4000) } catch { break }
     }
   }
@@ -370,16 +371,8 @@ class Skills {
     ensure(eligible(block), '看起来像建筑或设施，请指定要拆除的目标')
     const b = await this.reach(block)
     const pos = b.position
-    ensure(!bot.entity.position.floored().offset(0, -1, 0).equals(pos), '不能挖脚下支撑')
-    for (const d of sides) {
-      const adj = bot.blockAt(pos.plus(d))
-      ensure(adj && !DANGER.has(adj.name) && adj.name !== 'water', '附近有流体或风险方块')
-      if (d === up) {
-        const sameDoor = ordered && adj.name === b.name && b.name.endsWith('_door')
-        ensure(!/sand$|gravel|concrete_powder|anvil/.test(adj.name) &&
-          (sameDoor || !SENSITIVE.test(adj.name)), '上方有落沙或受保护的方块')
-      }
-    }
+    const risk = digRisk(bot, b, ordered)
+    ensure(!risk, risk)
     this.check()
     const tool = harvestTool(bot, b, { requested, ordered })
     if (tool && !sameStack(tool, bot.heldItem)) await this.wait(bot.equip(tool, 'hand'))
@@ -391,6 +384,8 @@ class Skills {
     if (isDoor(live.name)) ensure(pair(bot, live) && inspect(bot, pos), '原来的门已变化或被遮挡')
     if (tree) ensure(underCanopy(bot, inspect(bot, pos)), '靠近后看不到匹配树冠，已停手')
     ensure(eligible(live), '看起来像建筑或设施，请指定要拆除的目标')
+    const currentRisk = digRisk(bot, live, ordered)
+    ensure(!currentRisk, currentRisk)
     this.owner.logTool?.(ordered ? '指定拆除' : '采掘工具', live.name)
     const receipt = watchDig(bot, pos)
     try {
@@ -580,7 +575,21 @@ class Skills {
     return '已拆除指定范围内 ' + done + ' 块'
   }
 
-  async jumpPlace (pos, name, goal) {
+  checkPlacement (pos, site) {
+    const b = this.bot
+    ensure(AIR.has(b.blockAt(pos, false)?.name), '放置前目标已变化')
+    ensure(!intersects(b, pos), '放置位置有玩家或生物')
+    if (site) {
+      const foot = new Vec3(pos.x, site.base, pos.z)
+      if (!buildingSite(b, foot, terrainAt(b), site.height, site.bridge, this.job.id)) {
+        throw new SiteChanged('工地周围出现建筑或地基变化，已暂停施工')
+      }
+    } else if (this.job.autonomous && !['build', 'design'].includes(this.job.actions[this.job.index].op)) {
+      ensure(openGround(b, pos, terrainAt(b), this.job.id), '未找到能避开建筑和通道的空地')
+    }
+  }
+
+  async jumpPlace (pos, name, goal, site) {
     // For the tops of low, isolated pillars, aim while jumping from a safe
     // adjacent cell. Never place a block through our own collision box.
     const b = this.bot
@@ -611,7 +620,7 @@ class Skills {
         const face = goal.getFaceAndRef(here.offset(0, 1.6, 0))
         if (!face || !AIR.has(b.blockAt(pos)?.name)) break
         b.setControlState('jump', false)
-        ensure(!intersects(b, pos), '放置位置有玩家或生物')
+        this.checkPlacement(pos, site)
         await this.wait(b.placeBlock(b.blockAt(face.ref), face.face.scaled(-1)), 6500)
         if (b.blockAt(pos)?.name === name) recordPlacement(b, pos, name, false, this.job.id)
         await this.wait(b.waitForTicks(8))
@@ -621,7 +630,7 @@ class Skills {
     return false
   }
 
-  async place (pos, name, floorY = null) {
+  async place (pos, name, floorY = null, site = null) {
     const b = this.bot
     ensure(this.cfg.allow_build && b.registry.blocksByName[name] && !FORBIDDEN.test(name), '不能放置 ' + name)
     checkPoint(b, this.cfg, tuple(pos))
@@ -641,7 +650,7 @@ class Skills {
       return goal.getFaceAndRef(here.offset(0, 1.6, 0))
     }
     let face = faceFromHere()
-    if (!face && floorY != null && pos.y === floorY + 2 && await this.jumpPlace(pos, name, goal)) return
+    if (!face && floorY != null && pos.y === floorY + 2 && await this.jumpPlace(pos, name, goal, site)) return
     const excluded = new Set()
     const valid = goal.isEnd.bind(goal)
     goal.isEnd = node => valid(node) && !excluded.has([node.x,node.y,node.z].join(','))
@@ -657,11 +666,8 @@ class Skills {
     await this.equip(name, 'hand', true)
     this.check()
     const ref = b.blockAt(face.ref)
-    ensure(ref && AIR.has(b.blockAt(pos)?.name), '放置前目标已变化')
-    ensure(!intersects(b, pos), '放置位置有玩家或生物')
-    if (this.job.autonomous && !['build', 'design'].includes(this.job.actions[this.job.index].op)) {
-      ensure(openGround(b, pos, terrainAt(b), this.job.id), '未找到能避开建筑和通道的空地')
-    }
+    ensure(ref, '放置前目标已变化')
+    this.checkPlacement(pos, site)
     b.setControlState('sneak', true)
     try {
       await this.wait(b.placeBlock(ref, face.face.scaled(-1)), 6500)
@@ -674,6 +680,8 @@ class Skills {
     ensure(this.cfg.allow_build, '建造已关闭')
     const plan = survey(this.bot, this.cfg, { ...s, autonomous: !!this.job.autonomous })
     const { todo, origin, missing, total } = plan
+    const site = (!s.pos || this.job.autonomous)
+      ? { base: origin.y, height: plan.size[1], bridge: s.name === 'bridge' } : null
     s.pos = tuple(origin)
     this.owner.state()
     ensure(!Object.keys(missing).length, '缺少材料 ' + JSON.stringify(missing))
@@ -688,13 +696,14 @@ class Skills {
       this.check()
       const { pos, item, descend } = todo.shift()
       try {
-        await this.place(pos, item, floorOnly ? origin.y : null)
+        await this.place(pos, item, floorOnly ? origin.y : null, site)
         done++
         skipped = 0
         this.owner.progress(done, total, '起点 ' + origin)
       } catch (e) {
         this.check()
         reason = readable(e)
+        if (e instanceof SiteChanged) throw new Error('施工停在 ' + done + '/' + total + '，起点 ' + origin + '，' + reason)
         const tries = (attempts.get(pos.toString()) || 0) + 1
         attempts.set(pos.toString(), tries)
         if (tries < 3 && !reason.includes('支撑')) todo.unshift({ pos, item, descend })

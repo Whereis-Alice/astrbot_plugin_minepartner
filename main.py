@@ -335,7 +335,7 @@ class MinePartner(Star):
             return
         event.set_extra(MIRROR, None)
         turn = event.get_extra(TOOL)
-        if isinstance(turn, Turn) and (turn.spoken or turn.proposed):
+        if isinstance(turn, Turn) and (turn.spoken or turn.proposed or turn.personal):
             return
         room = self.service.rooms.active(peer.room)
         text = clean(result.get_plain_text(), 160)

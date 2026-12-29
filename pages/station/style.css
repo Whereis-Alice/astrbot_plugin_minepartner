@@ -99,7 +99,7 @@ main{padding:26px 0 12px}h1,h2,h3,p,ol{margin:0}h1{font-size:26px;font-weight:75
 @media(max-width:660px){.goalColumns aside{display:flex;align-items:stretch}.goalHeader{gap:14px}nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px}nav button{padding:6px 2px;justify-content:center;gap:4px}nav button:last-child{grid-column:auto}#goals button.compact{min-height:36px}}
 @media(max-width:480px){.goalButtons{grid-column:1/-1}#goals button.compact{padding:6px 9px}.goalRow{gap:12px 9px}#goalLive{padding:13px}nav button{font-size:12px}#goalCount{padding:0 4px}}
 
-#routing .line{align-items:start;font-size:13px}#routing span{flex-shrink:0;color:var(--muted)}#routing strong{text-align:right;min-width:0}
+#routing .line{align-items:start;font-size:13px}#routing span{flex-shrink:0;color:var(--muted)}#routing .routeDetails{text-align:right;min-width:0;overflow-wrap:anywhere}#routing small{margin-top:3px;font-size:12px}#routingMode{font-weight:650}
 #localWork,.historyPrivacy,.historyHeader p{font-size:13px;margin-bottom:0}.historyHeader p{margin-top:4px}
 #history{font-variant-numeric:tabular-nums}.historyPanel,#historyStatus{margin-bottom:16px}
 .historyControls,#historyExtra{display:grid;gap:10px;align-items:center;grid-template-columns:minmax(185px,1fr) repeat(3,minmax(108px,auto)) auto auto}

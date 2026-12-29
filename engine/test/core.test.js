@@ -41,6 +41,20 @@ function setup () {
 }
 const settle = () => new Promise(resolve=>setImmediate(resolve))
 
+test('an unobserved handover remains visible after a later action succeeds', async t => {
+  const { c, hist } = setup()
+  t.mock.method(Skills.prototype, 'perform', async function (step) {
+    if (step.op === 'give') this.job.proof = { op: 'give', count: 0 }
+    return 'ok'
+  })
+  c.start({ id: 'combo', actions: [{ op: 'give', player: 'Alex', item: 'bread', count: 1 }, { op: 'wave' }] })
+  await settle()
+  const results = hist.filter(([k]) => k === 'result')
+  assert.equal(results.length, 1)
+  assert.equal(results[0][1].unconfirmed, 0)
+  assert.equal(results[0][1].index, 1)
+})
+
 function forest () {
   const { bot, c, items } = setup()
   const blocks = new Map(), dug = []
@@ -88,6 +102,23 @@ test('autonomy cannot borrow a demolition order, and a changed target is recheck
   bot.equip = async () => put(p, 'oak_planks')
   await assert.rejects(skills.dig(wall, { ordered: true }), /已变化/)
   assert.deepEqual(dug, [])
+})
+
+test('the original block still needs safe footing and dry neighbors after equipping', async () => {
+  for (const risk of ['player', 'lava', 'waterlogged', 'gravel']) {
+    const { bot, skills, put, dug } = forest()
+    const p = point(2)
+    const wall = put(p, 'glass')
+    bot.inventory.items = () => [{ type: 3, name: 'diamond_pickaxe', enchants: [{ name: 'silk_touch', lvl: 1 }] }]
+    bot.equip = async () => {
+      if (risk === 'player') bot.entities[2] = { position: p.offset(0.5, 1, 0.5), type: 'player' }
+      if (risk === 'lava') put(p.offset(0, -1, 0), 'lava')
+      if (risk === 'waterlogged') put(p.offset(1, 0, 0), 'oak_slab', { waterlogged: true })
+      if (risk === 'gravel') put(p.offset(0, 1, 0), 'gravel')
+    }
+    await assert.rejects(skills.dig(wall, { ordered: true }), /玩家|流体|落沙/)
+    assert.deepEqual(dug, [])
+  }
 })
 
 test('explicit dismantling honors the material and never expands its initial selection', async () => {
