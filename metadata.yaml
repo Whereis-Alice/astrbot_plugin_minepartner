@@ -1,8 +1,8 @@
 name: astrbot_plugin_minepartner
 display_name: 方块旅伴 · MinePartner
-desc: 让 AstrBot 带着当前人设进入 Minecraft Java 版。QQ 与游戏互通，服内玩家可以直接对话。支持自然语言调用 11 个工具、多服切换、目标驱动的自由生存、跟随护卫、地形识别、指定拆除、合成、建造和 Token 用量统计。
+desc: 让 AstrBot 带着当前人设进入 Minecraft Java 版。QQ 与游戏互通，服内玩家可以直接对话。支持自然语言调用 11 个工具、多服切换、目标驱动的自由生存、跟随护卫、智能选武器工具、换位搜索、自动装门、指定拆除、合成、建造和 Token 用量统计。
 short_desc: 让 QQ 里的伙伴陪你探索、战斗和盖房子
-version: v1.4.0
+version: v1.5.0
 author: Whereis-Alice
 repo: https://github.com/Whereis-Alice/astrbot_plugin_minepartner
 astrbot_version: ">=4.30.5,<5"

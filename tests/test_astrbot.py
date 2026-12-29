@@ -223,6 +223,25 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(svc.job.actions[0]["ordered"])
         self.assertNotIn("ordered", svc.job.actions[1])
 
+    async def test_qq_native_search_build_and_dismantle_without_coordinates(self):
+        svc = self.plugin.service
+        for msg, tool, action, op in (
+            ("帮我找一下工作台", self.m.ACTION, "seek crafting_table", "seek"),
+            ("爱丽丝，做门安好", self.m.BUILD, "door", "door"),
+            ("爱丽丝，把你前面这个门拆了", self.m.GATHER, "dig front_door", "dig"),
+        ):
+            event = self.event(msg)
+            self.approve(event, bind=not svc.rooms.link(self.m.Peer.of(event)))
+            req = self.request(event)
+            await self.plugin.extend_request(event, req)
+            svc.engine.rpc.return_value = {"name": "oak_door", "pos": [2, 64, 3]}
+            result = await self.invoke(req.func_tool.get_tool(tool), event, action=action)
+            self.assertIn("已安排", result)
+            self.assertEqual(svc.job.actions[0]["op"], op)
+        self.assertEqual(svc.job.actions[0]["pos"], [2, 64, 3])
+        self.assertTrue(svc.job.actions[0]["frontDoor"])
+        self.assertTrue(svc.job.actions[0]["ordered"])
+
     async def test_session_mode_and_unlimited_tool_queries(self):
         event = self.event("自己去生存吧，先看看背包")
         self.approve(event)

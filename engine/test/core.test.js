@@ -84,7 +84,7 @@ test('autonomy cannot borrow a demolition order, and a changed target is recheck
   await assert.rejects(skills.collect({ item: 'glass', count: 1, ordered: true }), /建筑/)
   await assert.rejects(skills.dig(wall, { ordered: true }), /建筑/)
   c.job.autonomous = false
-  bot.pathfinder.bestHarvestTool = () => ({})
+  bot.inventory.items = () => [{ type: 3, name: 'diamond_pickaxe', enchants: [{ name: 'silk_touch', lvl: 1 }] }]
   bot.equip = async () => put(p, 'oak_planks')
   await assert.rejects(skills.dig(wall, { ordered: true }), /已变化/)
   assert.deepEqual(dug, [])

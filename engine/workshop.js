@@ -147,7 +147,7 @@ function freeBenchSite (bot, pos) {
     return d.y < 1 && d.y + (e.height || 1.8) > 0 && Math.abs(d.x - 0.5) < radius + 0.5 && Math.abs(d.z - 0.5) < radius + 0.5
   })
 }
-function planBench (bot, item, count, autonomous = false) {
+function planBench (bot, item, count, autonomous = false, doorSite = null) {
   const carried = (inventory(bot).crafting_table || 0) > 0
   const bench = carried ? null : demand(bot, { crafting_table: 1 }, true).estimate
   if (!carried && (!bench || bench.steps.some(s => s.recipe.requiresTable))) return null
@@ -159,7 +159,8 @@ function planBench (bot, item, count, autonomous = false) {
   for (const [k, v] of Object.entries(result.costs)) missing[k] = (missing[k] || 0) + v
   const base = bot.entity.position.floored()
   const site = [[2, 0], [-2, 0], [0, 2], [0, -2], [1, 1], [-1, 1], [1, -1], [-1, -1]]
-    .map(([x, z]) => base.offset(x, 0, z)).find(p => freeBenchSite(bot, p) && (!autonomous || openGround(bot, p)))
+    .map(([x, z]) => base.offset(x, 0, z)).find(p => (!doorSite || p.distanceTo(doorSite.p) > 1.5) &&
+      freeBenchSite(bot, p) && (!autonomous || openGround(bot, p)))
   return { carried, missing, site, before: bench?.steps || [], after: result.steps }
 }
 function craftPlan (bot, item, count, chain = true, allowBuild = false, autonomous = false) {

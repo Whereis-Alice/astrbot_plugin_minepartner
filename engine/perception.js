@@ -5,7 +5,7 @@ const { Vec3 } = require('vec3')
 const { clearRay, eyeOf, ITEM, ensure } = require('./safety')
 const books = new WeakMap()
 const lifetime = 20 * 60 * 1000
-const useful = /(?:_ore|_log|_bed|_stem)$|^(?:crafting_table|furnace|blast_furnace|smoker|chest|barrel|ender_chest|anvil|enchanting_table|nether_portal|ancient_debris|lava|water|wheat|carrots|potatoes|beetroots)$/
+const useful = /(?:_ore|_log|_bed|_stem|_door)$|^(?:crafting_table|furnace|blast_furnace|smoker|chest|barrel|ender_chest|anvil|enchanting_table|nether_portal|ancient_debris|lava|water|wheat|carrots|potatoes|beetroots)$/
 
 function resetSight (bot) { books.delete(bot) }
 function book (bot) {

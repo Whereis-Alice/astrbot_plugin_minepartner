@@ -327,7 +327,7 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         await wait_for(lambda: engine.state.get("inventory", {}).get("iron_axe"))
         await service.qq(group, "/mp 砍1根橡木原木", "mine")
         await wait_for(lambda: service.job is None, 20)
-        self.assertIn({"dug": "(8, 64, 7)"}, self.packets, str(service.notes))
+        self.assertIn({"dug": "(8, 64, 7)", "tool": "iron_axe"}, self.packets, str(service.notes))
         await self._inject("player", "MinePartner，保护我")
         await wait_for(lambda: (engine.state.get("escort") or {}).get("mode") == "guard")
         await wait_for(lambda: any("moved" in p for p in self.packets))
@@ -418,7 +418,7 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         await wait_for(lambda: any("refused" in p for p in self.packets), 10)
         await wait_for(lambda: service.job is None, 10)
         await wait_for(lambda: any("未确认采掘" in c.args[1] for c in send.await_args_list))
-        self.assertNotIn({"dug": "(8, 64, 4)"}, self.packets)
+        self.assertNotIn("(8, 64, 4)", [p.get("dug") for p in self.packets])
         ctx.llm_generate.assert_not_called()
 
     async def test_ambient_dusk_and_reply_without_follow_or_player_prompt(self):
@@ -960,6 +960,121 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual([p["put"] for p in self.packets if "put" in p], ["crafting_table"])
         self.assertEqual((await engine.rpc("query", op="inventory")).get("wooden_pickaxe"), 1)
+
+    async def test_door_without_coordinates_from_logs_to_confirmed_removal(self):
+        e = await self.laboratory("1.20.1")
+        await self._inject("logs", "3")
+        for y in (64, 65, 66):
+            for x in (7, 9):
+                await self._inject("resource", f"oak_planks {x} {y} 8")
+        await self._inject("resource", "oak_planks 8 66 8")
+        await asyncio.sleep(0.3)
+        view = await e.rpc("query", op="observe")
+        self.assertEqual(view.get("doorway"), [8, 64, 8], view)
+        await e.rpc("action", id="install", actions=[{"op": "door"}])
+        result = await wait_for(lambda: self.result_for("install"), 40)
+        self.assertTrue(result["ok"], (result, self.packets))
+        self.assertEqual([p["put"] for p in self.packets if "put" in p], ["crafting_table", "oak_door"])
+        self.assertIn({"produced": "oak_door", "count": 3}, self.packets)
+        self.assertEqual((await e.rpc("query", op="inventory")).get("oak_door"), 2)
+        target = await e.rpc("query", op="front_door")
+        self.assertEqual(target, {"name": "oak_door", "pos": [8, 64, 8]})
+        with self.assertRaises(Refused):
+            await e.rpc("query", op="front_door", item="iron_door")
+        await e.rpc(
+            "action",
+            id="remove",
+            actions=[
+                {
+                    "op": "dig",
+                    "ordered": True,
+                    "frontDoor": True,
+                    "item": target["name"],
+                    "pos": target["pos"],
+                }
+            ],
+        )
+        result = await wait_for(lambda: self.result_for("remove"), 15)
+        self.assertTrue(result["ok"], (result, self.packets))
+        self.assertEqual([p["dug"] for p in self.packets if "dug" in p], ["(8, 64, 8)"])
+        with self.assertRaises(Refused):
+            await e.rpc("query", op="front_door")
+
+    async def test_survival_door_gathers_wood_without_taking_the_house(self):
+        e = await self.laboratory("1.20.1")
+        await self._inject("forest", "")
+        for y in (64, 65, 66):
+            for x in (7, 9):
+                await self._inject("resource", f"oak_log {x} {y} 8")
+        await self._inject("resource", "oak_planks 8 66 8")
+        for x, z in [(5, 5), (10, 3), (7, 2)]:
+            await self._inject("resource", f"oak_log {x} 64 {z}")
+            await self._inject("resource", f"oak_leaves {x} 65 {z}")
+        await asyncio.sleep(0.3)
+        await e.rpc("action", id="empty", actions=[{"op": "door"}])
+        result = await wait_for(lambda: self.result_for("empty"), 55)
+        self.assertTrue(result["ok"], (result, self.packets[-15:]))
+        self.assertEqual(
+            {p["dug"] for p in self.packets if "dug" in p}, {"(5, 64, 5)", "(10, 64, 3)", "(7, 64, 2)"}
+        )
+        self.assertEqual([p["put"] for p in self.packets if "put" in p], ["crafting_table", "oak_door"])
+        self.assertEqual((await e.rpc("query", op="front_door"))["pos"], [8, 64, 8])
+
+    async def test_seek_repositions_for_hidden_bench_without_digging(self):
+        e = await self.laboratory("1.20.1")
+        await self._inject("route", "")
+        await self._inject("resource", "crafting_table 12 64 5")
+        for y in (64, 65, 66):
+            await self._inject("resource", f"oak_planks 10 {y} 5")
+        await asyncio.sleep(0.3)
+        with self.assertRaises(Refused):
+            await e.rpc("query", op="find", item="crafting_table")
+        await e.rpc(
+            "action", id="discover", autonomous=True, actions=[{"op": "seek", "item": "crafting_table"}]
+        )
+        result = await wait_for(lambda: self.result_for("discover"), 36)
+        self.assertTrue(result["ok"], (result, self.packets[-4:]))
+        self.assertEqual(await e.rpc("query", op="find", item="crafting_table"), [12, 64, 5])
+        self.assertTrue(any("step" in p for p in self.packets))
+        self.assertFalse(any("attemptedDig" in p for p in self.packets))
+
+    async def _fight_with_inventory(self, version):
+        e = await self.laboratory(version)
+        await self._inject(
+            "kit", "diamond_sword netherite_axe diamond_sword:smite:5 diamond_sword:bane_of_arthropods:5"
+        )
+        await asyncio.sleep(0.2)
+        await self._inject("mob", "zombie 10.5 5.5")
+        packet = await wait_for(lambda: next((p for p in self.packets if "attack" in p), None), 6)
+        self.assertEqual(packet["slot"], 2, packet)
+        await self._inject("clearMob", "")
+        await asyncio.sleep(0.2)
+        await self._inject("mob", "spider 10.5 5.5")
+        await wait_for(lambda: any(p.get("slot") == 3 for p in self.packets), 6)
+        await self._inject("clearMob", "")
+        await self._inject("kit", "wooden_sword netherite_axe")
+        await asyncio.sleep(0.2)
+        await self._inject("mob", "zombie 10.5 5.5")
+        await wait_for(lambda: any(p.get("weapon") == "netherite_axe" for p in self.packets), 6)
+        self.assertTrue(e.online)
+
+    async def test_defence_selects_live_inventory_1201(self):
+        await self._fight_with_inventory("1.20.1")
+
+    async def test_defence_selects_live_inventory_12111(self):
+        await self._fight_with_inventory("1.21.11")
+
+    async def test_collect_selects_fortune_pick_instead_of_fast_silk_touch(self):
+        e = await self.laboratory("1.20.1")
+        await self._inject(
+            "kit", "golden_pickaxe:efficiency:5 diamond_pickaxe:silk_touch:1 iron_pickaxe:fortune:3"
+        )
+        await self._inject("resource", "diamond_ore 10 64 5")
+        await asyncio.sleep(0.2)
+        await e.rpc("action", id="collect", actions=[{"op": "collect", "item": "diamond", "count": 1}])
+        result = await wait_for(lambda: self.result_for("collect"), 16)
+        self.assertTrue(result["ok"], (result, self.packets))
+        self.assertIn({"dug": "(10, 64, 5)", "tool": "iron_pickaxe"}, self.packets)
 
     async def test_melee_behind_cover_and_death(self):
         e = await self.laboratory(auto_defend=False)

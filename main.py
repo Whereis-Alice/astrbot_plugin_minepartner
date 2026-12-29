@@ -217,7 +217,7 @@ class MinePartner(Star):
         """Minecraft 移动、表情或跨工具组合。例 come -> give bread 2 -> follow。每步都需对应工具授权。
 
         Args:
-            action(string): follow/come/look/wave [玩家]，默认本人。go/face x y z、return 地标、revisit 方块、wait 秒、jump/sleep/wake/ride/dismount/dance/stay/stop。
+            action(string): follow/come/look/wave [玩家]，默认本人。go/face x y z、return 地标、seek 方块ID/logs/bed/door 自动寻找并走近、revisit 方块、wait 秒、jump/sleep/wake/ride/dismount/dance/stay/stop。
         """
         return await self._tool(event, ACTION, action)
 
@@ -244,7 +244,7 @@ class MinePartner(Star):
         """Minecraft 采掘与农作。
 
         Args:
-            action(string): collect 方块ID 数量，泛指木材用 collect logs 3。tend 收割补种。明确拆除时 dig x y z 或 dig target 拆玩家指的一块。指定范围用 dig x1 y1 z1 x2 y2 z2 [方块ID]。
+            action(string): collect 方块ID 数量，泛指木材用 collect logs 3。tend 收割补种。明确拆旅伴正前方的门用 dig front_door，其他拆除用 dig x y z 或 dig target 拆玩家指的一块。指定范围用 dig x1 y1 z1 x2 y2 z2 [方块ID]。
         """
         return await self._tool(event, GATHER, action)
 
@@ -271,7 +271,7 @@ class MinePartner(Star):
         """Minecraft 建造。核实材料和位置，得到施工请求再提交。
 
         Args:
-            action(string): place 方块 x y z 或 prepare 名称 -> build 名称 [x y z]，可单步。名称 cabin/bridge/camp/tower/pavilion/wall。续建 resume。自定义用 design 后接 JSON，例 {"palette":{"A":"oak_planks"},"layers":[["AA"],["A."]]}，自下而上，pos 可选。
+            action(string): door [门ID] 自己找门洞、备料安装，无需坐标。place 方块 x y z 或 prepare 名称 -> build 名称 [x y z]，可单步。名称 cabin/bridge/camp/tower/pavilion/wall。续建 resume。自定义用 design 后接 JSON，例 {"palette":{"A":"oak_planks"},"layers":[["AA"],["A."]]}，自下而上，pos 可选。
         """
         return await self._tool(event, BUILD, action)
 

@@ -4,6 +4,9 @@ const { inspect, findSeen, recall } = require('./perception')
 const { Vec3 } = require('vec3')
 const { goals: G } = require('mineflayer-pathfinder')
 const { AIR, DANGER, HOSTILE, FORBIDDEN, SENSITIVE, ITEM, checkPoint, ensure, findPlayer, uuidOf, visible, runCommand, readable } = require('./safety')
+const { isDoor, pair, frontDoor, doorway, install } = require('./doors')
+const { expedition, search, viewpoints } = require('./exploration')
+const { harvestTool, sameStack } = require('./equipment')
 const { blueprint, survey } = require('./blueprints')
 const { watchDelivery } = require('./delivery')
 const { canClear, intersects, nearStructure, openGround, recordPlacement, resource, terrainAt } = require('./terrain')
@@ -120,27 +123,12 @@ function recipes (bot, item) {
 }
 function survivalView (bot, cfg, at, resources) {
   const stock = inventory(bot)
-  const view = { explore: [], food: food(bot)?.name || null }
-  const pos = bot.entity.position.floored()
-  // Give the planner actual, visible, dry positions. A* still has to find a
-  // route and the controller may interrupt a trip when a companion moves.
-  const limit = Math.min(cfg.max_range - 1, 12)
-  const radii = [...new Set([limit, Math.min(limit, 8), Math.min(limit, 4)])].filter(r => r >= 3)
-  for (let i = 0; i < 8; i++) {
-    const bearing = i * Math.PI / 4
-    search: for (const radius of radii) {
-      for (const dy of [0, 1, -1, 2, -2]) {
-        const foot = pos.offset(Math.round(radius * Math.cos(bearing)), dy, Math.round(radius * Math.sin(bearing)))
-        if (foot.distanceTo(bot.entity.position) > cfg.max_range ||
-            !AIR.has(at(foot.x, foot.y, foot.z)?.name) || !AIR.has(at(foot.x, foot.y + 1, foot.z)?.name) ||
-            !openGround(bot, foot, at) || !inspect(bot, foot)) continue
-        view.explore.push(tuple(foot))
-        break search
-      }
-    }
-  }
-  const pick = ['netherite', 'diamond', 'iron', 'stone', 'wooden'].find(k => stock[k + '_pickaxe'])
-  const upgrade = !pick ? 'wooden_pickaxe' : pick === 'wooden' ? 'stone_pickaxe' : pick === 'stone' ? 'iron_pickaxe' : null
+  const view = { explore: viewpoints(bot, cfg).slice(0, 8).map(tuple), food: food(bot)?.name || null }
+  const gap = doorway(bot, cfg, undefined, 6)
+  if (gap) view.doorway = tuple(gap.p)
+  try { view.frontDoor = frontDoor(bot, cfg) } catch { /* No unambiguous door ahead. */ }
+  const pick = ['netherite', 'diamond', 'iron', 'stone', 'copper', 'wooden'].find(k => stock[k + '_pickaxe'])
+  const upgrade = !pick ? 'wooden_pickaxe' : pick === 'wooden' ? 'stone_pickaxe' : ['stone', 'copper'].includes(pick) ? 'iron_pickaxe' : null
   if (upgrade) {
     try {
       const plan = craftPlan(bot, upgrade, 1, true, cfg.allow_build, true)
@@ -160,6 +148,7 @@ function survivalView (bot, cfg, at, resources) {
 
 function query (bot, cfg, args) {
   if (args.op === 'inventory') return inventory(bot)
+  if (args.op === 'front_door') return frontDoor(bot, cfg, args.item)
   if (args.op === 'focus') return focus(bot, cfg, args)
   if (args.op === 'needs') return craftPlan(bot, args.item, args.count, args.chain !== false, cfg.allow_build)
   if (args.op === 'recall') return recall(bot, args.item)
@@ -194,7 +183,8 @@ function query (bot, cfg, args) {
     const blocks = []
     const resources = []
     const at = terrainAt(bot)
-    const groups = [ ['crafting_table', 'furnace', 'chest', 'barrel', 'white_bed', 'red_bed'],
+    const groups = [ ['crafting_table', 'furnace', 'chest', 'barrel', 'smoker', 'blast_furnace'],
+      Object.keys(bot.registry.blocksByName).filter(n => n.endsWith('_bed') || isDoor(n)),
       treeLogs,
       ['coal', 'raw_iron', 'raw_copper', 'raw_gold', 'diamond', 'lapis_lazuli', 'redstone', 'emerald', 'ancient_debris'].flatMap(harvestSources),
       ['water', 'lava', 'wheat', 'carrots', 'potatoes'], ['stone', 'deepslate'], ['dirt', 'grass_block'] ]
@@ -326,7 +316,11 @@ class Skills {
       const obs = bot.blockAt(hit.position)
       if (!obs?.diggable || !/(?:_leaves|grass|fern|vine|snow)$/.test(obs.name) ||
           !bot.canDigBlock(obs) || !canClear(bot, obs)) break
-      try { await this.wait(bot.dig(obs, true), 4000) } catch { break }
+      const tool = harvestTool(bot, obs, { travel: true })
+      if (tool && !sameStack(tool, bot.heldItem)) await this.wait(bot.equip(tool, 'hand'))
+      const live = bot.blockAt(hit.position)
+      if (live?.name !== obs.name || live.stateId !== obs.stateId || !bot.canDigBlock(live) || !canClear(bot, live)) break
+      try { await this.wait(bot.dig(live, true), 4000) } catch { break }
     }
   }
 
@@ -362,7 +356,7 @@ class Skills {
     await this.wait(b.equip(item, hand))
   }
 
-  async dig (block, { tree = false, loose = false, crop = false, ordered = false } = {}) {
+  async dig (block, { tree = false, loose = false, crop = false, ordered = false, requested } = {}) {
     const bot = this.bot
     ordered = ordered && !this.job.autonomous
     const protectedBlock = SENSITIVE.test(block?.name) &&
@@ -386,19 +380,14 @@ class Skills {
       }
     }
     this.check()
-    let tool = bot.pathfinder.bestHarvestTool(b)
-    if (!ordered && bot.game.gameMode !== 'creative' && !b.canHarvest(tool?.type ?? null)) {
-      // The fastest tool may be a gold pick which would destroy the ore
-      // without a drop. Select a tier that actually harvests this block.
-      tool = bot.inventory.items().find(i => b.canHarvest(i.type))
-      ensure(tool, '缺少合适的采掘工具')
-    }
-    if (tool) await this.wait(bot.equip(tool, 'hand'))
+    const tool = harvestTool(bot, b, { requested, ordered })
+    if (tool && !sameStack(tool, bot.heldItem)) await this.wait(bot.equip(tool, 'hand'))
     if (!ordered && bot.game.gameMode !== 'creative') ensure(b.canHarvest(bot.heldItem?.type ?? null), '缺少合适的采掘工具')
     this.check()
     ensure(bot.canDigBlock(b), '无法触及目标')
     const live = bot.blockAt(pos)
     ensure(live?.name === block.name && live.stateId === b.stateId, '目标方块已变化')
+    if (isDoor(live.name)) ensure(pair(bot, live) && inspect(bot, pos), '原来的门已变化或被遮挡')
     if (tree) ensure(underCanopy(bot, inspect(bot, pos)), '靠近后看不到匹配树冠，已停手')
     ensure(eligible(live), '看起来像建筑或设施，请指定要拆除的目标')
     const receipt = watchDig(bot, pos)
@@ -415,7 +404,49 @@ class Skills {
     }
   }
 
-  async collect (s) {
+  async findVisible (names, range = 32, canUse = () => true, trip = expedition(this)) {
+    const b = this.bot
+    const ids = names.map(n => b.registry.blocksByName[n]?.id).filter(n => n > 0)
+    ensure(ids.length, '当前版本没有这样的方块')
+    return search(this, names, within => {
+      const matches = b.findBlocks({ matching: ids, count: 128, maxDistance: Math.min(this.cfg.max_range, range) })
+      for (const p of matches) {
+        if (!within(p)) continue
+        const block = inspect(b, p)
+        if (block && names.includes(block.name) && canUse(block)) return block
+      }
+    }, trip)
+  }
+
+  async seek (item) {
+    const b = this.bot
+    const names = item === 'logs' ? treeLogs : item === 'bed' || item === 'door'
+      ? Object.keys(b.registry.blocksByName).filter(n => n.endsWith('_' + item)) : harvestSources(item)
+    const trip = expedition(this, 48)
+    const skipped = new Set()
+    const usable = block => !skipped.has(block.position.toString()) &&
+      (item !== 'logs' || harvestable(b, block)) && (!isDoor(block.name) || pair(b, block))
+    for (let i = 0; i < 4; i++) {
+      this.check()
+      const block = await this.findVisible(names, 40, usable, trip)
+      if (!block) break
+      const p = block.position
+      skipped.add(p.toString())
+      try {
+        await this.walk(new G.GoalNear(...tuple(p), 2), 16000)
+      } catch {
+        this.check()
+        b.pathfinder.setGoal(null)
+      }
+      const live = inspect(b, p)
+      if (live?.name !== block.name || p.distanceTo(b.entity.position) > 4.5) continue
+      await this.wait(b.lookAt(p.offset(0.5, 0.5, 0.5), true))
+      if (inspect(b, p)?.name === block.name) return '找到了 ' + block.name + '，我在旁边'
+    }
+    throw new Error('在附近找了一圈，暂时没有找到可以靠近的 ' + item)
+  }
+
+  async collect (s, trip = expedition(this), canopyOnly = false) {
     const b = this.bot
     const tree = s.item === 'logs'
     const ordered = !tree && s.ordered === true && !this.job.autonomous
@@ -423,11 +454,11 @@ class Skills {
     const ids = names.map(name => b.registry.blocksByName[name]?.id).filter(id => id > 0)
     ensure(this.cfg.allow_dig && Number.isSafeInteger(s.count) && s.count > 0, '采掘未授权或数量无效')
     ensure(ids.length, '请指定要采集的方块 ID')
-    const loose = !tree && !this.job.autonomous
-    const search = () => b.findBlocks({ matching: ids, count: 128, maxDistance: Math.min(32, this.cfg.max_range) })
+    const loose = !tree && !this.job.autonomous && !canopyOnly
+    const candidates = () => b.findBlocks({ matching: ids, count: 128, maxDistance: Math.min(32, this.cfg.max_range) })
     // Named demolition is a snapshot. Don't spill into the next building
     // when the bot walks or more blocks become visible.
-    const selected = ordered ? search().filter(p => inspect(b, p)?.name === s.item).slice(0, s.count) : null
+    const selected = ordered ? candidates().filter(p => inspect(b, p)?.name === s.item).slice(0, s.count) : null
     const skip = new Set()
     const gathered = new Map()
     const before = tree ? inventory(b) : null
@@ -435,23 +466,27 @@ class Skills {
     let last = ''
     while (n < s.count) {
       this.check()
-      const at = terrainAt(b)
-      const positions = selected || search()
-      const pos = positions.find(p => {
-        if (skip.has(p.toString())) return false
-        const block = inspect(b, p)
-        if (!names.includes(block?.name)) return false
-        if (ordered) return true
-        if (p.equals(b.entity.position.floored().offset(0, -1, 0))) return false
-        if (harvestable(b, block, loose, at)) return true
-        if (!tree) last = '已跳过疑似建筑或设施，没找到可采的 ' + s.item
-        return false
-      })
+      const scan = within => {
+        const at = terrainAt(b)
+        return (selected || candidates()).find(p => {
+          if (skip.has(p.toString()) || (!ordered && !within(p))) return false
+          const block = inspect(b, p)
+          if (!names.includes(block?.name)) return false
+          if (ordered) return true
+          if (p.equals(b.entity.position.floored().offset(0, -1, 0))) return false
+          if (harvestable(b, block, loose, at)) return true
+          if (!tree) last = '已跳过疑似建筑或设施，没找到可采的 ' + s.item
+          return false
+        })
+      }
+      const pos = ordered || skip.size ? scan(p => p.distanceTo(trip.origin) <= trip.radius)
+        : await search(this, names, scan, trip)
+      this.check()
       ensure(pos && skip.size < 8, '已采掘 ' + n + '/' + s.count + '，' + (last || (tree ? '没看到带匹配树冠的树干' : '没有更多可达的 ' + s.item)))
       checkPoint(b, this.cfg, tuple(pos))
       const block = b.blockAt(pos)
       try {
-        await this.dig(block, { tree, loose, ordered })
+        await this.dig(block, { tree, loose, ordered, requested: s.item })
       } catch (e) {
         this.check()
         if (e instanceof DigUnconfirmed) throw new Error('已确认 ' + n + '/' + s.count + '，' + e.message)
@@ -481,7 +516,15 @@ class Skills {
     if (!s.end) {
       const block = b.blockAt(new Vec3(...s.pos))
       ensure(!s.item || block?.name === s.item, '目标方块已变化')
+      const door = isDoor(block?.name) && pair(b, block)
+      if (s.frontDoor) ensure(door && ordered && s.item === door.name, '原来的门已变化')
       await this.dig(block, { ordered })
+      if (door) {
+        const gone = () => [door.position, door.position.plus(up)].every(p => AIR.has(b.blockAt(p, false)?.name))
+        for (let i = 0; i < 10 && !gone(); i++) await this.wait(b.waitForTicks(1), 800)
+        ensure(gone(), '门还没完全拆下，请检查保护或同步状态')
+        return '拆下了一扇 ' + door.name
+      }
       return '已采掘指定方块 ' + block.name
     }
     ensure(ordered, '区域拆除需要玩家明确指定范围')
@@ -660,7 +703,9 @@ class Skills {
     if (!recipe) {
       recipe = b.recipesFor(id, null, s.count, true)[0]
       ensure(recipe, '材料不足或没有配方，试试 /mp recipe ' + s.item)
-      table = await this.reach(nearBlock(b, ['crafting_table']))
+      const bench = await this.findVisible(['crafting_table'], 24)
+      ensure(bench, '附近没找到工作台')
+      table = await this.reach(bench)
     }
     this.check()
     const before = inventory(b)[s.item] || 0
@@ -686,7 +731,7 @@ class Skills {
     let placed = ''
     if (plan.table && !table && make && (s.bench === true || (this.job.autonomous && this.cfg.allow_build))) {
       ensure(this.cfg.allow_build, '放工作台需要建造权限')
-      const option = planBench(b, s.item, s.count, this.job.autonomous)
+      const option = planBench(b, s.item, s.count, this.job.autonomous, s.doorSite)
       ensure(option?.site, '未消耗材料。附近没有可安全放置工作台的空地')
       ensure(!Object.keys(option.missing).length, '未消耗材料。连工作台一起制作还缺 ' + JSON.stringify(option.missing))
       checkPoint(b, this.cfg, tuple(option.site))
@@ -700,7 +745,8 @@ class Skills {
       plan.steps = option.after
     }
     if (plan.table) {
-      ensure(table, '需要可见的工作台。可先查询 needs 或回到记忆中的工作台')
+      if (!table) table = await this.findVisible(['crafting_table'], 24)
+      ensure(table, '附近没找到工作台，可以让我做一张')
       table = await this.reach(table)
     }
     await this.craftSteps(plan.steps, table)
@@ -724,7 +770,9 @@ class Skills {
   async station (s) {
     const b = this.bot
     const smelt = s.op === 'smelt'
-    const block = await this.reach(nearBlock(b, smelt ? ['furnace'] : ['chest', 'barrel'], 12))
+    const station = await this.findVisible(smelt ? ['furnace'] : ['chest', 'barrel'], 12)
+    ensure(station, smelt ? '附近找不到熔炉' : '附近找不到箱子或木桶')
+    const block = await this.reach(station)
     const id = b.registry.itemsByName[s.item]?.id
     ensure(id != null || s.op === 'contents', '未知物品')
     this.check()
@@ -876,12 +924,15 @@ class Skills {
         ensure(block.name === s.item, '已回到原位置，那里现在是 ' + block.name)
         return '重新看到 ' + s.item + ' · ' + entry.pos.join(' ')
       }
+      case 'seek': return this.seek(s.item)
+      case 'door': return install(this, s)
       case 'go': await this.walk(new G.GoalNear(...s.pos, 1), 85000); return '到达 ' + tuple(b.entity.position).join(' ')
       case 'build': case 'design': return this.construct(s)
       case 'dig': return this.excavate(s)
       case 'place': {
         const p = new Vec3(...s.pos)
         if (this.job.autonomous) ensure(openGround(b, p, terrainAt(b), this.job.id), '未找到能避开建筑和通道的空地')
+        if (isDoor(s.item)) return install(this, s)
         await this.place(p, s.item)
         return '已放置 ' + s.item
       }
@@ -893,7 +944,7 @@ class Skills {
       case 'command': runCommand(b, this.cfg, s.text, this.job.admin); return '指令已发送，执行结果以服务器为准'
       case 'sleep': {
         ensure(['overworld', 'minecraft:overworld'].includes(b.game.dimension), '只在主世界使用床')
-        const bed = findSeen(b, Object.keys(b.registry.blocksByName).filter(n => n.endsWith('_bed')), 24)
+        const bed = await this.findVisible(Object.keys(b.registry.blocksByName).filter(n => n.endsWith('_bed')), 24)
         ensure(bed, '附近没有床')
         const target = await this.reach(bed)
         this.check()
@@ -944,7 +995,8 @@ class Skills {
       }
       case 'dismount': ensure(b.vehicle, '未在载具上'); b.dismount(); return '已尝试离开载具'
       case 'fish': {
-        const pond = nearBlock(b, ['water'], 9)
+        const pond = await this.findVisible(['water'], 9)
+        ensure(pond, '附近没有找到水面')
         await this.equip('fishing_rod')
         await this.wait(b.lookAt(pond.position.offset(0.5, 0.4, 0.5), true))
         await this.wait(b.fish(), 68000)

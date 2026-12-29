@@ -10,7 +10,20 @@ from typing import Any
 from .settings import ITEM, NAME, Refused, Settings
 
 PLAYER = {"follow", "guard", "come", "give", "look", "wave"}
-ITEMS = {"revisit", "collect", "craft", "make", "equip", "give", "smelt", "store", "take", "place", "use"}
+ITEMS = {
+    "seek",
+    "revisit",
+    "collect",
+    "craft",
+    "make",
+    "equip",
+    "give",
+    "smelt",
+    "store",
+    "take",
+    "place",
+    "use",
+}
 COUNT = {"collect", "craft", "make", "give", "smelt", "store", "take"}
 POINT = {"face", "go", "place", "dig", "activate", "build", "design"}
 SIMPLE = {
@@ -34,7 +47,13 @@ SIMPLE = {
     "gear",
 }
 BUILDS = {"cabin", "bridge", "tower", "camp", "pavilion", "wall"}
-OPS = PLAYER | ITEMS | POINT | SIMPLE | {"autonomy", "command", "return", "prepare", "clear", "hunt", "wait"}
+OPS = (
+    PLAYER
+    | ITEMS
+    | POINT
+    | SIMPLE
+    | {"door", "autonomy", "command", "return", "prepare", "clear", "hunt", "wait"}
+)
 MOBS = {
     "僵尸": "zombie",
     "骷髅": "skeleton",
@@ -90,7 +109,24 @@ QUERIES = {
     "recall",
 }
 MARK = re.compile(r"[\w\-]{1,20}")
+DOORS = {
+    "橡木门": "oak_door",
+    "白桦木门": "birch_door",
+    "云杉木门": "spruce_door",
+    "深色橡木门": "dark_oak_door",
+    "金合欢木门": "acacia_door",
+    "丛林木门": "jungle_door",
+    "红树木门": "mangrove_door",
+    "樱花木门": "cherry_door",
+    "苍白橡木门": "pale_oak_door",
+    "竹门": "bamboo_door",
+    "绯红木门": "crimson_door",
+    "诡异木门": "warped_door",
+    "铁门": "iron_door",
+    "铜门": "copper_door",
+}
 MATERIAL = {
+    **DOORS,
     "原木": "oak_log",
     "橡木": "oak_log",
     "橡木原木": "oak_log",
@@ -273,7 +309,11 @@ def material(value: Any) -> str:
 def target_item(op: str, value: Any) -> str:
     # Only harvest and plank recipes accept families. Placement, delivery and
     # storage still name a concrete item and cannot choose an arbitrary variant.
-    if op == "collect" and value in ("木头", "原木"):
+    if op == "seek" and isinstance(value, str):
+        value = {"床": "bed", "门": "door", "水": "water", "水源": "water", "树": "logs", "树木": "logs"}.get(
+            value, value
+        )
+    if op in ("collect", "seek") and value in ("木头", "原木"):
         return "logs"
     if op in ("make", "craft", "needs") and value == "木板":
         return "planks"
@@ -474,7 +514,7 @@ def _validate_step(
         raise Refused("停止、待命或管理指令需要单独执行。")
     if op in ("collect", "dig", "tend") and not cfg.allow_dig:
         raise Refused("已关闭采掘。")
-    if op in ("build", "design", "place", "tend", "prepare") and not cfg.allow_build:
+    if op in ("build", "design", "place", "tend", "prepare", "door") and not cfg.allow_build:
         raise Refused("已关闭建造。")
     if op in ("contents", "store", "take", "smelt", "activate", "interact", "use") and not cfg.allow_storage:
         raise Refused("请先在面板允许容器与使用交互。")
@@ -511,7 +551,19 @@ def _validate_step(
         step["item"] = target_item(op, a.get("item"))
     if op in COUNT:
         step["count"] = integer(a.get("count", 1), 1, 64 if op == "smelt" else 999999999)
-    if op == "dig" and a.get("pos") == "target":
+    if op == "door":
+        if "item" in a:
+            name = "wooden_door" if a["item"] == "木门" else material(a["item"])
+            if not name.endswith("_door"):
+                raise Refused("请提供门的材料，或省略材料让我选择。")
+            step["item"] = name
+        if a.get("pos") is not None:
+            step["pos"] = position(a["pos"], cfg, state)
+    if op == "dig" and a.get("pos") == "front_door":
+        if "end" in a or ("item" in a and not material(a["item"]).endswith("_door")):
+            raise Refused("正前方一次只能拆一扇门。")
+        step["pos"] = "front_door"
+    elif op == "dig" and a.get("pos") == "target":
         if not me or "end" in a:
             raise Refused("指向拆除需要绑定玩家，一次指向一个方块。")
         step["pos"] = "target"
@@ -550,7 +602,7 @@ def _validate_step(
 _COORD = r"(?<!\d)(-?\d{1,9})[\s,，]+(-?\d{1,9})[\s,，]+(-?\d{1,9})(?!\d)"
 _DEMOLITION = re.compile(
     r"拆(?:除|掉|了|开|下|去|光|毁|解)?|挖(?:掉|开|走|穿|除)|敲(?:掉|碎|开)|砸(?:掉|开|碎)|"
-    r"打掉|破坏|移除|清除|推掉|铲掉|凿开|打通|刨掉|破开|毁掉|"
+    r"打掉|卸下|卸掉|破坏|移除|清除|推掉|铲掉|凿开|打通|刨掉|破开|毁掉|"
     r"\b(?:dig|demolish|dismantle|break|tear down|remove|mine out)\b",
     re.I,
 )
@@ -562,6 +614,13 @@ _PASSIVE = re.compile(
     re.I,
 )
 _POINTED = re.compile(r"我(?:现在|正在)?(?:指|看|瞄准|对准)(?:着|向)?的|准[心星]|\bdig\s+target\b", re.I)
+_FRONT_DOOR = re.compile(
+    r"(?:你(?:自己)?的?|(?<!我)(?<!我的))正?(?:前面|前方|面前|眼前|跟前|正对着).{0,14}(?<!活板)(?<!栅栏)门(?!框|洞|板|把手)|\bdig\s+front_door\b",
+    re.I,
+)
+_DOOR_NAME = "(?:" + "|".join(sorted(DOORS, key=len, reverse=True)) + "|木门|门)"
+_DOOR_PLACE = r"(?:(?:给我|帮我|请|麻烦|你|去|先|来){0,4})"
+_DOOR_QTY = r"(?:这|那)?(?:一|1)?(?:个|扇|道)?"
 _BLOCK_WORDS = {
     "玻璃板": "glass_pane",
     "玻璃": "glass",
@@ -569,14 +628,14 @@ _BLOCK_WORDS = {
     "石头": "stone",
     "泥土": "dirt",
     "工作台": "crafting_table",
-    "橡木门": "oak_door",
+    **DOORS,
     **{k: v for k, v in MATERIAL.items() if k.endswith(("原木", "木板")) and len(k) > 2},
 }
 
 
 def demolition_material(part: str) -> str:
     """Keep an explicit material even when a model omits the optional filter."""
-    if m := re.search(r"(?:\d|target)\s+(?:minecraft:)?([a-z][a-z0-9_]{0,55})\s*$", part, re.I):
+    if m := re.search(r"(?:\d|target|front_door)\s+(?:minecraft:)?([a-z][a-z0-9_]{0,55})\s*$", part, re.I):
         return m[1].lower()
     for word in sorted(_BLOCK_WORDS, key=len, reverse=True):
         if word in part:
@@ -586,15 +645,24 @@ def demolition_material(part: str) -> str:
 
 def scope_edits(text: str, steps: list[dict]) -> None:
     """Derive work orders from the actual player's message, never from tool arguments."""
+    if any(s["op"] == "door" for s in steps) and re.search(
+        r"如果|假如|别装|别安|不要装|不要安|能不能做到|会不会|怎么做", text
+    ):
+        raise Refused("这听起来是在询问或取消安装，我先不动门。")
     parts = re.split(r"[。！!?？；;\n，,](?!\s*-?\d)|->|→|然后|接着|再(?=拆|挖|砍)", text)
     orders = []
     denied = False
     for part in parts:
         points = [list(map(int, xyz)) for xyz in re.findall(_COORD, part)]
         pointed = _POINTED.search(part)
-        if not (_DEMOLITION.search(part) or ((points or pointed) and re.search(r"挖|砍|敲|打碎", part))):
+        if not (
+            _DEMOLITION.search(part)
+            or ((points or pointed or _FRONT_DOOR.search(part)) and re.search(r"挖|砍|敲|打碎|卸", part))
+        ):
             continue
-        if _PASSIVE.search(part):
+        if _PASSIVE.search(part) or (
+            re.search(r"能不能做到|能不能办到|做得到吗|做不到吗|可不可以做到", text) and "门" in part
+        ):
             denied = True
             continue
         orders.append((part, points, pointed, demolition_material(part)))
@@ -608,12 +676,24 @@ def scope_edits(text: str, steps: list[dict]) -> None:
         for i, (part, points, pointed, item) in enumerate(orders):
             if item and step.get("item", item) != item:
                 continue
-            if pointed and not points:
+            if not points and not pointed and _FRONT_DOOR.search(part):
+                if op != "dig" or "end" in step or not step.get("item", "_door").endswith("_door"):
+                    continue
+                step["pos"] = "front_door"
+                if not item and "木门" in part:
+                    step["woodenOnly"] = True
+            elif step.get("pos") == "front_door":
+                continue
+            elif pointed and not points:
                 if op == "collect" and (not item or any(s["op"] == "dig" for s in steps)):
                     continue
                 if "end" in step or step.get("count", 1) != 1:
                     continue
                 step.update(op="dig", pos="target")
+                if re.search(r"(?<!活板)门(?!框|板|洞|把手)", part):
+                    step["doorOnly"] = True
+                    if not item and "木门" in part:
+                        step["woodenOnly"] = True
                 step.pop("count", None)
             elif op == "collect":
                 # Never let resource searches inherit a nearby demolition.
@@ -643,7 +723,7 @@ def scope_edits(text: str, steps: list[dict]) -> None:
             and not step.get("ordered")
             and (
                 "end" in step
-                or step["pos"] == "target"
+                or step["pos"] in ("target", "front_door")
                 or denied
                 or orders
                 or any(s.get("ordered") for s in steps)
@@ -690,6 +770,42 @@ def local(text: str) -> dict | None:
     text = text.strip().rstrip("。！!~～").strip()
     if not text:
         return None
+    if m := re.fullmatch(r"seek\s+([\w]+)", text, re.I):
+        return {"op": "seek", "item": target_item("seek", m[1])}
+    if m := re.fullmatch(
+        r"(?:请|帮我|请帮我|麻烦你)?(?:去|自己去|去附近|在附近)?(?:找找|找一下|找一找|找|搜寻|寻找)"
+        r"(?:附近的|一下|个|一张|一棵|一些|点|一扇)?([\w]+?)(?:吧|去)?",
+        text,
+    ):
+        if m[1] in MATERIAL or m[1] in {"树", "树木", "床", "门", "水", "水源"}:
+            return {"op": "seek", "item": target_item("seek", m[1])}
+    if m := re.fullmatch(r"door(?:\s+([\w]+))?", text, re.I):
+        return {"op": "door", **({"item": m[1]} if m[1] else {})}
+    if m := re.fullmatch(r"dig\s+front_door(?:\s+([\w]+))?", text, re.I):
+        return {"op": "dig", "pos": "front_door", **({"item": m[1]} if m[1] else {})}
+    phrase = re.sub(r"[\s、，,]", "", text)
+    front = r"(?:你(?:自己)?的?)?正?(?:面前|前面|前方|眼前|跟前|正对着)的?"
+    pointed = r"我(?:现在|正在)?(?:指|看|瞄准|对准)(?:着|向)?的"
+    obj = rf"(?:{front}|{pointed}){_DOOR_QTY}{_DOOR_NAME}"
+    if re.fullmatch(
+        rf"{_DOOR_PLACE}(?:(?:把|将)?{obj}(?:给我)?(?:拆|卸|敲|打)(?:掉|下|下来|了|除|走)?|"
+        rf"(?:拆掉|拆除|卸下|打掉|拆){obj})(?:吧|一下|了)?",
+        phrase,
+    ):
+        name = demolition_material(phrase)
+        return {
+            "op": "dig",
+            "pos": "target" if _POINTED.search(phrase) else "front_door",
+            **({"item": name} if name else {}),
+        }
+    if re.fullmatch(
+        rf"{_DOOR_PLACE}(?:(?:做|制作|合成|造){_DOOR_QTY}{_DOOR_NAME}(?:然后|顺便|并且|并|再|给我|帮我|把它)*"
+        rf"(?:安|装|安装)(?:好|上|上去|起来|到门洞里)|(?:安|装|安装)(?:好|上)?{_DOOR_QTY}{_DOOR_NAME}|"
+        rf"(?:把|将){_DOOR_QTY}{_DOOR_NAME}(?:安装|安|装)(?:上|好|上去))(?:吧|啦|了)?",
+        phrase,
+    ):
+        name = demolition_material(phrase) or ("wooden_door" if "木门" in phrase else "")
+        return {"op": "door", **({"item": name} if name else {})}
     # Questions must never turn into a craft or construction order. Match the entire
     # sentence, preserving the distinction between asking about a recipe and using it.
     question = text.rstrip("？?").strip()
@@ -717,7 +833,7 @@ def local(text: str) -> dict | None:
         if item in MATERIAL or ITEM.fullmatch(item):
             return {"op": "needs", "item": target_item("needs", item), "count": count}
     if m := re.fullmatch(
-        r"(?:帮我|给我)?(?:做|制作)\s*(\d{1,9}|[一二两三四五六七八九十])?\s*(?:个|把|本|根|块|张)?\s*([\w]{1,56})",
+        r"(?:帮我|给我)?(?:做|制作)\s*(\d{1,9}|[一二两三四五六七八九十])?\s*(?:个|把|本|根|块|张|扇)?\s*([\w]{1,56})",
         text,
     ):
         qty, item = m.groups()
@@ -776,7 +892,7 @@ def local(text: str) -> dict | None:
         if m[2] in MATERIAL or ITEM.fullmatch(m[2]):
             return {"op": op, "item": material(m[2])}
     match = re.fullmatch(
-        r"(?:帮我)?(挖|采集|砍|合成|给我|存入|取出|烧炼)\s*(\d{1,9}|[一二两三四五六七八九十])?\s*(?:个|块|根|份|颗|把)?\s*([a-zA-Z_]+|[\u4e00-\u9fff]{1,8})",
+        r"(?:帮我)?(挖|采集|砍|合成|给我|存入|取出|烧炼)\s*(\d{1,9}|[一二两三四五六七八九十])?\s*(?:个|块|根|份|颗|把|扇)?\s*([a-zA-Z_]+|[\u4e00-\u9fff]{1,8})",
         text,
     )
     if match:
@@ -857,6 +973,8 @@ def local(text: str) -> dict | None:
 def local_plan(text: str) -> list[dict] | None:
     """Accept only complete sequences of literal actions. Never run a partial match."""
     body = text.strip()
+    if "门" in body and (combined := local(body)) and combined["op"] == "door":
+        return None
     parts = re.split(r"->|→|然后再?|接着|最后|再", body)
     if len(parts) < 2:
         return None

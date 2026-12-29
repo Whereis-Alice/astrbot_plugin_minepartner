@@ -53,6 +53,7 @@ DOMAINS = {
         "go",
         "return",
         "revisit",
+        "seek",
         "wave",
         "look",
         "dance",
@@ -70,18 +71,18 @@ DOMAINS = {
     ITEMS: {"pickup", "gear", "give", "equip", "eat", "fish"},
     INTERACT: {"store", "take", "smelt", "activate", "interact", "use", "contents"},
     GATHER: {"collect", "dig", "tend"},
-    BUILD: {"prepare", "build", "design", "place"},
+    BUILD: {"prepare", "build", "design", "place", "door"},
     CRAFT: {"craft", "make"},
 }
 BY_OP = {op: tool for tool, ops in DOMAINS.items() for op in ops}
 HELP = {
-    ACTION: "follow/come/look/wave [玩家]，go/face x y z，return 地标，revisit 方块，wait 秒数，jump/dance/sleep/wake/ride/dismount/stay/stop。跨类用 -> 串联，每类须获授权。",
+    ACTION: "follow/come/look/wave [玩家]，go/face x y z，return 地标，seek 方块/矿物/logs/bed/door 自动搜索并靠近，revisit 方块，wait 秒数，jump/dance/sleep/wake/ride/dismount/stay/stop。跨类用 -> 串联，每类须获授权。",
     COMBAT: "guard [玩家] 守在身边，attack [敌怪ID] 限范围追击，clear 数量 [敌怪ID]，hunt 猎物ID [数量] 可选 pig/cow/sheep/chicken/rabbit/mooshroom/hoglin，disengage 脱战跟随，retreat 后撤。attack 和 clear 仅对敌怪。",
     CRAFT: "craft 物品 数量 直接做，make 物品 数量 自动做中间材料。先查 needs 物品 数量。planks 指任意普通原木做木板。数量指产物数。明确允许放工作台时可用 make wooden_pickaxe 1 bench，另需建造。",
-    GATHER: "collect 方块 数量，泛指木头请用 collect logs 3，只采带相应树冠的树干。dig target 拆玩家指着的一块，dig x y z，dig x1 y1 z1 x2 y2 z2 [方块] 拆指定区域，tend 收割并补种（还需建造）。",
+    GATHER: "collect 方块 数量，泛指木头请用 collect logs 3，只采带相应树冠的树干。dig front_door 拆旅伴正前方的一扇门，dig target 拆玩家指着的一块，dig x y z，dig x1 y1 z1 x2 y2 z2 [方块] 拆指定区域，tend 收割并补种（还需建造）。",
     ITEMS: "give 物品 数量 [玩家]，equip 物品，gear 补齐护甲和盾，eat 吃饭，pickup 捡起，fish 钓鱼。",
     INTERACT: "contents 查看附近箱子，store/take/smelt 物品 数量，use 物品，activate x y z，interact 与附近村民等互动。",
-    BUILD: "prepare（还需合成）/build 建筑名 [x y z]，place 方块 x y z，resume，自定义 design JSON。内置 cabin/bridge/tower/wall/camp/pavilion。",
+    BUILD: "door [门ID] 自己找门洞、备料和装门，无需坐标。prepare（还需合成）/build 建筑名 [x y z]，place 方块 x y z，resume，自定义 design JSON。内置 cabin/bridge/tower/wall/camp/pavilion。",
     QUERY: "status/inventory/equipment/players/nearby/scan/focus/marks/chat/threats，block x y z，find/recall 方块，search 英文名片段，recipe 物品，needs 物品 数量，preview/supplies/site 建筑名。",
     SAY: "有明确要求时发一句游戏聊天。",
     PROPOSE: "仅按管理员本轮明确要求执行游戏指令。只查看时传 preview=true。",
@@ -91,7 +92,7 @@ HELP = {
 
 def requires(steps: list[dict]) -> set[str]:
     names = {BY_OP[step["op"]] for step in steps}
-    if any(x["op"] == "prepare" for x in steps):
+    if any(x["op"] in {"prepare", "door"} for x in steps):
         names.add(CRAFT)
     if any(x["op"] == "tend" or x.get("bench") is True for x in steps):
         names.add(BUILD)
@@ -161,6 +162,12 @@ def instructions(s: Service, peer: Peer, text: str, names: set[str]) -> str:
         result += (
             "找资源先 scan，看可采候选；只有玩家本轮明确要拆除时才用 dig 指定位置，玩家指着时用 dig target。"
         )
+    if ACTION in names:
+        result += "玩家让你去找工作台、床、矿石或树木时，直接用 seek crafting_table/bed/iron_ore/logs，自动换位置寻找并靠近。需要采集就直接 collect。战斗和挖掘都会根据目标自动选装备，不用先手动换。"
+    if BUILD in names:
+        result += "做门安好用 minepartner_build 的 door 或 door spruce_door，会找门洞和备料。"
+    if GATHER in names:
+        result += "「拆你面前的门」用 minepartner_gather 的 dig front_door，不是玩家准星，也不用猜坐标。"
     if SAY in names:
         room = s.rooms.active(peer.room)
         result += "发言仅给绑定角色。" if peer.private else "游戏发言会公开。"
@@ -448,6 +455,8 @@ class Turn:
                 marks=s.rooms.marks.get(peer.room),
             )
             extra = requires(steps) - {name}
+            if s.cfg.allow_dig and any(step["op"] == "door" for step in steps):
+                extra.add(GATHER)
             grants.update(extra)
             if extra:
                 await self.authorize(s, event, extra)

@@ -68,6 +68,11 @@ function placed (bot, block) {
   return entry?.name === block.name ? entry : null
 }
 
+function builtByBot (bot, block) {
+  const entry = placed(bot, block)
+  return !!entry?.batch && !entry.scaffold
+}
+
 function made (bot, block) {
   if (!block || AIR.has(block.name)) return false
   const ours = placed(bot, block)
@@ -195,4 +200,4 @@ function openGround (bot, p, at = terrainAt(bot), batch = null) {
     !nearStructure(bot, p, at, 2, batch) && !intersects(bot, p)
 }
 
-module.exports = { canClear, canScaffold, cheap, intersects, isOrdinary, nearStructure, openGround, recordPlacement, resource, terrainAt, watchConstruction }
+module.exports = { builtByBot, canClear, canScaffold, cheap, intersects, isOrdinary, nearStructure, openGround, recordPlacement, resource, terrainAt, watchConstruction }

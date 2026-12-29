@@ -9,6 +9,8 @@ const Move = require('mineflayer-pathfinder/lib/move')
 const { SafeMovements, watchRoute } = require('../navigation')
 const { DANGER, SENSITIVE } = require('../safety')
 const { Skills } = require('../skills')
+const { doorway, frontDoor, chooseDoor } = require('../doors')
+const { viewpoints } = require('../exploration')
 const { canClear, canScaffold, recordPlacement, resource, watchConstruction } = require('../terrain')
 
 function room (version = '1.20.1') {
@@ -47,6 +49,72 @@ function room (version = '1.20.1') {
 }
 
 for (const version of ['1.20.1', '1.21.11']) {
+  test(version + ' front door lookup honors yaw, rejects ambiguous double doors and never sees through a wall', () => {
+    const { bot, door, put } = room(version)
+    const cfg = { max_range: 32 }
+    const a = new Vec3(0, 64, -3), b = a.offset(1, 0, 0)
+    const rear = new Vec3(0, 64, 1)
+    door('oak_door', 'south', true, a.x, a.z)
+    door('iron_door', 'south', false, rear.x, rear.z)
+    bot.findBlocks = () => [rear, a, b]
+    bot.entity.yaw = bot.entity.pitch = 0
+    bot.world = { raycast: () => null }
+    assert.deepEqual(frontDoor(bot, cfg), { name: 'oak_door', pos: [0, 64, -3] })
+    assert.throws(() => frontDoor(bot, cfg, 'iron_door'), /材质/)
+    bot.world.raycast = () => ({ position: new Vec3(0, 65, -1) })
+    assert.throws(() => frontDoor(bot, cfg), /没看见/)
+    bot.world.raycast = () => null
+    door('spruce_door', 'south', true, b.x, b.z)
+    bot.entity.position.x = 1
+    assert.throws(() => frontDoor(bot, cfg), /两扇/)
+    bot.world.raycast = () => bot.blockAt(a.offset(0, 1, 0))
+    assert.deepEqual(frontDoor(bot, cfg).pos, [0, 64, -3])
+    put(0, 64, -3, 'air')
+    assert.throws(() => frontDoor(bot, cfg), /没看见/)
+  })
+
+  test(version + ' installation requires a usable opening; autonomous work only uses its own frame', () => {
+    const { bot, put } = room(version)
+    bot.world = { raycast: () => null }
+    const cfg = { max_range: 6 }
+    const p = new Vec3(0, 64, -2)
+    assert.equal(doorway(bot, cfg), null)
+    for (const x of [-1, 1]) for (const y of [64, 65]) put(x, y, -2, 'oak_planks')
+    put(0, 66, -2, 'oak_planks')
+    assert.deepEqual(doorway(bot, cfg).p, p)
+    assert.equal(doorway(bot, cfg, undefined, 6, true), null)
+    for (const x of [-1, 1]) for (const y of [64, 65]) {
+      recordPlacement(bot, new Vec3(x, y, -2), 'oak_planks', false, 'house')
+    }
+    assert.deepEqual(doorway(bot, cfg, undefined, 6, true).p, p)
+    put(0, 65, -2, 'glass')
+    assert.equal(doorway(bot, cfg), null)
+    put(0, 65, -2, 'air')
+    put(0, 63, -3, 'magma_block')
+    assert.equal(doorway(bot, cfg), null)
+    bot.inventory.items = () => [{ name: 'spruce_planks', count: 6 }, { name: 'oak_log', count: 1 }]
+    assert.equal(chooseDoor(bot, '', true), 'spruce_door')
+    bot.inventory.items = () => [{ name: 'birch_door', count: 1 }]
+    assert.equal(chooseDoor(bot, '', true), 'birch_door')
+    assert.equal(chooseDoor(bot, 'oak_door', true), 'oak_door')
+  })
+
+  test(version + ' exploration selects loaded footholds away from visible threats and failed directions', () => {
+    const { bot, put } = room(version)
+    bot.world = { raycast: () => null }
+    const cfg = { max_range: 6 }
+    const first = viewpoints(bot, cfg)[0]
+    assert.ok(first)
+    const others = viewpoints(bot, cfg, bot.entity.position, [first])
+    assert.ok(others.length && others.every(p => p.distanceTo(first) >= 3))
+    put(first.x, 63, first.z, 'lava')
+    assert.ok(!viewpoints(bot, cfg).some(p => p.equals(first)))
+    bot.entities.mob = { isValid: true, name: 'creeper', position: first }
+    assert.ok(viewpoints(bot, cfg).every(p => p.distanceTo(first) >= 7))
+    bot.world.raycast = () => ({ position: new Vec3(0, 65, -1) })
+    assert.deepEqual(viewpoints(bot, cfg), [])
+  })
+
   test(version + ' fully enabled routes spare thin walls, decoration and tree trunks', () => {
     const { bot, moves, put, plan } = room(version)
     moves.canDig = moves.allow1by1towers = true

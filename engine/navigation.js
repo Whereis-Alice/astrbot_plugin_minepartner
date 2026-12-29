@@ -3,6 +3,7 @@
 const { Movements, pathfinder } = require('mineflayer-pathfinder')
 const { Vec3 } = require('vec3')
 const { AIR, DANGER, SENSITIVE, clearRay, eyeOf, ensure } = require('./safety')
+const { harvestTool, liveMiningTime } = require('./equipment')
 const { canClear, canScaffold, cheap, isOrdinary, recordPlacement, terrainAt } = require('./terrain')
 
 const entrance = /(?:^|_)(?:door|fence_gate)$/
@@ -77,9 +78,10 @@ class SafeMovements extends Movements {
   getNeighbors (node) {
     // Only cache during this expansion. A door or lava flow can change on the next tick.
     const at = this.at = terrainAt(this.bot)
+    this.toolCache = new Map()
     try {
       return super.getNeighbors(node).filter(move => this.permitted(node, move, at))
-    } finally { this.at = undefined }
+    } finally { this.at = this.toolCache = undefined }
   }
 
   permitted (from, to, at) {
@@ -169,6 +171,16 @@ function travelPlugin (bot) {
   pathfinder(new Proxy(bot, {
     get: (target, prop) => Object.hasOwn(edits, prop) ? edits[prop] : Reflect.get(target, prop)
   }))
+  // Used by both A* cost estimation and live obstacle removal.
+  bot.pathfinder.bestHarvestTool = block => {
+    if (!block) return null
+    const cache = bot.pathfinder.movements?.toolCache
+    if (cache?.has(block.stateId)) return cache.get(block.stateId)
+    const tool = harvestTool(bot, block, { travel: true })
+    cache?.set(block.stateId, tool)
+    return tool
+  }
+  bot.digTime = block => liveMiningTime(bot, block)
 }
 
 // Aim at the broad face that is actually visible from this side of the door.

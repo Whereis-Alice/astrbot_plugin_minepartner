@@ -22,14 +22,15 @@ ACTIONS = """只输出 JSON 对象，如 {"say":"我跟着你。","actions":[{"o
 follow/guard/come/look/wave 的 player 用 me 指当前发言人或在线玩家名。go/dig/activate 需 pos:[x,y,z]。只在当前玩家明确要求拆除建筑时用 dig 拆指定方块，可选 item 限定材料；玩家给出两个角时可加 end:[x,y,z] 从上到下拆。玩家说拆我指的方块用 {"op":"dig","pos":"target"}，不要猜坐标。泛指采资源用 collect，不能拆房子凑材料。
 collect(采掘方块)/craft(直接合成)/make(用背包自动补中间材料)/give/store/take/smelt 用 item 英文ID 和 count 整数，give 加 player。泛指砍木头用 collect 的 logs，任意原木做木板用 craft 的 planks。equip/use 用 item，place 加 pos。优先使用附近工作台。玩家允许就地放置或自主生存需要时，make 可加 bench:true。
 build 用 name=cabin/bridge/camp/tower/wall/pavilion，pos 可选。prepare 用 name 仅用背包物品备齐该建筑材料。return 用 name 地标。gear 按空位穿戴护甲和盾。无参数有 gear/stop/stay/eat/sleep/wake/attack/pickup/ride/dismount/fish/tend/dance/interact。
-revisit 用 item 指回到曾亲眼见过的方块附近并重新核实，如 crafting_table。
+不要求玩家报坐标。找东西并走近用 seek，item 用方块ID或 logs/bed/door 等，例如 {"op":"seek","item":"crafting_table"}，能换位观察并复查记忆。collect 也会自行找资源。revisit 用 item 回到曾亲眼见过的方块附近核实。
+玩家要求做门安好用 {"op":"door"}，可选 item 指定 oak_door 等，会自己找门洞、准备材料并装好。要求拆你面前的门用 {"op":"dig","pos":"front_door"}，拆玩家指的门用 dig 的 target。攻击会根据敌人选近战武器，采掘会选合适工具，不必反复 equip。
 attack 可加 mob 指定普通敌怪英文 ID，clear 用 count 清理附近敌怪，mob 可选。hunt 必须指定 mob=pig/cow/sheep/chicken/rabbit/mooshroom/hoglin 和数量 count，狩猎后尝试拾取掉落物。retreat 撤退，disengage 停止追击。jump 跳一下，face 用 pos 注视，wait 用 seconds 正整数，contents 查看附近箱子。不得攻击玩家、苦力怕或监守者。仅在明确打猎或自由生存需要食物时用 hunt。
 附近可见样本中 resources 为可采候选，blocks 仅表示看见，不代表可以采掘。伐木用 logs 或具体原木，挖圆石采 stone，获取粗铁采 iron_ore 或 deepslate_iron_ore。
 先确认能采到、拿到材料，再使用。能自行补齐就先备料，位置不明才追问。无坐标建造会自动找空地。不要生成代码、指令或未列出的动作。只说计划，不虚报完成。"""
 DESIGN = """可用 design 动作，字段 design={"palette":{"A":"oak_planks"},"layers":[["AAA","A.A","AAA"],["A.A","...","A.A"]]}。
 每层是从北到南等宽行，字符从西到东，层自下而上。A-Z 对应调色板方块，点为留空。按材料和方块预算定尺寸，保证有支撑、入口和可达的落脚点。"""
 GAME_WORDS = re.compile(
-    r"我的世界|minecraft|\bmc\b|游戏里|挖|砍树|拆|自己玩|生存|盖|建造|跟随|护卫|保护我|采集|合成|地标|背包|方块|队友|坐标|打怪|狩猎|打猎|造桥|一起玩|种田|装备|钓鱼|矿|营地|木头|木板|村民|房子|回来|回家|跟我|放置|搭建|传送|\b(?:go|follow|guard|build)\b",
+    r"我的世界|minecraft|\bmc\b|游戏里|挖|砍树|拆|自己玩|生存|盖|建造|跟随|护卫|保护我|采集|合成|地标|背包|方块|队友|坐标|打怪|狩猎|打猎|造桥|一起玩|种田|装备|钓鱼|矿|营地|木头|木板|村民|房子|回来|回家|跟我|放置|搭建|传送|装门|安门|做门|门洞|工作台|找树|找床|\b(?:go|follow|guard|build)\b",
     re.IGNORECASE,
 )
 BUILD_WORDS = re.compile(r"建筑|盖|建造|搭建|小屋|造个|房子|造一|灯塔|城堡|图纸|像素画|桥梁|雕塑|蓝图")
@@ -344,7 +345,7 @@ class Brain:
                         "4) 本次生存重点是玩家交代的目标，不是权限。按可采资源和下次升级的真实配方推进，每轮核实背包再接着做。"
                         "只在 resources 显示可采矿石、工具等级足够时采矿。缺资源时回访已见地点，或从探索候选里选一处可见立足点移动后再观察。"
                         "已有工作台直接用；自主模式可在合适空地自行制作并放置工作台，考虑额外用料。"
-                        "夜晚避险，只有看见床且在主世界时尝试睡觉。explore 是探索候选，needsTool 表示背包暂时缺合适工具，nextTool 是下一把镐的真实缺料，withWorkbench 是连工作台一起准备的额外方案。不要分解或拆除现成设施、房屋、农田及其支撑来取材。"
+                        "夜晚避险，只有看见床且在主世界时尝试睡觉。explore 是探索候选，needsTool 表示背包暂时缺合适工具，nextTool 是下一把镐的真实缺料，withWorkbench 是连工作台一起准备的额外方案。需要可见范围外的资源时，用 seek 去找，避免反复走向刚才的死路。自主盖房后可用 door 给自己建的门洞安装门。不要分解或拆除现成设施、房屋、农田及其支撑来取材。"
                         "同行以队友为中心，不远行；独自生存应主动推进。不要重复空转或盲目重试被拒绝的动作。"
                         "5) 若当前无需额外动作，返回空 actions。say 字段留空，主动交谈由同行场景处理。"
                     )

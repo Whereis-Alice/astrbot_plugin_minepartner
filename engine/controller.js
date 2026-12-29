@@ -4,6 +4,7 @@ const { goals: G } = require('mineflayer-pathfinder')
 const { SafeMovements, watchRoute } = require('./navigation')
 const { Vec3 } = require('vec3')
 const { DANGER, HOSTILE, HUNTABLE, SENSITIVE, ensure, findPlayer, readable, uuidOf, visible } = require('./safety')
+const { weaponFor, sameStack } = require('./equipment')
 const { resetSight, glance } = require('./perception')
 const { watchConstruction } = require('./terrain')
 const { Skills, food, inventory, tuple } = require('./skills')
@@ -252,7 +253,7 @@ class Controller {
     const first = args.actions[0].op
     if (first === 'stop' || first === 'stay') { this.stop(first === 'stop'); return { stopped: true } }
     ensure(!this.eating && Date.now() >= this.escapeUntil, '正在避险或进食，稍后再试')
-    this.cancel('被新任务接替', !autonomous && (args.handover === true || ['follow', 'guard', 'go', 'come', 'sleep', 'ride', 'retreat', 'revisit'].includes(first)))
+    this.cancel('被新任务接替', !autonomous && (args.handover === true || ['follow', 'guard', 'go', 'come', 'sleep', 'ride', 'retreat', 'revisit', 'seek'].includes(first)))
     this.suspended = false
     const job = { id: args.id, autonomous, admin: args.admin === true, actions: args.actions, index: 0,
       progress: null, controller: new AbortController(), until: Date.now() + 900000 }
@@ -272,7 +273,7 @@ class Controller {
         job.index = i
         job.until = Date.now() + 900000
         job.progress = null
-        if (this.buildMoves && ['build', 'design', 'place'].includes(job.actions[i].op)) {
+        if (this.buildMoves && ['build', 'design', 'place', 'door'].includes(job.actions[i].op)) {
           this.bot.pathfinder.setMovements(this.buildMoves)
         }
         const result = await skills.perform(job.actions[i])
@@ -337,19 +338,15 @@ class Controller {
     const b = this.bot
     if (!this.canStrike(e, hunting) || Date.now() - this.lastAttack < this.attackCooldown) return false
     this.lowerShield()
-    const blades = ['netherite_sword', 'diamond_sword', 'iron_sword', 'stone_sword', 'golden_sword', 'wooden_sword',
-      'netherite_axe', 'diamond_axe', 'iron_axe', 'stone_axe', 'golden_axe', 'wooden_axe']
-    const items = b.inventory.items()
-    const blade = blades.map(n => items.find(i => i.name === n)).find(Boolean)
-    if (blade && b.heldItem?.name !== blade.name) await b.equip(blade, 'hand')
+    const choice = weaponFor(b, e.name)
+    if (choice && !sameStack(choice.item, b.heldItem)) await b.equip(choice.item, 'hand')
     check()
     if (!this.canStrike(e, hunting)) return false
     await b.lookAt(e.position.offset(0, Math.min(e.height * 0.65 || 0.8, 1.45), 0), true)
     check()
     if (!this.canStrike(e, hunting)) return false
     b.attack(e)
-    const weapon = b.heldItem?.name || blade?.name || ''
-    this.attackCooldown = weapon.endsWith('_axe') ? (/^(stone|wooden)_/.test(weapon) ? 1300 : 1150) : 660
+    this.attackCooldown = choice?.cooldown || 660
     this.lastAttack = Date.now()
     if (this.escort && !hunting) {
       this.escapedAt = 0

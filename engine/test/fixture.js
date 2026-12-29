@@ -61,7 +61,7 @@ server.on('playerJoin', client => {
   else client.write('spawn_entity', { entityId: 8, objectUUID: uuid, type: data.entitiesByName.player.id,
     x: 14.5, y: 64, z: 5.5, pitch: 0, yaw: 0, headPitch: 0, objectData: 0, velocity: { x: 0, y: 0, z: 0 } })
   client.write('update_health', { health: 20, food: 19, foodSaturation: 4 })
-  // Recognise only the four recipes under test. Derive output from the cells the
+  // Recognise only the recipes under test. Derive output from the cells the
   // client actually clicked. Inventory and 3x3 workbench have different offsets.
   let xSelf = position.x
   client.on('position', p => { xSelf = p.x })
@@ -78,6 +78,7 @@ server.on('playerJoin', client => {
     }
     if (!id && pattern === 'oak_planks,,oak_planks,,,,,,') return ['stick', 4]
     if (!id && pattern === 'oak_planks,oak_planks,oak_planks,oak_planks,,,,,') return ['crafting_table', 1]
+    if (id === 1 && pattern === 'oak_planks,oak_planks,,oak_planks,oak_planks,,oak_planks,oak_planks,') return ['oak_door', 3]
     if (id === 1 && pattern === 'oak_planks,oak_planks,oak_planks,,stick,,,stick,') return ['wooden_pickaxe', 1]
     return null
   }
@@ -121,9 +122,9 @@ server.on('playerJoin', client => {
       if (!door.denied && door.name !== 'iron_door') setTimeout(() => { if (peer) setDoor(!door.open) }, 220)
       return
     }
-    if (placed.get(new Vec3(loc.x, loc.y, loc.z).toString()) === 'crafting_table' && version === '1.20.4') {
+    if (placed.get(new Vec3(loc.x, loc.y, loc.z).toString()) === 'crafting_table' && ['1.20.1', '1.20.4'].includes(version)) {
       out({ openedTable: true })
-      client.write('open_window', { windowId: 1, inventoryType: 12, windowTitle: chatComponent('Workbench') })
+      client.write('open_window', { windowId: 1, inventoryType: version === '1.20.1' ? 11 : 12, windowTitle: chatComponent('Workbench') })
       return syncTable()
     }
     const [x,y,z] = directions[packet.direction]
@@ -132,8 +133,14 @@ server.on('playerJoin', client => {
     const material = it?.name
     if (!material || !data.blocksByName[material] || placed.has(position.toString()) || position.y < 63) return
     if (loc.y !== 63 && !placed.has(new Vec3(loc.x,loc.y,loc.z).toString())) return
-    placed.set(position.toString(), material)
-    client.write('block_change', { location: position, type: data.blocksByName[material].defaultState })
+    if (material.endsWith('_door')) {
+      if (packet.direction !== 1 || position.y !== 64 || placed.has(position.offset(0, 1, 0).toString())) return
+      door = { name: material, x: position.x, z: position.z }
+      setDoor(false)
+    } else {
+      placed.set(position.toString(), material)
+      client.write('block_change', { location: position, type: data.blocksByName[material].defaultState })
+    }
     out({ put: material, pos: position.toString() })
     it.count--
     if (workshopOnly && !it.count) stock[36 + hotbar] = null
@@ -151,7 +158,17 @@ server.on('playerJoin', client => {
       }
       placed.delete(key)
       client.write('block_change', { location: packet.location, type: 0 })
-      out({ dug: key })
+      out({ dug: key, tool: stock[36 + hotbar]?.name })
+      if (block.endsWith('_door') && door?.x === x && door?.z === z) {
+        const other = new Vec3(x, y === 64 ? 65 : 64, z)
+        placed.delete(other.toString())
+        client.write('block_change', { location: other, type: 0 })
+        door = null
+      }
+      if (woodland && block === 'oak_log') {
+        stock[37] = new Item(data.itemsByName.oak_log.id, (stock[37]?.count || 0) + 1)
+        client.write('set_slot', { windowId: 0, stateId: 3, slot: 37, item: Item.toNotch(stock[37]) })
+      }
       if (woodland && ['spruce_log', 'birch_log'].includes(block)) {
         const slot = block === 'birch_log' ? 37 : 38
         stock[slot] = new Item(data.itemsByName[block].id, 1)
@@ -159,7 +176,7 @@ server.on('playerJoin', client => {
       }
     }
   })
-  client.on('use_entity', p => { if (p.mouse === 1) out({ attack: p.target }) })
+  client.on('use_entity', p => { if (p.mouse === 1) out({ attack: p.target, weapon: stock[36 + hotbar]?.name, slot: hotbar }) })
   client.on('chat_message', p => out({ public: p.message }))
   client.on('chat_command', p => out({ command: p.command }))
   client.on('chat_command_signed', p => out({ command: p.command }))
@@ -189,6 +206,24 @@ input.on('line', line => {
     woodland = workshopOnly = true
     stock = Array(46).fill(null)
     stock[36] = new Item(data.itemsByName.iron_axe.id, 1)
+    return peer.write('window_items', { windowId: 0, stateId: 1, items: stock.map(item => Item.toNotch(item)), carriedItem: Item.toNotch(null) })
+  }
+  if (op === 'kit') {
+    workshopOnly = true
+    stock = Array(46).fill(null)
+    text.split(' ').forEach((spec, i) => {
+      const [name, effect, level] = spec.split(':')
+      const item = stock[36 + i] = new Item(data.itemsByName[name].id, 1)
+      if (effect) {
+        if (item.componentMap) {
+          const component = { type: 'enchantments', data: {
+            enchantments: [{ id: data.enchantmentsByName[effect].id, level: Number(level) }], showTooltip: true
+          } }
+          item.components = [component]
+          item.componentMap.set(component.type, component)
+        } else item.enchants = [{ name: effect, lvl: Number(level) }]
+      }
+    })
     return peer.write('window_items', { windowId: 0, stateId: 1, items: stock.map(item => Item.toNotch(item)), carriedItem: Item.toNotch(null) })
   }
   if (op === 'logs') {

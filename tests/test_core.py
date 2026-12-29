@@ -226,6 +226,41 @@ class ConfigTests(unittest.TestCase):
         self.assertIsNone(autonomy_order("你会自己生存吗？"))
         self.assertEqual(autonomy_order("自己去生存吧，先做石镐"), ("survival", "先做石镐"))
 
+    def test_coordinate_free_search_door_build_and_single_door_scope(self):
+        for phrase, expected in [
+            ("请去找一棵树", "logs"),
+            ("帮我找一下工作台", "crafting_table"),
+            ("去找铁矿", "iron_ore"),
+            ("找水源", "water"),
+            ("找床", "bed"),
+            ("去附近找门", "door"),
+            ("seek diamond", "diamond"),
+        ]:
+            self.assertEqual(local(phrase), {"op": "seek", "item": expected}, phrase)
+        self.assertEqual(local("去找Alex"), {"op": "come", "player": "Alex"})
+        self.assertEqual(local("做门安好"), {"op": "door"})
+        self.assertEqual(local("请帮我做一扇白桦木门，然后装上"), {"op": "door", "item": "birch_door"})
+        self.assertEqual(parse_plan(BUILD, "door"), [{"op": "door"}])
+        self.assertEqual(parse_plan(ACTION, "seek bed"), [{"op": "seek", "item": "bed"}])
+        with self.assertRaises(Refused):
+            validate([local("做门安好")], Settings(allow_build=False), STATE)
+        with self.assertRaises(Refused):
+            validate([local("door oak_planks")], Settings(), STATE)
+        for phrase in ("把你前面这个门拆了", "把你面前这扇门拆掉", "请拆掉你前方的门", "dig front_door"):
+            steps = validate([local(phrase)], Settings(), STATE)
+            scope_edits(phrase, steps)
+            self.assertEqual(steps, [{"op": "dig", "pos": "front_door", "ordered": True}])
+        for text in ("主动生存", "别拆你前面的门", "如果我叫你把你面前的门拆了会怎样", "拆掉我指着的方块"):
+            with self.assertRaises(Refused):
+                scope_edits(text, [{"op": "dig", "pos": "front_door"}])
+        for bad in ("你能做门安好吗？", "别拆面前的门", "找门会不会很难", "如果我让你拆门呢"):
+            self.assertIsNone(local(bad))
+        steps = validate([local("dig 3 64 3")], Settings(), STATE)
+        scope_edits("把你前面那扇铁门拆了", steps)
+        self.assertEqual(steps[0], {"op": "dig", "pos": "front_door", "ordered": True, "item": "iron_door"})
+        with self.assertRaises(Refused):
+            scope_edits("拆掉你前面的门", [{"op": "dig", "pos": [3, 64, 2], "end": [3, 64, 3]}])
+
     def test_ambiguous_model_plans_are_rejected_without_echo(self):
         for bad in (
             {"op": "follow", "type": "stop"},
@@ -618,6 +653,34 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
 
     def spoken(self):
         return [args for method, args in self.s.engine.sent if method == "say"]
+
+    async def test_door_queries_use_correct_perspective_and_recheck_ticket(self):
+        engine = self.s.engine
+        engine.rpc = AsyncMock(return_value={"name": "oak_door", "pos": [1, 64, 4]})
+        await self.s.handle(GROUP, "把你前面这个门拆了")
+        engine.rpc.assert_awaited_once_with("query", op="front_door", item=None)
+        self.assertEqual(
+            self.s.job.actions,
+            [{"op": "dig", "ordered": True, "item": "oak_door", "pos": [1, 64, 4], "frontDoor": True}],
+        )
+        job = self.s.job
+        engine.rpc.return_value = {"name": "stone", "pos": [2, 64, 2]}
+        with self.assertRaisesRegex(Refused, "不是门"):
+            await self.s.handle(GROUP, "拆掉我指着的门")
+        self.assertEqual(engine.rpc.await_args.kwargs["op"], "focus")
+        self.assertIs(self.s.job, job)
+        engine.rpc.return_value = {"name": "iron_door", "pos": [1, 64, 4]}
+        with self.assertRaisesRegex(Refused, "木门"):
+            await self.s.handle(GROUP, "拆掉你面前的木门")
+
+        async def displaced(*args, **kwargs):
+            self.s.ticket += 1
+            return {"name": "oak_door", "pos": [2, 64, 4]}
+
+        engine.rpc.side_effect = displaced
+        with self.assertRaisesRegex(Refused, "失效"):
+            await self.s.handle(GROUP, "把你前面这个门拆了")
+        self.assertIs(self.s.job, job)
 
     async def test_greeting_never_pauses_and_a_request_in_the_same_burst_still_works(self):
         self.s.cfg = self.s.brain.cfg = replace(self.cfg, alias="爱丽丝")

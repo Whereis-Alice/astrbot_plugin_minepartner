@@ -55,7 +55,8 @@ HELP = """方块旅伴 · /mp 帮助
 服务器 /mp servers、/mp server 生存服、/mp 切服 生存服、/mp play 生存服 优先做石镐
 生存 /mp 自己去生存吧，先做石镐、/mp 智能同行、/mp 关闭自主
 拆除 /mp focus、/mp dig target、/mp dig 12 64 8 14 66 8 glass
-探索 /mp status、inventory、players、nearby、scan、find oak_log、recipe stick、go 12 64 8
+探索 /mp 找工作台、找铁矿、scan、find oak_log、recipe stick、go 12 64 8
+门 /mp 做门安好、把你前面这个门拆了、拆掉我指着的门
 制作 /mp collect oak_log 3、craft oak_planks 4、give bread 2、装备铁镐、整备
 建造 /mp preview cabin、supplies cabin、prepare cabin、build cabin、mark 家、return 家
 组合行动 /mp 先砍3根原木，然后合成8块木板，再跟着我
@@ -701,6 +702,10 @@ class Service:
                 )
                 if key in observed
             ) + "".join("\n" + location_report(x) for x in observed.get("remembered", []))
+            if observed.get("doorway"):
+                summary += "\n看见可用门洞，装门直接用 door"
+            if observed.get("frontDoor"):
+                summary += "\n正前方的门 · " + observed["frontDoor"]["name"]
             if observed.get("needsTool"):
                 summary += "\n缺合适工具 · " + "、".join(observed["needsTool"])
             if observed.get("nextTool"):
@@ -897,6 +902,21 @@ class Service:
                 self.rooms.landmarks(peer.room),
             )
             scope_edits(text, checked)
+            for step in checked:
+                if step.get("pos") != "front_door":
+                    continue
+                target = await self.engine.rpc("query", op="front_door", item=step.get("item"))
+                if ticket != self.ticket or (guard and not guard()):
+                    raise Refused("本轮请求已失效，未拆门。")
+                if step.pop("woodenOnly", False) and re.search(r"iron_door|copper_door", target["name"]):
+                    raise Refused("正前方不是木门。")
+                if not target["name"].endswith("_door") or target["name"] != step.get("item", target["name"]):
+                    raise Refused("正前方的门已经变化。")
+                step.update(
+                    pos=position(target["pos"], self.cfg, self.engine.state),
+                    item=target["name"],
+                    frontDoor=True,
+                )
             if not link and any(step.get("pos") == "target" for step in checked):
                 raise Refused("请先绑定角色，再对着目标方块告诉我。")
             if link:
@@ -905,6 +925,12 @@ class Service:
                         target = await self.focus(peer)
                         if ticket != self.ticket or (guard and not guard()):
                             raise Refused("本轮请求已失效，请重新指向目标。")
+                        if step.pop("woodenOnly", False) and re.search(
+                            r"iron_door|copper_door", target["name"]
+                        ):
+                            raise Refused("你指的不是木门。")
+                        if step.pop("doorOnly", False) and not target["name"].endswith("_door"):
+                            raise Refused("你指的不是门，请对准要拆的门。")
                         if step.get("item", target["name"]) != target["name"]:
                             raise Refused("指向的方块和要拆的材料不一致。")
                         step.update(
@@ -980,6 +1006,8 @@ class Service:
                     "retreat": "先撤！",
                     "wave": "嘿！",
                     "revisit": "我回去看看还在不在。",
+                    "seek": "好，我去附近找找。",
+                    "door": "我先去看看门洞和材料。",
                     "give": "我找找，等我一下。",
                     "craft": "我试着做一下。",
                     "make": "我先理理材料。",
