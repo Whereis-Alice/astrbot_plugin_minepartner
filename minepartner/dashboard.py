@@ -104,7 +104,18 @@ class Dashboard:
             "autonomy_mode": s.autonomy_mode,
             "active_profile": self.active_profile,
             "autonomy_priority": s.priority,
+            "autonomy_review": list(s.auto_review.values()),
+            "awaiting": (
+                {
+                    "goal": s.awaiting.job.goal_id,
+                    "trace": s.awaiting.job.trace,
+                    "observed": s.awaiting.observed,
+                }
+                if s.awaiting
+                else None
+            ),
             "goals": s.goals.view(),
+            "recovering": s.recovery.job.trace if s.recovery else "",
             "autonomy_paused": s.auto_paused,
             "usage": {**s.brain.usage(), "social": dict(s.companion.stats), "today": s.ledger.overview()},
             "tools": [

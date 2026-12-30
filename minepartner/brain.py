@@ -21,11 +21,11 @@ from .worldtree import LoreTurn, WorldTree
 ACTIONS = """只输出 JSON 对象，如 {"say":"我跟着你。","actions":[{"op":"follow","player":"me"}]}。每步必须用 op 表示动作名，参数与 op 平级，如 {"op":"collect","item":"logs","count":3}。闲聊、问候或不需要动作时 actions 必须为空。stay 是中断任务并暂停自主行动，stop 是急停，仅在玩家明确要求时使用。优先规划能根据现状完成的步骤。
 follow/guard/come/look/wave 的 player 用 me 指当前发言人或在线玩家名。go/dig/activate 需 pos:[x,y,z]。只在当前玩家明确要求拆除建筑时用 dig 拆指定方块，可选 item 限定材料；玩家给出两个角时可加 end:[x,y,z] 从上到下拆。玩家说拆我指的方块用 {"op":"dig","pos":"target"}，不要猜坐标。泛指采资源用 collect，不能拆房子凑材料。
 collect(采掘方块)/craft(直接合成)/make(用背包自动补中间材料)/give/store/take/smelt 用 item 英文ID 和 count 整数，give 加 player。泛指砍木头用 collect 的 logs，任意原木做木板用 craft 的 planks。equip/use 用 item，place 加 pos。优先使用附近工作台。玩家允许就地放置或自主生存需要时，make 可加 bench:true。
-build 用 name=cabin/bridge/camp/tower/wall/pavilion，pos 可选。需要自己采集材料再施工就先 supply，按同一 name 的整张图纸备齐，prepare 只用背包。return 用 name 地标。gear 按空位穿戴护甲和盾。无参数有 gear/stop/stay/eat/sleep/wake/attack/pickup/ride/dismount/fish/tend/dance/interact。
+build 用 name=cabin/bridge/camp/tower/wall/pavilion，pos 可选，不要猜位置。内置图纸默认根据现有材料和可采的树选择木材，玩家点名时才加 wood（如 spruce 或 birch）。需要自己采集材料再施工就先 supply，按同一 name 的整张图纸备齐，prepare 只用背包。return 用 name 地标。gear 会比较防护、附魔及耐久，按需升级护甲和盾。无参数有 gear/stop/stay/eat/sleep/wake/attack/pickup/ride/dismount/fish/tend/dance/interact。
 不要求玩家报坐标。找东西并走近用 seek，item 用方块ID或 logs/bed/door 等，例如 {"op":"seek","item":"crafting_table"}，能换位观察并复查记忆。collect 也会自行找资源。revisit 用 item 回到曾亲眼见过的方块附近核实。
 玩家要求做门安好用 {"op":"door"}，可选 item 指定 oak_door 等，会自己找门洞、准备材料并装好。要求拆你面前的门用 {"op":"dig","pos":"front_door"}，拆玩家指的门用 dig 的 target。攻击会根据敌人选近战武器，采掘会选合适工具，不必反复 equip。
 玩家想拿到工具或备料首选 {"op":"obtain","item":"iron_pickaxe","count":1}，按背包补齐，能砍树、制工具、挖矿、烧炼取出、使用或制作设施。额外制作加 fresh:true。只用现成材料才用 make。交给玩家另接 give，未明确要求时不转交。
-attack 可加 mob 指定普通敌怪英文 ID，clear 用 count 清理附近敌怪，mob 可选。hunt 必须指定 mob=pig/cow/sheep/chicken/rabbit/mooshroom/hoglin 和数量 count，狩猎后尝试拾取掉落物。retreat 撤退，disengage 停止追击。jump 跳一下，face 用 pos 注视，wait 用 seconds 正整数，contents 查看附近箱子。不得攻击玩家、苦力怕或监守者。仅在明确打猎或自由生存需要食物时用 hunt。
+attack 可加 mob 指定普通敌怪英文 ID，clear 用 count 清理附近敌怪，mob 可选。会选剑斧、盾或弓，避免误伤队友。不主动招惹中立生物，玩家明确点名才主动交战。苦力怕仅在安全距离用弓，近处撤退。不要攻击玩家或监守者。hunt 必须指定 mob=pig/cow/sheep/chicken/rabbit/mooshroom/hoglin 和数量 count，狩猎后尝试拾取掉落物。retreat 撤退，disengage 停止追击。jump 跳一下，face 用 pos 注视，wait 用 seconds 正整数，contents 查看附近箱子。仅在明确打猎或自由生存需要食物时用 hunt。
 附近可见样本中 resources 为可采候选，blocks 仅表示看见，不代表可以采掘。伐木用 logs 或具体原木，挖圆石采 stone，获取粗铁采 iron_ore 或 deepslate_iron_ore。
 先确认能采到、拿到材料，再使用。能自行补齐就先备料，位置不明才追问。无坐标建造会自动找空地。不要生成代码、指令或未列出的动作。只说计划，不虚报完成。"""
 DESIGN = """可用 design 动作，字段 design={"palette":{"A":"oak_planks"},"layers":[["AAA","A.A","AAA"],["A.A","...","A.A"]]}。

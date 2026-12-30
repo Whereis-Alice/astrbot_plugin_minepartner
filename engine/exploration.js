@@ -2,7 +2,8 @@
 
 const { goals: G } = require('mineflayer-pathfinder')
 const { Vec3 } = require('vec3')
-const { DANGER, SENSITIVE, HOSTILE, clearRay, visible } = require('./safety')
+const { DANGER, SENSITIVE, clearRay, visible } = require('./safety')
+const { hostile: isThreat } = require('./combat')
 const { intersects, terrainAt } = require('./terrain')
 const { recall } = require('./perception')
 
@@ -42,7 +43,7 @@ function viewpoints (bot, cfg, origin = bot.entity.position, tried = [], radius 
   const base = here.floored()
   const at = terrainAt(bot)
   const old = visits(bot)
-  const hostile = Object.values(bot.entities || {}).filter(e => e?.isValid && HOSTILE.has(e.name) &&
+  const hostile = Object.values(bot.entities || {}).filter(e => isThreat(bot, e) &&
     here.distanceTo(e.position) <= 24 && visible(bot, e)).slice(0, 12)
   const limit = Math.min(12, cfg.max_range - 1, radius)
   const radii = [...new Set([limit, 8, 5, 3])].filter(r => r >= 3 && r <= limit)

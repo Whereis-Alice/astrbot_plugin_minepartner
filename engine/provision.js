@@ -9,7 +9,7 @@ const { effectsOf, remaining } = require('./equipment')
 const { expedition } = require('./exploration')
 const { blueprint } = require('./blueprints')
 const { findSeen, inspect, recall } = require('./perception')
-const { inventory, treeLogs, demand, plankPlan, benchSite } = require('./workshop')
+const { inventory, treeLogs, demand, plankPlan, benchSite, selectWood, reportWood } = require('./workshop')
 
 const planks = treeLogs.map(n => n.replace('_log', '_planks'))
 const ores = {
@@ -387,10 +387,22 @@ class Provision {
 async function supply (skills, step) {
   const { bot, cfg } = skills
   ensure(cfg.allow_build, '建造已关闭')
-  const { totals, cells } = blueprint({ name: step.name }, cfg.max_blocks)
+  const choice = { ...step, op: 'supply' }
+  let why = selectWood(bot, cfg, choice)
+  // No stock or viable tree in sight. Let normal exploration find a real
+  // tree before committing the entire project to the default oak palette.
+  if (why === '沿用图纸' && cfg.allow_dig && !quantity(bot, 'logs') && !quantity(bot, 'planks')) {
+    await obtain(skills, { item: 'logs', count: 1 })
+    delete choice.wood
+    why = selectWood(bot, cfg, choice)
+  }
+  if (choice.wood) step.wood = choice.wood
+  reportWood(skills, step, why)
+  const { totals, cells } = blueprint(step, cfg.max_blocks)
   if (bot.game.gameMode !== 'creative') {
     const plan = new Provision(skills)
-    const order = ['glass', 'stone_bricks', 'oak_fence', 'oak_planks', 'oak_log', 'cobblestone']
+    const family = step.wood || 'oak'
+    const order = ['glass', 'stone_bricks', family + '_fence', family + '_planks', family + '_log', 'cobblestone']
     const targets = Object.entries(totals).sort(([a], [b]) => order.indexOf(a) - order.indexOf(b))
     const seen = new Set()
     for (;;) {
@@ -408,7 +420,7 @@ async function supply (skills, step) {
     }
   }
   skills.job.proof = {
-    op: 'supply', name: step.name, creative: bot.game.gameMode === 'creative',
+    op: 'supply', name: step.name, ...(step.wood && { wood: step.wood }), creative: bot.game.gameMode === 'creative',
     stock: Object.fromEntries(Object.keys(totals).map(name => [name, quantity(bot, name)]))
   }
   return '已备齐 ' + step.name + ' 蓝图材料 ×' + cells.length

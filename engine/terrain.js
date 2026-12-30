@@ -178,6 +178,68 @@ function nearStructure (bot, pos, at = terrainAt(bot), radius = 2, batch = null,
   return false
 }
 
+// A wall can be several blocks thick. Follow its exposed plane, not just
+// the radius around the pick. A window, lamp or witnessed placement belongs
+// to that same face only while the intervening masonry stays continuous.
+// With no fittings, require a repeated, freestanding three-high cross section.
+function facade (bot, block, at = terrainAt(bot)) {
+  if (!natural(block)) return ''
+  const p = block.position
+  const open = b => b && (AIR.has(b.name) || plants.test(b.name))
+  for (const [nx, , nz] of faces.slice(2)) {
+    const cell = (side, y, depth = 0) => at(p.x + side * nz - depth * nx, p.y + y, p.z + side * nx - depth * nz)
+    if (!open(cell(0, 0, -1))) continue
+    let base = 0
+    while (base > -2 && natural(cell(0, base - 1)) && open(cell(0, base - 1, -1))) base--
+    // Check the adjacent level too when a previous route has already
+    // removed the head block. Ground with no raised face isn't a wall.
+    const same = b => b?.name === block.name
+    const band = side => same(cell(side, base)) && same(cell(side, base + 1))
+    if (!band(0) && !band(1) && !band(-1)) continue
+    let depth = 1
+    while (depth <= 5 && natural(cell(0, base, depth))) depth++
+    const panel = side => {
+      if (depth > 5 || !band(side) || !same(cell(side, base + 2))) return false
+      for (const dy of [base, base + 1, base + 2]) {
+        if (!open(cell(side, dy, -1)) || !open(cell(side, dy, depth)) || !same(cell(side, dy, depth - 1))) return false
+      }
+      return true
+    }
+    let panels = Number(panel(0))
+    for (const dir of [-1, 1]) {
+      let continuous = true
+      for (let i = 1; i <= 7; i++) {
+        const side = dir * i
+        let solid = 0
+        for (let h = base; h <= base + 2; h++) {
+          const part = cell(side, h)
+          if (made(bot, part) || made(bot, cell(side, h, -1))) return '连续墙面连接门窗、设施或施工记录'
+          if (natural(part) && open(cell(side, h, -1))) solid++
+        }
+        if (solid < 2) break
+        continuous = continuous && panel(side)
+        if (continuous && ++panels >= 5) return '等厚且两面外露的规则墙体'
+      }
+    }
+  }
+  return ''
+}
+
+function onWall (bot, floor, at) {
+  if (!natural(floor)) return false
+  if (facade(bot, floor, at)) return true
+  // A roof can be approached from above. Only probe its edges at a drop.
+  const p = floor.position
+  for (const [x, , z] of faces.slice(2)) {
+    for (let d = 1; d <= 3; d++) {
+      const edge = at(p.x + d * x, p.y, p.z + d * z)
+      if (!natural(edge)) break
+      if (AIR.has(at(p.x + (d + 1) * x, p.y, p.z + (d + 1) * z)?.name) && facade(bot, edge, at)) return true
+    }
+  }
+  return false
+}
+
 // Opposing exposed faces and a continuous sheet are common on dirt huts,
 // stone walls, pillars and suspended floors. Dig into a bank, not a partition.
 function embedded (pos, at, travel) {
@@ -213,12 +275,15 @@ function supportsStructure (bot, pos, at) {
   return false
 }
 
-function canClear (bot, block, at = terrainAt(bot)) {
+function canClear (bot, block, at = terrainAt(bot), skipped) {
   if (!block?.position || block.diggable === false || hazard(block) || placed(bot, block) || made(bot, block)) return false
   if (!foliage(block) && !plants.test(block.name)) {
     if (!(rock.test(block.name) || soil.test(block.name)) || !embedded(block.position, at, true)) return false
   }
-  return !supportsStructure(bot, block.position, at) && !nearStructure(bot, block.position, at)
+  const reason = supportsStructure(bot, block.position, at) ? '上方有建筑承重' :
+    nearStructure(bot, block.position, at) ? '紧邻建筑或设施' : facade(bot, block, at)
+  if (reason) skipped?.(reason)
+  return !reason
 }
 
 // Called for both candidate selection and the final check after walking/equipping.
@@ -239,7 +304,7 @@ function resource (bot, block, { canopy = false, loose = false } = {}, at = terr
       return b && (AIR.has(b.name) || (y === -1 && natural(b)))
     })
   }
-  if (soil.test(n) || rock.test(n) || n.startsWith('raw_')) return embedded(p, at, false)
+  if (soil.test(n) || rock.test(n) || n.startsWith('raw_')) return embedded(p, at, false) && !facade(bot, block, at)
   return ore.test(n) || plants.test(n) || foliage(block) || gathered.test(n)
 }
 
@@ -280,7 +345,7 @@ function canScaffold (bot, ref, dest, at = terrainAt(bot), planned = false) {
   if (!ref || !dest || !AIR.has(dest.name) || hazard(ref)) return false
   const p = dest.position
   if (!planned && !natural(ref) && !placed(bot, ref)?.scaffold) return false
-  if (!planned && (ref.boundingBox !== 'block' || made(bot, ref) || supportsStructure(bot, ref.position, at))) return false
+  if (!planned && (ref.boundingBox !== 'block' || made(bot, ref) || supportsStructure(bot, ref.position, at) || onWall(bot, ref, at))) return false
   if (nearStructure(bot, p, at) || intersects(bot, p, false)) return false
   for (const [x, y, z] of faces) {
     const b = at(p.x + x, p.y + y, p.z + z)
@@ -296,7 +361,7 @@ function canScaffold (bot, ref, dest, at = terrainAt(bot), planned = false) {
 
 function buildingSite (bot, foot, at, height, bridge, batch = null) {
   const floor = at(foot.x, foot.y - 1, foot.z)
-  const sound = (natural(floor) || (batch && placed(bot, floor)?.batch === batch)) &&
+  const sound = ((natural(floor) && !onWall(bot, floor, at)) || (batch && placed(bot, floor)?.batch === batch)) &&
     !hazard(floor) && floor.boundingBox === 'block'
   return (sound || (bridge && floor?.name === 'water')) &&
     !nearStructure(bot, foot, at, 2, batch, Math.max(2, height - 1))

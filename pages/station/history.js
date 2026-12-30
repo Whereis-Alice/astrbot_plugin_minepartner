@@ -15,6 +15,50 @@ function goalHistory (row) {
   b.dataset.kind = 'history'
   return b
 }
+function traceHistory (row) {
+  const b = btn('完整过程', () => followEvent('Trace', row.trace), 'link')
+  b.setAttribute('aria-label', '查看同一请求的执行过程 ' + row.trace)
+  b.dataset.kind = 'trace'
+  return b
+}
+function goalLinks (row) {
+  return row.trace ? [goalHistory(row), traceHistory(row)] : [goalHistory(row)]
+}
+function timeline (steps) {
+  const panel = $('timeline')
+  const focused = panel.contains(document.activeElement) && document.activeElement.dataset.goal
+  panel.replaceChildren()
+  panel.hidden = !steps?.length
+  if (panel.hidden) return
+  const trace = journal.filters.trace
+  const heading = trace ? '同一请求' : '待办 #' + journal.filters.goal
+  panel.append(div('row between', el('h2', heading + '的执行过程'), el('small', '按首次记录排列 · 保留期内的全部阶段')))
+  const list = el('ol', null, 'stages')
+  for (const step of steps) {
+    const row = el('li', null, 'historyStage')
+    const result = step.action
+    const status = result?.kind === 'success' ? 'done' : result && result.level !== 'info' ? 'issue' : 'open'
+    row.classList.add(status)
+    const title = step.request?.text.startsWith('已加入待办 · ') ? step.request.text.slice(8).trim() : ''
+    const first = el('strong', [step.goal ? '#' + step.goal : '本次行动', title].filter(Boolean).join(' · '))
+    const line = div('row between', first, el('small', eventTime(step.updated) + ' 更新'))
+    if (trace && step.goal) {
+      const only = btn('只看 #' + step.goal, () => followEvent('Goal', step.goal), 'link')
+      only.dataset.goal = step.goal
+      line.append(only)
+    }
+    row.append(line)
+    for (const [label, entry] of [['进展', result], ['现场', step.decision], ['回执', step.receipt], ['游戏', step.game]]) {
+      if (!entry || (title && entry === result && entry.text === step.request.text)) continue
+      const extra = entry === step.receipt && step.retries ? ' · 拒收 ' + step.retries + ' 次' : ''
+      row.append(div('stageDetail ' + entry.level, el('span', label), el('span', entry.text + extra)))
+    }
+    list.append(row)
+  }
+  panel.append(list)
+  if (steps.some(s => s.receipt)) panel.append(el('small', '提交给 QQ 适配器后，无法确认对方是否收到。可在原会话用 /mp 回执 补查。'))
+  if (focused) list.querySelector('[data-goal="' + focused + '"]')?.focus({ preventScroll: true })
+}
 function historyMessage (message, retry = false) {
   const box = $('historyStatus')
   box.replaceChildren(message)
@@ -151,6 +195,7 @@ function syncHistory () {
     $('historyForm').reset()
     $('historyRows').replaceChildren()
     $('historyStats').replaceChildren()
+    timeline()
     $('historyPosition').textContent = ''
     historyMessage('')
     historyControls()
@@ -198,6 +243,7 @@ async function readHistory (reset, rev) {
     if (reset) { journal.filters = null; journal.cutoff = 0 }
     $('historyRows').replaceChildren()
     $('historyStats').replaceChildren()
+    timeline()
     $('historyPosition').textContent = ''
     historyMessage(validated ? '未能读取日志，请检查插件版本、数据目录或稍后重试。' : err.message, validated)
     return false
@@ -213,6 +259,7 @@ function eventTime (seconds) {
   return new Date(seconds * 1000).toLocaleString('sv-SE', { hour12: false })
 }
 function renderHistory (data) {
+  timeline(data.timeline)
   const warnings = []
   if (data.error) warnings.push(data.error)
   if (data.dropped) warnings.push('存储繁忙，本次运行有 ' + data.dropped + ' 条未能写入。')

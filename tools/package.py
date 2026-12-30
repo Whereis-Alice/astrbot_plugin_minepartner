@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 NAME = "astrbot_plugin_minepartner"
 VERSION = json.loads((ROOT / "engine/package.json").read_text("utf-8"))["version"]
 SPIGOT_HASH = "a6e6a32e882ec3861be5ef307c5289e3926c0a25489d66da880e98a83e139592"
-ENGINE = """package.json package-lock.json blueprints.js blueprints.json controller.js
-    delivery.js doors.js equipment.js exploration.js index.js java-only.js navigation.js perception.js provision.js safety.js senses.js skills.js terrain.js workshop.js""".split()
+ENGINE = """package.json package-lock.json blueprints.js blueprints.json combat.js controller.js
+    delivery.js doors.js equipment.js exploration.js index.js java-only.js navigation.js perception.js products.js provision.js safety.js senses.js skills.js terrain.js workshop.js""".split()
 CONNECTOR = "connector.example.json connector.js pair.js start-connector.cmd start-connector.sh".split()
 PLUGIN = """__init__.py main.py metadata.yaml requirements.txt _conf_schema.json logo.png
     README.md LICENSE CHANGELOG.md assets/scout-classic.png

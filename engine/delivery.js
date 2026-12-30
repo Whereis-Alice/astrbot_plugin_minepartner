@@ -1,30 +1,99 @@
 'use strict'
 
-const { findPlayer, uuidOf, visible } = require('./safety')
+const { beginProduct, endProduct, identity, reservations } = require('./products')
+const { findPlayer, uuidOf, visible, ensure } = require('./safety')
+const { effectsOf } = require('./equipment')
+
+function worth (bot, i) {
+  const named = i.customName || i.customLore || i.componentMap?.has('custom_name')
+  return (named ? 100000 : 0) + Object.keys(effectsOf(bot, i)).length * 1000 +
+    (i.maxDurability ? 1 - (i.durabilityUsed || 0) / i.maxDurability : 0)
+}
+
+function selectStacks (bot, s, items = bot.inventory.items()) {
+  const lot = s.product && reservations.get(bot)?.get(s.product)
+  if (s.product) ensure(lot?.delta && lot.item === s.item && lot.dimension === bot.game.dimension,
+    '无法核对新制物品，请检查背包后重新指定')
+  const available = new Map(lot?.delta)
+  const preferred = i => lot?.slots.find(x => x.slot === i.slot && x.key === identity(i))
+  const candidates = items.filter(i => i.name === s.item && Number.isInteger(i.slot))
+    .filter(i => {
+      if (lot) return !!preferred(i)
+      if (s.select === 'worn') return i.durabilityUsed > 0
+      if (s.select === 'plain') return Object.keys(effectsOf(bot, i)).length === 0
+      if (s.select === 'enchanted') return Object.keys(effectsOf(bot, i)).length > 0
+      if (s.select) return effectsOf(bot, i)[s.select] > 0
+      return true
+    }).sort((a, b) => worth(bot, a) - worth(bot, b) || b.count - a.count)
+  const rows = []
+  let left = s.count
+  for (const i of candidates) {
+    const key = identity(i)
+    const count = Math.min(left, i.count, lot ? Math.min(preferred(i).gained, available.get(key) || 0) : Infinity)
+    if (count <= 0) continue
+    rows.push({ key, slot: i.slot, count, size: i.count })
+    if (lot) available.set(key, available.get(key) - count)
+    left -= count
+    if (!left) break
+  }
+  ensure(left === 0, lot ? '新制物品已变化，不会改用旧装备，请核对背包' : '背包中缺少指定物品')
+  return rows
+}
+
+async function tossSelected (skills, s, rows, target, receipt) {
+  const b = skills.bot
+  if (s.product) reservations.get(b)?.delete(s.product)
+  for (const { key, slot, count, size } of rows) {
+    // Mode 4 drops directly from the checked slot without using the cursor.
+    for (let n = 0; n < count; n++) {
+      skills.check()
+      const i = b.inventory.slots[slot]
+      ensure(!b.currentWindow && !b.inventory.selectedItem && i && identity(i) === key && i.count === size - n,
+        '交付槽位已变化，请先核对背包')
+      const p = findPlayer(b, s.player)
+      ensure(p?.entity === target && (!s.uuid || uuidOf(p.uuid) === uuidOf(s.uuid)) &&
+        visible(b, target) && target.position.distanceTo(b.entity.position) <= 3, '接收人走远或被遮挡')
+      receipt?.throwing()
+      await skills.wait(b.clickWindow(slot, count === size ? 1 : 0, 4))
+      if (count === size) break
+    }
+  }
+}
 
 // Public Java packets contain no reliable thrower field. Correlate only new drops
 // beside us during the toss, and report what we saw, not ownership or inventory.
-function watchDelivery (bot, target, name, count) {
+function watchDelivery (bot, target, name, count, expected = null) {
   const player = Object.values(bot.players).find(p => p.entity === target)
   const uuid = uuidOf(player?.uuid)
   const start = bot.entity.position.clone()
-  const until = Date.now() + 1500
+  let until = Date.now() + 1500
+  const capacity = 16 + (expected || []).reduce((n, r) => n + (r.count === r.size ? 1 : r.count), 0)
   const candidates = new Map()
   const matched = new Map()
+  const seen = new Set()
+  const outstanding = new Map()
+  for (const row of expected || []) outstanding.set(row.key, (outstanding.get(row.key) || 0) + row.count)
   let total = 0, collected = 0, other = false, ambiguous = false
   let complete
   const finished = new Promise(resolve => { complete = resolve })
   const spawn = e => {
-    if (Date.now() > until || candidates.size >= 16 || !['item', 'Item', 'item_stack'].includes(e?.name)) return
+    if (Date.now() > until || candidates.size >= capacity || !['item', 'Item', 'item_stack'].includes(e?.name)) return
     if (e.position?.distanceTo(start.offset(0, 1.25, 0)) <= 1.45) candidates.set(e.id, e)
   }
   const identify = e => {
-    if (Date.now() > until || candidates.get(e?.id) !== e || matched.has(e.id)) return
+    if (Date.now() > until || candidates.get(e?.id) !== e || seen.has(e.id)) return
     let stack
     try { stack = e.getDroppedItem?.() } catch { return }
     if (stack?.name !== name || !Number.isSafeInteger(stack.count) || stack.count < 1) return
+    if (expected) {
+      const key = identity(stack)
+      if (!outstanding.has(key)) return
+      if (outstanding.get(key) < stack.count) { ambiguous = true; complete(); return }
+      outstanding.set(key, outstanding.get(key) - stack.count)
+    }
     total += stack.count
     if (total > count) { ambiguous = true; complete(); return }
+    seen.add(e.id)
     matched.set(e.id, stack.count)
   }
   const collect = packet => {
@@ -44,6 +113,7 @@ function watchDelivery (bot, target, name, count) {
   bot._client.on('collect', collect)
   let timer
   return {
+    throwing () { until = Date.now() + 1500 },
     get proof () {
       if (ambiguous || other || collected !== count) return null
       return { op: 'give', player: player.username, uuid, item: name, count: collected }
@@ -64,4 +134,4 @@ function watchDelivery (bot, target, name, count) {
     }
   }
 }
-module.exports = { watchDelivery }
+module.exports = { beginProduct, endProduct, selectStacks, tossSelected, watchDelivery }

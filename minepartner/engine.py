@@ -47,6 +47,7 @@ class Engine:
         self.tasks: set[asyncio.Task] = set()
         self.socket = self.runner = None
         self.provision = False
+        self.smart_work = False
         self.relay_secret = ""
         self.ready = False
         self.last_frame = 0.0
@@ -69,6 +70,14 @@ class Engine:
             and any(step.get("op") in ("obtain", "supply") for step in args.get("actions", []))
         ):
             raise Refused("自动备料需要 v1.6.0 或更新的电脑连接器，请先更新。")
+        if self.cfg.transport == "connector" and self.socket is not None and not self.smart_work:
+            actions = args.get("actions", [])
+            if any(
+                s.get("op") in {"give", "take", "store"}
+                or s.keys() & {"product", "relation", "autoSite", "select", "engage", "wood"}
+                for s in actions
+            ):
+                raise Refused("当前电脑连接器不支持物品或现场核对，请先更新到 v1.7.0 或以上。")
         self.action_latest = ticket
 
         def current() -> bool:
@@ -107,6 +116,7 @@ class Engine:
             "connecting": self.connecting,
             "desired": self.desired,
             "connector": self.socket is not None,
+            "smart_work": self.cfg.transport == "local" or (self.socket is not None and self.smart_work),
             "provision": self.cfg.transport == "local" or (self.socket is not None and self.provision),
             "login": self.login,
             "retry": max(0, int(self.next_try - time.monotonic())) if self.desired else 0,
@@ -491,6 +501,9 @@ class Engine:
                 return socket
             self.socket = socket
             self.provision = hello.get("provision") == 1
+            self.smart_work = hello.get("smart_work") == 1
+            if self.provision and not self.smart_work and self.on_event:
+                self.on_event("warning", "旧电脑连接器不支持物品核对和新版建筑识别，请更新至 v1.7.0 或以上")
             if not self.provision and self.on_event:
                 self.on_event("warning", "自动备料需要 v1.6.0 或更新的电脑连接器，原有功能仍可使用")
             await socket.send_json({"ready": True})
@@ -508,7 +521,7 @@ class Engine:
         finally:
             if self.socket is socket:
                 self.socket = None
-                self.provision = False
+                self.provision = self.smart_work = False
                 if self.active or self.connecting:
                     self._lost("内网连接器断开")
             await socket.close()

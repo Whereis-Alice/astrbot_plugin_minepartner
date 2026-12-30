@@ -190,7 +190,40 @@ class History:
             if cancelled:
                 raise asyncio.CancelledError
 
-    def _read(self, world, condition, params, limit, before, ceiling, rows_only, ascending):
+    @staticmethod
+    def _timeline(con, world, ceiling, trace, goal):
+        """Include each step's latest evidence, even if the event list has several pages."""
+        if not trace and not goal:
+            return []
+        column, value = ("trace", trace) if trace else ("goal", goal)
+        rows = con.execute(
+            "WITH steps AS ("
+            "SELECT goal, min(id) first_id, min(time) started, max(time) updated, "
+            "min(CASE WHEN kind='control' THEN id END) request_id, "
+            "max(CASE WHEN kind IN ('task','success','progress','control') THEN id END) action_id, "
+            "max(CASE WHEN kind='receipt' AND instr(text,'游戏频道')=0 THEN id END) receipt_id, "
+            "max(CASE WHEN kind='receipt' AND instr(text,'游戏频道')>0 THEN id END) game_id, "
+            "max(CASE WHEN kind='game' THEN id END) decision_id, "
+            "sum(kind='receipt' AND text LIKE 'QQ 适配器未接收%') retries "
+            f"FROM events WHERE world=? AND id<=? AND {column}=? GROUP BY goal) "
+            "SELECT steps.*, e.id, e.kind, e.level, e.text FROM steps JOIN events e "
+            "ON e.id IN (request_id,action_id,receipt_id,decision_id,game_id) "
+            "ORDER BY first_id,e.id",
+            (world, ceiling, value),
+        )
+        summary = {}
+        for row in rows:
+            part = summary.get(row["goal"])
+            if part is None:
+                part = {k: row[k] for k in ("goal", "started", "updated", "retries")}
+                summary[row["goal"]] = part
+            entry = {"text": sanitized(row["text"]), "level": row["level"], "kind": row["kind"]}
+            for name in ("request", "action", "receipt", "decision", "game"):
+                if row[name + "_id"] == row["id"]:
+                    part[name] = entry
+        return list(summary.values())
+
+    def _read(self, world, condition, params, limit, before, ceiling, rows_only, ascending, trace="", goal=0):
         with contextlib.closing(sqlite3.connect(self.path, timeout=2)) as con:
             con.row_factory = sqlite3.Row
             con.execute("PRAGMA query_only=ON")
@@ -214,6 +247,8 @@ class History:
                     (world,),
                 )
                 extra = {"counts": dict(summary), "models": [sanitized(row[0]) for row in models]}
+                if trace or goal:
+                    extra["timeline"] = self._timeline(con, world, ceiling, trace, goal)
             order = " AND id>? ORDER BY id ASC" if ascending else " AND id<? ORDER BY id DESC"
             cursor = before if ascending else before or ceiling + 1
             rows = con.execute(
@@ -247,6 +282,8 @@ class History:
                 ceiling,
                 str(query.get("rows_only")) == "1",
                 query.get("order") == "asc",
+                query.get("trace"),
+                number(query.get("goal", 0), 10**12),
             )
         except (sqlite3.Error, OSError) as exc:
             raise Refused(HISTORY_ERROR) from exc

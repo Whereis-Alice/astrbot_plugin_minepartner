@@ -335,7 +335,10 @@ function renderRuntime () {
     else if (state.provision === false) {
       hint = '自动备料需要 v1.6.0 或更新的电脑连接器。现有功能仍可使用。'
       root.append(el('p', hint))
-    } else root.append(line('自动备料', '支持'))
+    } else if (state.smart_work === false) {
+      hint = '请将电脑连接器更新至 v1.7.0 或以上，以启用物品核对和新版建筑识别。'
+      root.append(el('p', hint))
+    } else root.append(line('自动备料与物品核对', '支持'))
   }
   if (state.login_error) hint = state.login_error
   $('setup').hidden = !hint
@@ -565,6 +568,7 @@ function render () {
   $('social').replaceChildren(line('当前陪伴模式', chatMode),
     line('自主模式', auto + (state.autonomy_paused ? ' · 已暂停' : state.autonomy_mode && state.autonomy_mode !== cfg.autonomy_mode ? ' · 临时' : '')),
     ...(state.autonomy_priority ? [line('本次生存重点', state.autonomy_priority)] : []),
+    ...(state.autonomy_review?.length ? [line('自主行动待核对', state.autonomy_review.join('、') + ' · 请检查现场后重新交代目标，其他生存活动照常')] : []),
     line('收到游戏聊天', (social.heard || 0) + ' 条'), line('绑定玩家回复', (social.replies || 0) + ' 次'),
     line('重生后接话', (social.respawn_replies || 0) + ' 次'),
     line('MC 访客对话', cfg.visitor_chat ? (social.visitors || 0) + ' 次回复' : '关闭'), line('近一小时主动判断', sceneUsage),
@@ -573,7 +577,7 @@ function render () {
     line('保持沉默或已打断', ((social.silent || 0) + (social.interrupted || 0)) + ' 次'))
   const tools = state.tools || []
   const activeTools = tools.filter(x => x.state === 'active').length
-  $('toolStatus').textContent = !cfg.native_tool ? '自然聊天工具已关闭' : !online ? '离线 · 授权会话可用进出游戏工具' : !joined.length ? '等待会话接入' : '已在线 · 按会话和人设授权'
+  $('toolStatus').textContent = !cfg.native_tool ? '自然聊天工具已关闭' : !online ? '离线 · 可约定上号任务、管理待办和补查回执' : !joined.length ? '等待会话接入' : '已在线 · 按会话和人设授权'
   $('registered').textContent = activeTools + ' / ' + tools.length + ' 启用'
   $('tools').replaceChildren(...tools.map(x => line(div('', el('strong', x.title), el('small', x.name)), x.state === 'active' ? x.calls + ' 次' : x.state === 'disabled' ? '已停用' : '未注册')))
   renderEvents()
@@ -748,15 +752,15 @@ async function init () {
     const name = selected, rev = config.revision
     const result = await control('site', {name, pos: value ? value.split(/\s+/).map(Number) : null})
     if (!result?.site) return
-    const { origin, dimension, remaining, total, missing, grounded } = result.site
+    const { origin, dimension, remaining, total, missing, grounded, wood } = result.site
     const cost = Object.entries(missing).map(([mat, n]) => (materials[mat]?.[0] || mat) + ' ×' + n).join('、')
     if (!remaining) return toast('这个位置的图纸已经完整。')
     if (cost) return toast('还缺 ' + cost + '。可以先点「自动备齐建材」。', true)
     const line = origin.join(' ')
-    const prompt = '起点 ' + line + '，还需放置 ' + remaining + ' / ' + total + ' 块。底层待建位置中有 ' + grounded + ' 格下方有支撑。将替换当前行动，旋转预览仅改变视角。'
+    const prompt = (wood ? '木材 ' + wood + '。' : '') + '起点 ' + line + '，还需放置 ' + remaining + ' / ' + total + ' 块。底层待建位置中有 ' + grounded + ' 格下方有支撑。将替换当前行动，旋转预览仅改变视角。'
     if (await ask('开始建造' + blueprints[name] + '？', prompt, '开始施工')) {
       if (rev !== config.revision || dimension !== state.state.dimension) return toast('世界或设置发生变化，请重新检查。', true)
-      await control('action', {action: 'build ' + name + ' ' + line, dimension})
+      await control('action', {action: ['build', name, wood, line].filter(Boolean).join(' '), dimension})
     }
   }
   $('resumeBuild').onclick = async () => {

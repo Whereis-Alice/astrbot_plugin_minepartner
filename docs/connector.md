@@ -69,7 +69,7 @@ location = /minepartner {
 
 ## 手动运行与更新
 
-**升级到 v1.6.1 时，请同步更新电脑端。** 自动备料、余热利用、施工前复查和建筑识别都由电脑上的引擎负责。升级时保留 `.minepartner/`，其中的 `terrain/` 保存最近观察到的施工位置。连接后「服务器」应显示「自动备料　支持」。v1.4 和 v1.5 仍可使用各自已有的动作，缺少新功能时会提示更新。早于 v1.4 的连接器缺少地形识别能力，须先升级。保留原有的私有配置、账号缓存和隧道设置，无需重新绑定玩家。连接器显示已连接表示电脑已就绪，旅伴是否已进服请看「营地」。
+**升级到 v1.7.0 时，请同步更新电脑端。** 自动备料、装备选择、交付核对、施工前复查和建筑识别都由电脑上的引擎负责。升级时保留 `.minepartner/`，其中的 `terrain/` 保存最近观察到的施工位置。连接后「服务器」应显示「自动备料与物品核对　支持」。v1.4 至 v1.6 仍可使用已有的兼容动作，交付、存取和需要现场核对的新参数会要求同步升级，缺少新功能时会提示更新。早于 v1.4 的连接器缺少地形识别能力，须先升级。保留原有的私有配置、账号缓存和隧道设置，无需重新绑定玩家。连接器显示已连接表示电脑已就绪，旅伴是否已进服请看「营地」。
 
 ```sh
 npm run setup
@@ -80,7 +80,7 @@ node connector.js
 已有 `connector.json` 时跳过配对。向导不会覆盖已有文件。可指定配置路径，如 `node connector.js /home/operator/minepartner/connector.json`。
 
 1. 先在「营地」离开游戏，用 Ctrl+C 结束旧连接器，保留旧目录作为备份。
-2. 将 `MinePartner-Connector-v1.6.1.zip` 解压到新目录，也可使用同版本源码中的 `engine/`。从源码构建独立 ZIP 时，在仓库根目录执行 `python tools/package.py --out dist`。确认新目录有 `navigation.js`、`terrain.js`、`equipment.js`、`exploration.js`、`doors.js` 和 `provision.js`，在其中执行 `npm run setup`。
+2. 将 `MinePartner-Connector-v1.7.0.zip` 解压到新目录，也可使用同版本源码中的 `engine/`。从源码构建独立 ZIP 时，在仓库根目录执行 `python tools/package.py --out dist`。确认新目录有 `navigation.js`、`terrain.js`、`equipment.js`、`exploration.js`、`doors.js`、`provision.js`、`products.js` 和 `combat.js`，在其中执行 `npm run setup`。
 3. 复制自己的 `connector.json` 和 `.minepartner/` 到新目录，或指定原配置文件路径。启动新目录里的 `node connector.js`。如果使用快捷方式或开机启动脚本，记得更新它的工作目录。回「营地」加入游戏。
 
 不要将个人配置或登录目录打包发给别人。

@@ -1,5 +1,7 @@
 'use strict'
 
+const { reserved } = require('./products')
+
 // Java melee damage including the player's base point, and attacks per second.
 // The order of the inventory must not decide between e.g. a wood sword and an axe.
 const tier = { wooden: 0, golden: 0, stone: 1, copper: 1, iron: 2, diamond: 3, netherite: 4 }
@@ -51,7 +53,7 @@ function weaponFor (bot, mob) {
   let best = null
   for (const item of bot.inventory.items()) {
     const stats = melee(item.name)
-    if (!stats || remaining(item) < 1) continue
+    if (!stats || remaining(item) < 1 || reserved(bot, item)) continue
     const ench = effectsOf(bot, item)
     let [damage, speed] = stats
     if (ench.sharpness) damage += 0.5 * (ench.sharpness + 1)
@@ -108,6 +110,7 @@ function harvestTool (bot, block, { requested, ordered = false, travel = false }
     (/_ore$|glass|^(stone|deepslate|grass_block|ice|bookshelf|glowstone)$/.test(block.name))
   let best = null, plain = null, silkOnly = false
   for (const item of bot.inventory.items()) {
+    if (reserved(bot, item)) continue
     if (!item.maxDurability && !plain) plain = item
     if (remaining(item) < 1) continue
     const ok = can(item.type)
@@ -129,7 +132,55 @@ function harvestTool (bot, block, { requested, ordered = false, travel = false }
   if (silkOnly && !ordered && !travel) throw new Error('只有精准采集工具，得不到 ' + requested + '，需要一把不带精准采集的合格工具')
   // Mineflayer's unequip can throw a stack out of a full inventory. Prefer
   // an ordinary stack for hand mining instead; never discard anything.
-  return free && bot.heldItem?.maxDurability ? plain : null
+  return (free && bot.heldItem?.maxDurability) || reserved(bot, bot.heldItem) ? plain : null
 }
 
-module.exports = { effectsOf, harvestTool, liveMiningTime, remaining, sameStack, weaponFor }
+const pieces = ['helmet', 'chestplate', 'leggings', 'boots', 'shield']
+const armor = {
+  leather: [1, 3, 2, 1], golden: [2, 5, 3, 1], chainmail: [2, 5, 4, 1], copper: [2, 4, 3, 1],
+  iron: [2, 6, 5, 2], diamond: [3, 8, 6, 3], netherite: [3, 8, 6, 3], turtle: [2]
+}
+function rating (bot, item, piece) {
+  if (!item || remaining(item) <= 1) return -1
+  const [material, type] = item.name.split('_')
+  const score = piece === 4 ? (item.name === 'shield' ? 1 : 0) :
+    (type === pieces[piece] && armor[material]?.[piece])
+  if (!score) return -1
+  const effects = effectsOf(bot, item)
+  // Unknown custom items and binding curses should never lock a slot.
+  if (effects.binding_curse || effects.curse_of_binding || item.customName || item.customLore ||
+      (item.nbt && !item.nbt.value) || (item.componentMap?.has('enchantments') && !item.componentMap.get('enchantments')?.data)) return -1
+  const fraction = item.maxDurability ? Math.min(1, remaining(item) / item.maxDurability) : 1
+  const bonus = (effects.protection || 0) * 0.46 + (effects.feather_falling || 0) * 0.18 +
+    (effects.unbreaking || 0) * 0.07 + (effects.mending || 0) * 0.2 +
+    (effects.projectile_protection || 0) * 0.12 + (effects.blast_protection || 0) * 0.13 +
+    (effects.fire_protection || 0) * (bot.game?.dimension?.endsWith('the_nether') ? 0.45 : 0.12) +
+    ((effects.respiration || 0) + (effects.depth_strider || 0)) * (bot.entity?.isInWater ? 0.6 : 0.1)
+  return score + bonus + ({ diamond: 0.35, netherite: 0.62 }[material] || 0) + fraction * 0.27 -
+    (fraction < 0.05 || remaining(item) <= 4 ? 2 : 0)
+}
+
+function upgrades (bot) {
+  const changes = []
+  const slots = ['head', 'torso', 'legs', 'feet', 'off-hand']
+  for (const [piece, slot] of slots.entries()) {
+    if (!bot.getEquipmentDestSlot || !bot.inventory.slots) break
+    const dest = bot.getEquipmentDestSlot(slot)
+    const current = bot.inventory.slots[dest]
+    const protectedGold = current?.name.startsWith('golden_') && bot.game?.dimension?.endsWith('the_nether')
+    if (current && (protectedGold || current.customName || current.customLore ||
+        (piece === 4 && current.name !== 'shield') || (piece !== 4 && !current.name.endsWith('_' + pieces[piece])) ||
+        effectsOf(bot, current).binding_curse || effectsOf(bot, current).curse_of_binding)) continue
+    let best = current ? rating(bot, current, piece) + 0.12 : 0
+    let item
+    for (const candidate of bot.inventory.items()) {
+      if (reserved(bot, candidate)) continue
+      const score = rating(bot, candidate, piece)
+      if (score > best) { best = score; item = candidate }
+    }
+    if (item) changes.push({ slot, dest, item, current })
+  }
+  return changes
+}
+
+module.exports = { effectsOf, harvestTool, liveMiningTime, remaining, sameStack, weaponFor, upgrades }

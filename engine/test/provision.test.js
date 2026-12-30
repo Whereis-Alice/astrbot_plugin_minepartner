@@ -285,3 +285,33 @@ test('blueprint provisioning can use natural oak as an exact material after craf
   assert.equal(f.stock.oak_log, 6)
   assert.equal(f.stock.oak_planks, 20)
 })
+
+for (const v of ['1.20.1', '1.21.1', '1.21.11', '26.1']) {
+  test(v + ' complete plan uses local birch, preserving pillars; explicit oak is never substituted', async () => {
+    const { supply } = require('../provision')
+    const { blueprint } = require('../blueprints')
+    const f = lab(v, { birch_log: 11, cobblestone: 7 })
+    const step = { op: 'supply', name: 'camp' }
+    await supply(f.skills, step)
+    assert.equal(step.wood, 'birch')
+    assert.deepEqual(f.stock, { birch_log: 6, birch_planks: 20, cobblestone: 7 })
+    assert.deepEqual(f.skills.job.proof.stock, blueprint(step, 160).totals)
+    assert.equal(f.gathered.length, 0)
+    const oak = { op: 'supply', name: 'camp', wood: 'oak' }
+    await supply(f.skills, oak)
+    assert.equal(oak.wood, 'oak')
+    assert.equal(f.stock.oak_log, 6)
+    assert.equal(f.stock.oak_planks, 20)
+    assert.deepEqual(blueprint({ op: 'design', wood: 'birch', design: { palette: { A: 'oak_planks' }, layers: [['A']] } }, 10).totals,
+      { oak_planks: 1 })
+  })
+}
+test('no timber in sight explores for any natural log first and commits a single palette', async () => {
+  const { supply } = require('../provision')
+  const f = lab('1.20.1', { cobblestone: 7 })
+  const step = { op: 'supply', name: 'camp' }
+  await supply(f.skills, step)
+  assert.deepEqual(f.gathered[0], ['logs', 1])
+  assert.ok(f.gathered.slice(1).every(([name]) => name === 'birch_log'))
+  assert.deepEqual(f.skills.job.proof.stock, { birch_log: 6, birch_planks: 20, cobblestone: 7 })
+})

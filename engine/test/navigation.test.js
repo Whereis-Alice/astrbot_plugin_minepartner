@@ -124,6 +124,24 @@ for (const version of ['1.20.1', '1.21.11']) {
     assert.throws(() => frontDoor(bot, cfg), /没看见/)
   })
 
+  test(version + ' entrance-relative removal rejects unrelated or ambiguous glass', () => {
+    const { bot, door, put } = room(version)
+    const { query } = require('../skills')
+    bot.world = { raycast: () => null }
+    const glass = [new Vec3(0, 64, 1), new Vec3(1, 65, -3)]
+    bot.findBlocks = () => glass
+    door('oak_door', 'south', false, 0, -3)
+    for (const p of glass) put(p.x, p.y, p.z, 'glass')
+    const target = () => query(bot, { max_range: 16 }, { op: 'relative', relation: 'entrance', item: 'glass' })
+    assert.deepEqual(target().pos, [1, 65, -3])
+    glass.push(new Vec3(-1, 65, -3))
+    put(-1, 65, -3, 'glass')
+    assert.throws(target, /多块/)
+    put(0, 64, -3, 'air')
+    put(0, 65, -3, 'air')
+    assert.throws(target, /没有看到/)
+  })
+
   test(version + ' installation requires a usable opening; autonomous work only uses its own frame', () => {
     const { bot, put } = room(version)
     bot.world = { raycast: () => null }
@@ -270,6 +288,26 @@ for (const version of ['1.20.1', '1.21.11']) {
     put(2, 64, 1, 'chest')
     await skills.place(dest, 'oak_planks')
     assert.equal(writes, 2, 'an exact manual location remains usable')
+  })
+
+  test(version + ' flat, deep walls and offset windows are protected from following, gathering and foundations', () => {
+    for (const [material, depth, window] of [['stone', 3, 3], ['dirt', 4, -4], ['stone', 3, null], ['dirt', 6, 5]]) {
+      const { bot, moves, put } = room(version)
+      moves.canDig = true
+      for (let x = 1; x <= depth; x++) for (let z = -6; z <= 6; z++) {
+        for (let y = 64; y <= 66; y++) put(x, y, z, z === window && y === 65 ? 'glass' : material)
+      }
+      for (const y of [66, 65, 64]) {
+        const b = bot.blockAt(new Vec3(1, y, 0))
+        assert.equal(moves.safeToBreak(b), false)
+        assert.equal(resource(bot, b), false)
+      }
+      assert.equal(canScaffold(bot, bot.blockAt(new Vec3(1, 66, 0)), bot.blockAt(new Vec3(1, 67, 0))), false)
+      if (window !== null) {
+        put(1, 66, 0, 'air')
+        assert.equal(moves.safeToBreak(bot.blockAt(new Vec3(1, 65, 0))), false)
+      }
+    }
   })
 
   test(version + ' a natural bank can be opened, unless the live site now has a structure', () => {

@@ -4,6 +4,7 @@ const { Movements, pathfinder } = require('mineflayer-pathfinder')
 const { Vec3 } = require('vec3')
 const { AIR, DANGER, SENSITIVE, clearRay, eyeOf, ensure } = require('./safety')
 const { harvestTool, liveMiningTime } = require('./equipment')
+const { reserved } = require('./products')
 const { canClear, canScaffold, cheap, digRisk, isOrdinary, recordPlacement, terrainAt } = require('./terrain')
 
 const entrance = /(?:^|_)(?:door|fence_gate)$/
@@ -24,6 +25,7 @@ class SafeMovements extends Movements {
     super(bot)
     this.blockedDoors = new Map()
     this.hazards = new Set()
+    this.spared = new Map()
     this.scafoldingBlocks = cheap.map(n => bot.registry.itemsByName[n]?.id).filter(Boolean)
     this.digCost = 3
     this.placeCost = 8
@@ -36,13 +38,13 @@ class SafeMovements extends Movements {
 
   countScaffoldingItems () {
     return this.bot.inventory.items().reduce((sum, i) =>
-      sum + (this.scafoldingBlocks.includes(i.type) && isOrdinary(i) ? i.count : 0), 0)
+      sum + (this.scafoldingBlocks.includes(i.type) && isOrdinary(i) && !reserved(this.bot, i) ? i.count : 0), 0)
   }
 
   getScaffoldingItem () {
     const items = this.bot.inventory.items()
     for (const id of this.scafoldingBlocks) {
-      const stack = items.find(i => i.type === id && isOrdinary(i))
+      const stack = items.find(i => i.type === id && isOrdinary(i) && !reserved(this.bot, i))
       if (stack) return stack
     }
     return null
@@ -51,6 +53,7 @@ class SafeMovements extends Movements {
   clearCollisionIndex () {
     super.clearCollisionIndex()
     this.hazards?.clear()
+    this.spared?.clear()
   }
 
   getBlock (pos, dx, dy, dz) {
@@ -69,7 +72,9 @@ class SafeMovements extends Movements {
 
   safeToBreak (block) {
     if (!this.canDig || !block?.position || this.blocksCantBreak.has(block.type)) return false
-    if (!canClear(this.bot, block, this.at)) return false
+    if (!canClear(this.bot, block, this.at, why => {
+      if (!this.spared.has(why)) this.spared.set(why, block.name)
+    })) return false
     const above = this.bot.blockAt(block.position.offset(0, 1, 0), false)
     if (!above || SENSITIVE.test(above.name) || DANGER.has(above.name)) return false
     return super.safeToBreak(block)
@@ -155,6 +160,7 @@ function travelPlugin (bot) {
         pf.movements instanceof SafeMovements && pf.movements.safeToBreak(live), '目标方块已变化')
       const risk = digRisk(bot, live)
       ensure(!risk, risk)
+      ensure(!reserved(bot, bot.heldItem), '手中物品正在等待交付')
       bot.emit('minepartnerRouteEdit', '寻路破障 · ' + live.name)
       return bot.dig(live, ...args)
     },
@@ -164,7 +170,7 @@ function travelPlugin (bot) {
       const dest = ref.position.plus(face)
       const live = bot.blockAt(ref.position, false)
       ensure(pf.goal && pf.isBuilding() && pf.movements instanceof SafeMovements &&
-        isOrdinary(stack) && pf.movements.scafoldingBlocks.includes(stack.type) &&
+        isOrdinary(stack) && !reserved(bot, stack) && pf.movements.scafoldingBlocks.includes(stack.type) &&
         live?.stateId === ref.stateId && canScaffold(bot, live, bot.blockAt(dest, false)), '放置前目标已变化')
       await bot.placeBlock(live, face, ...args)
       ensure(bot.blockAt(dest, false)?.name === stack.name, '服务端没有确认放置')
@@ -219,6 +225,11 @@ function watchRoute (bot, notice) {
     }
     if (result.status === 'noPath') report('没有可用的安全路线')
     if (result.status === 'timeout') report('寻路超时')
+    const saved = bot.pathfinder.movements.spared
+    if (saved?.size) {
+      for (const [why, where] of saved) report('建筑保护 · 跳过 ' + where + ' · ' + why)
+      saved.clear()
+    }
     for (const name of bot.pathfinder.movements.hazards) report('寻路已排除附近的' + dangerNames[name])
     bot.pathfinder.movements.hazards.clear()
   }

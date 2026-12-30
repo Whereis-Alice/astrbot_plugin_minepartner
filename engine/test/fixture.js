@@ -117,14 +117,17 @@ server.on('playerJoin', client => {
       return
     }
     if (packet.slot === -999 && packet.mode === 5 && id === 1) return syncTable()
-    if (packet.slot === -999 && cursor) {
-      const count = packet.mouseButton === 1 ? 1 : cursor.count
-      out({ dropped: cursor.name, count })
-      if (cursor.name === 'bread' && version === '1.20.4') {
+    const direct = !id && packet.mode === 4 && !cursor && packet.slot >= 9
+    const drop = direct ? stock[packet.slot] : packet.slot === -999 && cursor
+    if (drop) {
+      const count = packet.mouseButton === (direct ? 0 : 1) ? 1 : drop.count
+      out({ dropped: drop.name, count })
+      if (version === '1.20.4') {
         client.write('spawn_entity', { entityId: 27, objectUUID: '00000003-2222-3333-4444-555555555555', type: data.entitiesByName.item.id,
           x: xSelf, y: 65.25, z: position.z, pitch: 0, yaw: 0, headPitch: 0, objectData: 0, velocity: { x: 0, y: 0, z: 0 } })
-        client.write('entity_metadata', { entityId: 27, metadata: [{ key: 8, type: 'item_stack', value: Item.toNotch(new Item(cursor.type, count)) }] })
+        client.write('entity_metadata', { entityId: 27, metadata: [{ key: 8, type: 'item_stack', value: Item.toNotch(new Item(drop.type, count, drop.metadata, drop.nbt)) }] })
         client.write('collect', { collectedEntityId: 27, collectorEntityId: 8, pickupItemCount: count })
+        client.write('entity_destroy', { entityIds: [27] })
       }
     }
     cursor = Item.fromNotch(packet.cursorItem)
@@ -307,6 +310,10 @@ input.on('line', line => {
       x: Number(x), y: 64, z: Number(z), pitch: 0, yaw: 0, headPitch: 0, objectData: 0, velocity: { x: 0, y: 0, z: 0 } })
   }
   if (op === 'clearMob') return peer.write('entity_destroy', { entityIds: [13] })
+  if (op === 'angry') {
+    const key = data.entitiesByName[text].metadataKeys.indexOf('mob_flags')
+    return peer.write('entity_metadata', { entityId: 13, metadata: [{ key, type: 'byte', value: 4 }] })
+  }
   if (op === 'resource') {
     const [name, x, y, z] = text.split(' ')
     const location = new Vec3(Number(x), Number(y), Number(z))
@@ -317,6 +324,7 @@ input.on('line', line => {
   if (op === 'bread') {
     const slots = Array(46).fill(null)
     slots[37] = new Item(data.itemsByName.bread.id, 2)
+    stock = slots
     return peer.write('window_items', { windowId: 0, stateId: 1, items: slots.map(item => Item.toNotch(item)), carriedItem: Item.toNotch(null) })
   }
   if (op === 'supply') return giveItems()

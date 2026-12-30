@@ -32,9 +32,17 @@ function initGoals () {
 
 async function changeGoal (kind, row) {
   const rev = state.goals?.revision
+  const affected = new Set(row ? [row.id] : [])
+  const linked = []
+  if (row) for (const step of state.goals.items) {
+    if (!affected.has(step.requires)) continue
+    affected.add(step.id)
+    linked.push('#' + step.id + ' ' + step.title)
+  }
+  const consequences = linked.length ? '还会一并移除依赖它的 ' + linked.join('、') + '。' : ''
   if (kind === 'clear' && !await ask('清空未执行项？', '移除这个世界中排队、暂停和待核对的目标。正在做的事和完成记录会保留。', '清空未执行项')) return
-  if (kind === 'remove' && !await ask('移除这项待办？', '#' + row.id + '　' + row.title + '。后续待办将按新顺序执行。', '移除')) return
-  if (kind === 'cancel' && !await ask('立即取消当前目标？', '停止 #' + row.id + ' 并移除，保留已完成的部分。队列剩余项将暂停，确认后可继续。', '停止并移除')) return
+  if (kind === 'remove' && !await ask('移除这项待办？', '#' + row.id + '　' + row.title + '。' + consequences + '其余项将按新顺序执行。', '移除')) return
+  if (kind === 'cancel' && !await ask('立即取消当前目标？', '停止并移除 #' + row.id + '，保留已完成的部分。' + consequences + '队列剩余项将暂停，确认后可继续。', '停止并移除')) return
   await control('goals', { kind, id: row?.id, goals_revision: rev })
 }
 
@@ -73,12 +81,13 @@ function renderGoals () {
   const alert = board.error || (rest.some(r => !r.authorized)
     ? '有玩家待办在等待原会话授权。请原玩家在原会话说「继续待办」。'
     : b.online ? issue ? '#' + issue.id + ' ' + issue.title + ' · ' + (issue.reason || '请核对现场后再继续') : ''
-      : '可以先列好目标。进入游戏后点「继续待办」开始。')
+      : waiting ? '正在等本次上号完成。排队中的任务会自动开始，已暂停的待办保持暂停。'
+        : '可以先列好目标。进入游戏后点「继续待办」开始。')
   $('goalAlert').textContent = alert
   $('goalAlert').hidden = !alert
   const task = b.task
   const stage = b.reflex || (b.suspended ? '急停中' : task ? labels[task.op] || task.op : b.escort ? (labels[b.escort.mode] || '同行') + ' · ' + b.escort.player : '')
-  const headline = active ? active.title : stage || (!b.online ? '等待加入游戏' : state.thinking ? '正在规划' : '等待下一件事')
+  const headline = active ? active.title : state.awaiting ? '等待引擎核实结果' : stage || (!b.online ? '等待加入游戏' : state.thinking ? '正在规划' : '等待下一件事')
   const now = $('goalLive')
   const liveTitle = div('row between', el('strong', headline), el('span', active ? '#' + active.id + ' · ' + active.source : task?.autonomous ? '自主行动' : b.online ? '在线' : '离线', 'goalTag'))
   const info = task?.progress
@@ -91,7 +100,16 @@ function renderGoals () {
         : waiting?.reason || (rest.length ? '暂无可执行的待办' : '生存重点 · ' + state.autonomy_priority)))
   }
   if (active?.pause_after) parts.push(el('small', '当前项完成后暂停，点击「继续待办」可恢复调度。'))
-  if (active) parts.push(div('row', goalHistory(active), goalButton('取消当前项', 'cancel', active, false, 'removeGoal')))
+  if (state.awaiting) {
+    const copy = state.awaiting.observed ? '已看到执行进度，正在等最终结果。' : '尚未收到接单确认，正在核对任务编号。'
+    parts.push(el('small', copy + '不会重复下单。', 'goalReason'))
+    if (!active && state.awaiting.trace) parts.push(traceHistory(state.awaiting))
+  }
+  if (state.recovering) parts.push(div('row', el('small', '避险后将重新确认上一项目标，收到新指令就停止恢复。'), traceHistory({ trace: state.recovering })))
+  if (active?.fresh_delivery) parts.push(el('small', '只交付本次新增的物品，保留原有装备。'))
+  if (active) parts.push(div('row', ...goalLinks(active),
+    goalButton(active.pause_after ? '取消暂停' : '做完后暂停', active.pause_after ? 'resume' : 'pause', active),
+    goalButton('取消当前项', 'cancel', active, false, 'removeGoal')))
   const previous = document.activeElement?.closest('#goalLive') ? document.activeElement.dataset.kind : ''
   now.replaceChildren(...parts)
   if (previous) now.querySelector('[data-kind="' + previous + '"]')?.focus({ preventScroll: true })
@@ -104,17 +122,19 @@ function renderGoals () {
   const entries = rest.map((row, i) => {
     const item = el('li', null, 'goalRow')
     item.dataset.goal = row.id
-    const tag = el('span', row === next ? '下一项' : goalPhases[row.status] || '等待', 'goalTag ' + row.status)
+    const tag = el('span', row === next ? '下一项' : row.status === 'waiting' && !b.online ? '待上线' : goalPhases[row.status] || '等待', 'goalTag ' + row.status)
     const title = div('row goalName', el('b', row.title), tag)
     const copy = div('goalCopy', title, el('small', '#' + row.id + ' · ' + row.source + (row.dimension ? ' · ' + row.dimension : '')))
     if (row.reason) copy.append(el('small', row.reason, ['blocked', 'review'].includes(row.status) ? 'goalReason' : ''))
+    if (row.fresh_delivery) copy.append(el('small', '仅交付本次新增的物品', 'freshDelivery'))
     if (row.status === 'review') copy.append(el('small', '请核对已完成的部分，再移除或重新安排。'))
     const actions = div('row goalButtons')
     if (['paused', 'blocked'].includes(row.status)) actions.append(goalButton('继续', 'resume', row, !b.online || !row.authorized, 'solid'))
     if (row.status === 'waiting') actions.append(goalButton('暂停', 'pause', row))
-    actions.append(goalButton('置顶', 'top', row, !i), goalButton('上移', 'up', row, !i),
-      goalButton('下移', 'down', row, i === rest.length - 1), goalButton('移除', 'remove', row, false, 'removeGoal'))
-    actions.append(goalHistory(row))
+    actions.append(goalButton('置顶', 'top', row, !i || (!!row.requires && row.requires !== active?.id)),
+      goalButton('上移', 'up', row, !i || row.requires === rest[i - 1]?.id),
+      goalButton('下移', 'down', row, i === rest.length - 1 || rest[i + 1]?.requires === row.id),
+      goalButton('移除', 'remove', row, false, 'removeGoal'), ...goalLinks(row))
     item.append(el('span', String(i + 1).padStart(2, '0'), 'goalIndex'), copy, actions)
     return item
   })
@@ -124,7 +144,7 @@ function renderGoals () {
   }
   $('finishedGoals').replaceChildren(...(board.recent.length ? board.recent.map(r => {
     const date = new Date(r.time * 1000)
-    return div('line', div('', el('b', r.title), el('small', '#' + r.id + ' · ' + r.source), goalHistory(r)),
+    return div('line', div('', el('b', r.title), el('small', '#' + r.id + ' · ' + r.source), div('row', ...goalLinks(r))),
       el('small', date.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })))
   }) : [blank('完成的目标会留在这里。')]))
 }

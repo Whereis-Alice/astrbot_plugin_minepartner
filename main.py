@@ -9,7 +9,7 @@ from astrbot.api.star import Context, Star, StarTools
 from astrbot.api.web import json_response, request
 
 from .minepartner.dashboard import Dashboard
-from .minepartner.diagnostics import traced
+from .minepartner.diagnostics import traced, tracing
 from .minepartner.native import (
     ACTION,
     BUILD,
@@ -191,18 +191,19 @@ class MinePartner(Star):
         if not isinstance(turn, Turn):
             self.service.note("tool", f"{name} · 未获得本轮授权或已过期", level="warning")
             return EXPIRED
-        try:
-            source = "QQ 私聊" if turn.peer.private else "QQ 群聊"
-            self.service.note("tool", f"{source} · 模型调用 {name}")
-            result = await turn.call(self.service, event, name, arg, preview=preview)
-            self.service.note("tool", f"{name} · 结果已返回模型")
-            return result
-        except Refused as exc:
-            self.service.note("tool", f"{name} · {exc}", level="warning")
-            return str(exc)
-        except Exception as exc:  # noqa: BLE001 - avoid leaking provider and adapter internals.
-            self.service.note("warning", f"游戏工具 {name} 调用失败 · {type(exc).__name__}")
-            return "游戏工具未能确认结果，请先查询状态，勿重复提交。"
+        with tracing(turn.trace):
+            try:
+                source = "QQ 私聊" if turn.peer.private else "QQ 群聊"
+                self.service.note("tool", f"{source} · 模型调用 {name}")
+                result = await turn.call(self.service, event, name, arg, preview=preview)
+                self.service.note("tool", f"{name} · 结果已返回模型")
+                return result
+            except Refused as exc:
+                self.service.note("tool", f"{name} · {exc}", level="warning")
+                return str(exc)
+            except Exception as exc:  # noqa: BLE001 - avoid leaking provider and adapter internals.
+                self.service.note("warning", f"游戏工具 {name} 调用失败 · {type(exc).__name__}")
+                return "游戏工具未能确认结果，请先查询状态，勿重复提交。"
 
     @filter.llm_tool(name=QUERY)
     async def minepartner_query(self, event: AstrMessageEvent, query: str = "status") -> str:
@@ -254,7 +255,7 @@ class MinePartner(Star):
         """Minecraft 装备、分享与生活。
 
         Args:
-            action(string): equip 物品ID、gear 补护甲盾牌、give 物品ID 数量 [玩家]、pickup/eat/fish。
+            action(string): equip 物品ID、gear 按附魔和耐久升级护甲盾牌、give 物品ID 数量 [玩家]、pickup/eat/fish。
         """
         return await self._tool(event, ITEMS, action)
 
@@ -272,7 +273,7 @@ class MinePartner(Star):
         """Minecraft 建造。核实材料和位置，得到施工请求再提交。
 
         Args:
-            action(string): door [门ID] 自己找门洞、备料安装，无需坐标。place 方块 x y z。缺材料要自己找用 supply 名称 -> build 名称，可单步。prepare 名称只用背包，build 名称 [x y z] 默认自动选址。名称 cabin/bridge/camp/tower/pavilion/wall。续建 resume。自定义用 design 后接 JSON，例 {"palette":{"A":"oak_planks"},"layers":[["AA"],["A."]]}，自下而上，pos 可选。
+            action(string): door [门ID] 自己找门洞、备料安装，无需坐标。place 方块 x y z。缺材料要自己找用 supply 名称 -> build 名称，可单步。prepare 名称只用背包，build 名称 [树种] [x y z] 默认自动选材和选址，例如 build camp spruce。名称 cabin/bridge/camp/tower/pavilion/wall。续建 resume。自定义用 design 后接 JSON，例 {"palette":{"A":"oak_planks"},"layers":[["AA"],["A."]]}，自下而上，pos 可选。
         """
         return await self._tool(event, BUILD, action)
 
@@ -302,7 +303,7 @@ class MinePartner(Star):
         """控制自己加入或离开 Minecraft 服务器，或查看当前在线状态。
 
         Args:
-            action(string): servers（可用服务器名）、connect [名称]（加入或换服）、switch 名称（只选择）、play 名称 [生存重点]（换服上号并自由生存）、disconnect（退游戏）、status（查看在线状态）、auto_survival [生存重点]（自主生存，可持续推进目标）、auto_assist（智能同行）、auto_off（关闭自主）。
+            action(string): servers（可用服务器名）、connect [名称]（加入或换服，当前服上号帮忙会从原话接单）、switch 名称（只选择）、play 名称 [生存重点]（换服上号并自由生存）、disconnect（退游戏）、status（查看在线状态）、auto_survival [生存重点]（自主生存，可持续推进目标）、auto_assist（智能同行）、auto_off（关闭自主）。
         """
         return await self._tool(event, SESSION, action)
 
@@ -317,7 +318,8 @@ class MinePartner(Star):
             and turn.calls
             and not turn.usage_recorded
         ):
-            turn.usage_recorded = self.service.ledger.observe(event, run_context, response)
+            with tracing(turn.trace):
+                turn.usage_recorded = self.service.ledger.observe(event, run_context, response)
 
     @filter.after_message_sent()
     async def after_reply(self, event: AstrMessageEvent) -> None:

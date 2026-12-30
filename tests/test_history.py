@@ -62,6 +62,32 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Refused):
             await self.log.receipts("")
 
+    async def test_timeline_belongs_to_request_across_pages_and_respects_snapshot(self):
+        owner = scope("owner")
+        with tracing("Tplan", goal=30):
+            self.events.record("control", "已加入待办 · 制作铁镐")
+            self.events.record("game", "建筑保护 · 跳过 stone · 上方有建筑承重")
+            self.events.record("success", "已完成", recipient=owner)
+            self.events.record("receipt", "QQ 适配器未接收，稍后补发一次")
+            self.events.record("receipt", "任务回报已补交 QQ 适配器")
+        with tracing("Tplan", goal=31):
+            self.events.record("task", "交付中")
+        data = await self.log.read({"trace": "Tplan", "limit": 1, "order": "asc"})
+        self.assertEqual(len(data["items"]), 1)
+        a, b = data["timeline"]
+        self.assertEqual((a["goal"], a["retries"], b["goal"]), (30, 1, 31))
+        self.assertEqual(a["action"]["kind"], "success")
+        self.assertIn("建筑保护", a["decision"]["text"])
+        self.assertIn("补交", a["receipt"]["text"])
+        self.assertNotIn(owner, json.dumps(data))
+        with tracing("Tplan", goal=31):
+            self.events.record("task", "未确认拾取", level="warning")
+        older = await self.log.read({"trace": "Tplan", "ceiling": data["ceiling"], "before": data["next"]})
+        self.assertEqual(data["timeline"], older["timeline"])
+        one = await self.log.read({"goal": 31})
+        self.assertEqual(one["timeline"][0]["action"]["level"], "warning")
+        self.assertNotIn("timeline", await self.log.read({"trace": "Tplan", "rows_only": 1}))
+
     async def test_redaction_and_storage(self):
         private = [
             "abk_" + "W" * 30,

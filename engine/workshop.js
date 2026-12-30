@@ -2,13 +2,36 @@
 
 const { findSeen, recall, inspect } = require('./perception')
 const { blueprint } = require('./blueprints')
-const { openGround } = require('./terrain')
+const { resource, terrainAt, openGround } = require('./terrain')
 const { ensure, AIR, DANGER, SENSITIVE, FORBIDDEN, ITEM } = require('./safety')
+const { Vec3 } = require('vec3')
+const sides = [new Vec3(0, 1, 0), new Vec3(1, 0, 0), new Vec3(-1, 0, 0), new Vec3(0, 0, 1), new Vec3(0, 0, -1)]
 const treeLogs = 'oak birch spruce jungle acacia dark_oak cherry mangrove pale_oak'.split(' ').map(n => n + '_log')
+
+// Natural trunks have matching, non-persistent leaves. Player beams do not.
+function underCanopy (bot, block) {
+  if (!treeLogs.includes(block?.name) || block.getProperties?.()?.axis !== 'y') return false
+  const leaves = block.name.replace(/_log$/, '_leaves')
+  for (let h = 0; h <= 8; h++) {
+    const trunk = block.position.offset(0, h, 0)
+    const part = bot.blockAt(trunk, false)
+    if (part?.name !== block.name || part.getProperties?.()?.axis !== 'y') break
+    for (const d of sides) {
+      const pos = trunk.plus(d)
+      const leaf = bot.blockAt(pos, false)
+      if (leaf?.name !== leaves || String(leaf.getProperties?.()?.persistent) !== 'false') continue
+      if (inspect(bot, pos)?.name === leaves) return true
+    }
+  }
+  return false
+}
+function harvestable (bot, block, loose = false, at) {
+  return resource(bot, block, { loose, canopy: underCanopy(bot, block) }, at)
+}
 
 // Only these intermediates may be made without an explicit request for each.
 // In particular never uncraft valuables or convert a storage block into ingots.
-const intermediates = /^(?:[a-z_]+_planks|(?:oak|dark_oak|spruce|birch|jungle|acacia|mangrove|cherry|bamboo|warped|crimson|pale_oak)_slab|stick|oak_fence|stone_bricks|chest|paper|book|bowl|torch|redstone_torch|sugar|furnace|fishing_rod)$/
+const intermediates = /^(?:[a-z_]+_planks|(?:oak|dark_oak|spruce|birch|jungle|acacia|mangrove|cherry|bamboo|warped|crimson|pale_oak)_slab|stick|[a-z_]+_fence|stone_bricks|chest|paper|book|bowl|torch|redstone_torch|sugar|furnace|fishing_rod)$/
 function inventory (bot) {
   const items = Object.create(null)
   for (const i of bot.inventory.items()) items[i.name] = (items[i.name] || 0) + i.count
@@ -188,9 +211,57 @@ function craftPlan (bot, item, count, chain = true, allowBuild = false, autonomo
     ready: !estimate.shortage && (!table || !!station),
     summary: estimate.steps.map(s => [s.item, s.count]) }
 }
+// Rank whole palettes. Never mix incompatible fence recipes and never
+// change a specified species, a custom design or an in-progress building.
+function selectWood (bot, cfg, step) {
+  if (step.wood) return '按指定木材'
+  if (step.op === 'design' || bot.game?.gameMode === 'creative') return
+  const { totals } = blueprint(step, cfg.max_blocks)
+  const wood = Object.entries(totals).filter(([name]) => name.startsWith('oak_'))
+  if (!wood.length) return
+  const stock = inventory(bot)
+  const options = []
+  for (const log of treeLogs) {
+    const family = log.slice(0, -4)
+    if (!bot.registry.itemsByName[log] || wood.some(([name]) =>
+      !bot.registry.itemsByName[family + name.slice(3)] || !bot.registry.blocksByName[family + name.slice(3)])) continue
+    const logs = stock[log] || 0
+    const planks = stock[family + '_planks'] || 0
+    const fences = stock[family + '_fence'] || 0
+    const needed = Math.ceil(Math.max(0, (totals.oak_fence || 0) - fences) / 3)
+    const boardCount = (totals.oak_planks || 0) + needed * 4 + Math.ceil(Math.max(0, needed * 2 - (stock.stick || 0)) / 4) * 2
+    const shortage = Math.max(0, (totals.oak_log || 0) + Math.ceil(Math.max(0, boardCount - planks) / 4) - logs)
+    const missing = wood.reduce((sum, [name, n]) => sum + Math.max(0, n - (stock[family + name.slice(3)] || 0)), 0)
+    options.push({ family, log, missing, shortage, seen: 0 })
+  }
+  if (!options.length) return
+  if (step.op === 'supply' && !options.some(o => !o.shortage) && cfg.allow_dig && bot.findBlocks) {
+    const at = terrainAt(bot)
+    const matching = options.map(o => bot.registry.blocksByName[o.log]?.id).filter(Boolean)
+    for (const pos of bot.findBlocks({ matching, maxDistance: Math.min(32, cfg.max_range), count: 64 })) {
+      const b = inspect(bot, pos)
+      const option = b && options.find(o => o.log === b.name)
+      if (option && harvestable(bot, b, false, at)) option.seen++
+    }
+  }
+  options.sort((a, b) => Number(a.missing > 0) - Number(b.missing > 0) ||
+    Number(a.shortage > 0) - Number(b.shortage > 0) || Number(!a.seen) - Number(!b.seen) ||
+    (a.shortage - a.seen) - (b.shortage - b.seen) || a.missing - b.missing)
+  const best = options[0]
+  step.wood = best.family
+  return best.seen ? '附近可采集' : !best.shortage || stock[best.log] ||
+    stock[best.family + '_planks'] || stock[best.family + '_fence'] ? '优先现有材料' : '沿用图纸'
+}
+
+function reportWood (skills, step, why) {
+  if (why) skills.owner.emit?.('notice', { id: skills.job.id, text: '图纸选材 · ' + step.name + ' · ' + step.wood + ' · ' + why })
+}
+
 function supplies (bot, cfg, name) {
-  const { totals } = blueprint({ name }, cfg.max_blocks)
+  const step = { name, op: 'supply' }
+  selectWood(bot, cfg, step)
+  const { totals } = blueprint(step, cfg.max_blocks)
   const { summary, missing, table } = demand(bot, totals)
   return { totals, summary, missing, table }
 }
-module.exports = { craftPlan, optionsFor, demand, supplies, inventory, planBench, benchSite, freeBenchSite, treeLogs, plankPlan }
+module.exports = { selectWood, reportWood, harvestable, underCanopy, craftPlan, optionsFor, demand, supplies, inventory, planBench, benchSite, freeBenchSite, treeLogs, plankPlan }

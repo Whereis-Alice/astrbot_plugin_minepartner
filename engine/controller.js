@@ -1,5 +1,7 @@
 'use strict'
 
+const { reserved } = require('./products')
+
 const { goals: G } = require('mineflayer-pathfinder')
 const { SafeMovements, watchRoute } = require('./navigation')
 const { Vec3 } = require('vec3')
@@ -8,6 +10,8 @@ const { weaponFor, sameStack, effectsOf } = require('./equipment')
 const { resetSight, glance } = require('./perception')
 const { watchConstruction } = require('./terrain')
 const { Skills, food, inventory, tuple } = require('./skills')
+const { beginProduct, endProduct } = require('./delivery')
+const { bowFor, hostile: isThreat, hurtBy, observeApproach, shot, surrounded } = require('./combat')
 
 function safeExit (bot, enemy, distance = 8, dead = null) {
   const p = bot.entity.position.floored()
@@ -17,7 +21,7 @@ function safeExit (bot, enemy, distance = 8, dead = null) {
   // A retreat from one creeper can lead straight into the next. Score both the
   // destination and the initial direction, using a bounded list of visible mobs.
   const others = Object.values(bot.entities || {}).filter(e => e && e !== enemy && e.isValid &&
-    e.type !== 'player' && HOSTILE.has(e.name) && !dead?.has(e) && p.distanceTo(e.position) <= distance + 8)
+    isThreat(bot, e) && !dead?.has(e) && p.distanceTo(e.position) <= distance + 8)
     .sort((a, b) => p.distanceTo(a.position) - p.distanceTo(b.position)).slice(0, 16)
     .filter(e => visible(bot, e)).map(e => ({
       pos: e.position, radius: ['creeper', 'warden'].includes(e.name) ? 6 : 3,
@@ -83,6 +87,8 @@ class Controller {
     this.escapedAt = 0
     this.attacker = null
     this.pursuit = null
+    this.previousHand = this.drawing = null
+    this.lastShot = 0
     watchConstruction(bot)
     bot.on('entityHurt', (victim, source) => this.onHurt(victim, source))
     bot.on('entityDead', entity => { if (entity) this.dead.add(entity) })
@@ -90,20 +96,28 @@ class Controller {
 
   onHurt (victim, source) {
     const b = this.bot
-    if (!this.ready || this.suspended || !this.escort || !victim || !b.isAlive) return
+    if (!this.ready || this.suspended || !victim || !b.isAlive) return
+    if (victim === b.entity) {
+      hurtBy(source)
+      return
+    }
+    if (!this.escort) return
     const player = findPlayer(b, this.escort.player)
     if (!player || player.entity !== victim || uuidOf(player.uuid) !== this.escort.uuid ||
         b.entity.position.distanceTo(victim.position) > 12 || !visible(b, victim)) return
     const now = Date.now()
     // A damage animation alone says nothing about the attacker. Never infer a player target.
-    if (this.escort.mode === 'guard' && this.liveMob(source) && visible(b, source)) {
-      this.attacker = { entity: source, until: now + 3500 }
+    if ((this.escort.mode === 'guard' || (this.escort.mode === 'follow' && this.cfg.auto_defend)) &&
+        source?.type !== 'player' && source?.isValid && HOSTILE.has(source.name) && visible(b, source)) {
+      hurtBy(source)
+      this.attacker = { entity: source, until: now + 5000 }
     }
     this.cue('hurt', now)
   }
 
   spawn () {
     const bot = this.bot
+    this.previousHand = this.drawing = null
     resetSight(bot)
     const moves = new SafeMovements(bot)
     moves.canDig = this.cfg.allow_path_dig ?? !!this.cfg.allow_dig
@@ -153,7 +167,7 @@ class Controller {
       danger: near ? near.name : '', reflex: this.reflex, suspended: this.suspended,
       escort: this.escort && { mode: this.escort.mode, player: this.escort.player, uuid: this.escort.uuid, near: !!together, lost: !!this.escort.lost, searching: !!this.escort.searching },
       task: this.job && { id: this.job.id, op: this.job.actions[this.job.index]?.op, autonomous: this.job.autonomous, step: this.job.index + 1,
-        total: this.job.actions.length, progress: this.job.progress, origin: this.job.actions[this.job.index]?.pos },
+        total: this.job.actions.length, progress: this.job.progress, origin: this.job.actions[this.job.index]?.pos, wood: this.job.actions[this.job.index]?.wood },
       ping: b.player?.ping ?? null
     }
   }
@@ -166,7 +180,7 @@ class Controller {
     const held = this.bot.heldItem
     const effects = effectsOf(this.bot, held)
     const labels = { sharpness: '锋利', smite: '亡灵杀手', bane_of_arthropods: '节肢杀手', impaling: '穿刺',
-      fortune: '时运', silk_touch: '精准采集', efficiency: '效率' }
+      fortune: '时运', silk_touch: '精准采集', efficiency: '效率', power: '力量', infinity: '无限' }
     const mods = Object.entries(labels).filter(([id]) => effects[id] > 0).map(([id, label]) => label + effects[id])
     const text = action + ' ' + target + ' · ' + (held?.name || '空手') + (mods.length ? ' · ' + mods.join('、') : '')
     const key = (this.job?.id || '') + ':' + text
@@ -193,7 +207,8 @@ class Controller {
     if (this.buildMoves && b.pathfinder.movements === this.buildMoves) b.pathfinder.setMovements(this.travelMoves)
     b.clearControlStates()
     if (b.targetDigBlock) b.stopDigging()
-    if (b.usingHeldItem || this.blocking) b.deactivateItem()
+    if (this.drawing) this.abortDraw()
+    else if (b.usingHeldItem || this.blocking) b.deactivateItem()
     this.blocking = false
     if (b.currentWindow) b.currentWindow.close()
   }
@@ -205,10 +220,11 @@ class Controller {
     if (old) {
       old.controller.abort(new Error(reason))
       if (old.actions[old.index]?.op === 'fish' && this.ready) this.bot.activateItem()
-      this.emit('result', { id: old.id, ok: false, cancelled: true, detail: reason, index: old.index, origin: old.actions[old.index]?.pos })
+      this.emit('result', { id: old.id, ok: false, cancelled: true, detail: reason, index: old.index, origin: old.actions[old.index]?.pos, wood: old.actions[old.index]?.wood })
     }
     this.pursuit = null
     if (clearEscort) {
+      this.previousHand = null
       this.escort = this.scene = this.battle = this.attacker = null
       this.escapedAt = 0
       this.lastCue.clear()
@@ -292,8 +308,24 @@ class Controller {
         if (this.buildMoves && ['build', 'design', 'place', 'door'].includes(job.actions[i].op)) {
           this.bot.pathfinder.setMovements(this.buildMoves)
         }
-        const result = await skills.perform(job.actions[i])
+        const step = job.actions[i]
+        const making = ['craft', 'make', 'obtain'].includes(step.op)
+        if (making && (step.op !== 'obtain' || step.fresh)) {
+          const next = job.actions.slice(i + 1).find(a => a.item === step.item && ['give', 'make', 'craft', 'obtain'].includes(a.op))
+          if (next?.op === 'give' && !next.select) {
+            step.product = job.id + '-' + i
+            next.product = step.product
+          }
+        }
+        if (making && step.product) beginProduct(this.bot, step)
+        const result = await skills.perform(step)
         skills.check()
+        if (making && step.product) endProduct(this.bot, step)
+        if (['supply', 'prepare'].includes(step.op) && step.wood) {
+          const next = job.actions.slice(i + 1).find(a => a.name === step.name && ['prepare', 'supply', 'build'].includes(a.op))
+          if (next?.op === 'build' && !next.wood) next.wood = step.wood
+        }
+        if (['attack', 'clear', 'hunt'].includes(step.op)) await this.restoreHand(() => skills.check())
         // A later follow or build must not mask an unverified handover.
         if (job.actions[i].op === 'give' && job.proof?.count !== job.actions[i].count) unconfirmed ??= i
         if (result) notes.push(result)
@@ -308,18 +340,19 @@ class Controller {
     this.emit('result', { id: job.id, index: job.index, ok,
       ...(unconfirmed != null ? { unconfirmed } : {}),
       ...(ok && job.proof ? { proof: job.proof } : {}), detail: notes.join('；').slice(-420),
-      origin: job.actions[job.index]?.pos })
+      origin: job.actions[job.index]?.pos, wood: job.actions[job.index]?.wood })
   }
 
-  liveMob (e, allowHunt = false) {
-    return !!e?.isValid && e.type !== 'player' && (HOSTILE.has(e.name) || (allowHunt && HUNTABLE.has(e.name))) && !this.dead.has(e)
+  liveMob (e, allowHunt = false, designated = '') {
+    return !!e?.isValid && e.type !== 'player' && !this.dead.has(e) &&
+      (isThreat(this.bot, e) || (e.name === designated && HOSTILE.has(e.name)) || (allowHunt && HUNTABLE.has(e.name)))
   }
 
-  threat (range, origin = this.bot.entity.position, urgent = false, select = null, hunting = false) {
+  threat (range, origin = this.bot.entity.position, urgent = false, select = null, hunting = false, designated = '') {
     let best = null
     let nearest = range
     for (const e of Object.values(this.bot.entities)) {
-      if (!this.liveMob(e, hunting) || (select && !select(e))) continue
+      if (!this.liveMob(e, hunting, designated) || (select && !select(e))) continue
       if (urgent && !['creeper', 'warden'].includes(e.name)) continue
       const d = origin.distanceTo(e.position)
       if (d <= nearest && visible(this.bot, e)) { best = e; nearest = d }
@@ -328,9 +361,9 @@ class Controller {
   }
 
   // Never aim through a teammate or a wall. Recheck after awaiting item swaps and turns.
-  canStrike (e, hunting = false) {
+  canStrike (e, hunting = false, designated = '') {
     const b = this.bot
-    if (!this.liveMob(e, hunting) || ['creeper', 'warden'].includes(e.name) || b.health <= this.cfg.retreat_hp ||
+    if (!this.liveMob(e, hunting, designated) || ['creeper', 'warden'].includes(e.name) || b.health <= this.cfg.retreat_hp ||
         b.entity.position.distanceTo(e.position) >= 3.35 || !visible(b, e)) return false
     const from = b.entity.position.offset(0, 1.55, 0)
     const aim = e.position.offset(0, Math.min(e.height * 0.65 || 0.8, 1.45), 0).minus(from)
@@ -354,17 +387,103 @@ class Controller {
     this.bot.deactivateItem()
   }
 
-  async strike (e, check, hunting = false) {
+  async arm (item, check, shield = false) {
     const b = this.bot
-    if (!this.canStrike(e, hunting) || Date.now() - this.lastAttack < this.attackCooldown) return false
+    if (!item && reserved(b, b.heldItem)) {
+      // A new weapon can land directly in the selected slot. Avoid
+      // unequip, which can drop items when the inventory is full.
+      const free = Array.from({ length: 9 }, (_, i) => i).find(i => !b.inventory.slots[36 + i])
+      if (free != null && b.setQuickBarSlot) {
+        this.previousHand ??= { item: b.heldItem, slot: b.heldItem.slot }
+        b.setQuickBarSlot(free)
+      } else item = b.inventory.items().find(i => !i.maxDurability && !reserved(b, i))
+    }
+    if (shield && b.inventory.slots && !b.inventory.slots[45]) {
+      const spare = b.inventory.items().find(i => i.name === 'shield' && !reserved(b, i) && (i.durabilityUsed || 0) < (i.maxDurability || Infinity) - 1)
+      if (spare) { await b.equip(spare, 'off-hand'); check() }
+    }
+    if (item && !sameStack(item, b.heldItem)) {
+      if (!this.previousHand && b.heldItem) this.previousHand = { item: b.heldItem, slot: b.heldItem.slot }
+      await b.equip(item, 'hand')
+      check()
+    }
+  }
+
+  async restoreHand (check) {
+    const b = this.bot
+    const old = this.previousHand
+    this.previousHand = null
+    if (!old || b.currentWindow || b.usingHeldItem) return
+    const item = b.inventory.items().find(i => i === old.item ||
+      (i.slot === old.slot && i.name === old.item.name && i.durabilityUsed === old.item.durabilityUsed))
+    if (!item || sameStack(item, b.heldItem)) return
+    check()
+    try { await b.equip(item, 'hand') } catch { return }
+    check()
+    this.emit('notice', { text: '战后恢复 · ' + item.name, id: this.job?.id })
+  }
+
+  abortDraw () {
+    const b = this.bot
+    if (!this.drawing) return
+    this.drawing = null
+    // A RELEASE_USE_ITEM packet would fire. Changing the selected slot
+    // instead cancels a bow draw, just like switching tools in the client.
+    if (b.heldItem?.name === 'bow') b.setQuickBarSlot((b.quickBarSlot + 1) % 9)
+    b.usingHeldItem = false
+  }
+
+  async shoot (e, check, designated = '') {
+    const b = this.bot
+    const bow = bowFor(b)
+    const valid = () => this.liveMob(e, false, designated) && b.health > this.cfg.retreat_hp &&
+      !this.threat(4) && shot(b, e)
+    if (!bow || !b.setQuickBarSlot || !valid() || Date.now() - this.lastShot < 1350) return false
+    this.lastShot = Date.now()
+    this.lowerShield()
+    await this.arm(bow, check)
+    check()
+    const aim = valid()
+    if (!aim || b.heldItem?.name !== 'bow') return false
+    await b.lookAt(aim, true)
+    check()
+    if (!valid() || b.heldItem?.name !== 'bow') return false
+    const drawing = this.drawing = {}
+    try {
+      b.activateItem()
+      for (let i = 0; i < 5; i++) {
+        await b.waitForTicks(4)
+        check()
+        if (drawing !== this.drawing || b.heldItem?.name !== 'bow' || !valid()) return false
+      }
+      const final = valid()
+      if (!final) return false
+      await b.lookAt(final, true)
+      check()
+      const confirm = valid()
+      if (drawing !== this.drawing || !confirm || confirm.distanceTo(final) > 0.45 || b.heldItem?.name !== 'bow') return false
+      this.drawing = null
+      b.deactivateItem()
+      this.lastAttack = Date.now()
+      this.attackCooldown = 450
+      this.logTool('远射', e.name)
+      return true
+    } finally {
+      if (drawing === this.drawing) this.abortDraw()
+    }
+  }
+
+  async strike (e, check, hunting = false, designated = '') {
+    const b = this.bot
+    if (!this.canStrike(e, hunting, designated) || Date.now() - this.lastAttack < this.attackCooldown) return false
     this.lowerShield()
     const choice = weaponFor(b, e.name)
-    if (choice && !sameStack(choice.item, b.heldItem)) await b.equip(choice.item, 'hand')
+    await this.arm(choice?.item, check, true)
     check()
-    if (!this.canStrike(e, hunting)) return false
+    if (reserved(b, b.heldItem) || !this.canStrike(e, hunting, designated)) return false
     await b.lookAt(e.position.offset(0, Math.min(e.height * 0.65 || 0.8, 1.45), 0), true)
     check()
-    if (!this.canStrike(e, hunting)) return false
+    if (reserved(b, b.heldItem) || !this.canStrike(e, hunting, designated)) return false
     b.attack(e)
     this.logTool('近战', e.name)
     this.attackCooldown = choice?.cooldown || 660
@@ -395,6 +514,7 @@ class Controller {
   async fight (skills, step) {
     const b = this.bot
     const hunting = step.op === 'hunt'
+    const designated = !skills.job.autonomous && !hunting && step.engage ? step.mob : ''
     if (hunting) ensure(HUNTABLE.has(step.mob), '请明确指定普通猎物')
     const limit = step.op === 'clear' || hunting ? (step.count ?? 1) : 1
     ensure(Number.isSafeInteger(limit) && limit >= 1, '目标数量无效')
@@ -406,7 +526,8 @@ class Controller {
     for (let i = 0; i < limit && Date.now() < end; i++) {
       skills.check()
       const mob = this.threat(radius, b.entity.position, false, e => !seen.has(e) &&
-        anchor.distanceTo(e.position) <= radius && !['creeper', 'warden'].includes(e.name) && (!step.mob || step.mob === e.name), hunting)
+        anchor.distanceTo(e.position) <= radius && e.name !== 'warden' &&
+        (e.name !== 'creeper' || designated === 'creeper') && (!step.mob || step.mob === e.name), hunting, designated)
       if (!mob) break
       seen.add(mob)
       if (hunting) skills.job.prey = mob
@@ -416,7 +537,7 @@ class Controller {
       if (!hunting) this.cue('engage', Date.now(), { mob: mob.name })
       let path = false, blocked = 0
       try {
-        while (this.liveMob(mob, hunting) && Date.now() < deadline) {
+        while (this.liveMob(mob, hunting, designated) && Date.now() < deadline) {
           skills.check()
           ensure(b.health > this.cfg.retreat_hp && !this.threat(6, b.entity.position, true), '需要先避险，停止追击')
           ensure(anchor.distanceTo(mob.position) <= radius && anchor.distanceTo(b.entity.position) <= radius + 1,
@@ -429,7 +550,12 @@ class Controller {
             continue
           }
           const distance = b.entity.position.distanceTo(mob.position)
-          if (distance > 2.9) {
+          if (!hunting && distance >= 5.5 && bowFor(b) && shot(b, mob)) {
+            if (path) { b.pathfinder.setGoal(null); path = false }
+            if (await skills.wait(this.shoot(mob, () => skills.check(), designated), 3500)) hits++
+          } else if (mob.name === 'creeper') {
+            throw new Error('苦力怕距离太近或没有安全射线，保持距离')
+          } else if (distance > 2.9) {
             if (!path) {
               this.lowerShield()
               b.pathfinder.setGoal(new G.GoalFollow(mob, 2), true)
@@ -438,7 +564,7 @@ class Controller {
           } else {
             if (path) { b.pathfinder.setGoal(null); path = false }
             if (Date.now() - this.lastAttack >= this.attackCooldown) {
-              if (await skills.wait(this.strike(mob, () => skills.check(), hunting), 3000)) { hits++; blocked = 0 }
+              if (await skills.wait(this.strike(mob, () => skills.check(), hunting, designated), 3000)) { hits++; blocked = 0 }
               else if (++blocked >= 12) throw new Error('队友或方块挡住攻击路线，已停手')
             }
           }
@@ -447,7 +573,7 @@ class Controller {
       } finally {
         if (this.job === skills.job) { this.lowerShield(); if (path) b.pathfinder.setGoal(null) }
       }
-      ensure(!this.liveMob(mob, hunting) || !visible(b, mob), '目标仍在附近，已到追击时间上限')
+      ensure(!this.liveMob(mob, hunting, designated) || !visible(b, mob), '目标仍在附近，已到追击时间上限')
       if (this.dead.has(mob)) {
         deaths++
         if (hunting) picked += await this.collectPrey(skills, mob, before, oldItems, anchor, radius)
@@ -587,13 +713,17 @@ class Controller {
     if (this.suspended || b.isSleeping || b.vehicle || ++this.tickN % 2) return
     if (this.job && now >= this.job.until) this.cancel('任务超时', false)
     const pos = b.entity.position
+    const companion = this.escort && findPlayer(b, this.escort.player)
+    const friend = companion && uuidOf(companion.uuid) === this.escort.uuid ? companion.entity : null
+    for (const e of Object.values(b.entities)) observeApproach(b, e, now, friend)
     const urgent = this.threat(6, pos, true)
     const hostile = urgent || this.threat(9)
     const hp = b.health
     const burning = b.entity.isInLava || DANGER.has(b.blockAt(pos)?.name) ||
       DANGER.has(b.blockAt(pos.offset(0, -0.1, 0))?.name)
     const drowning = b.entity.isInWater && (b.oxygenLevel ?? 20) < 12
-    const dangerous = burning || drowning || urgent || (hostile && hp <= this.cfg.retreat_hp)
+    const crowded = hostile && surrounded(b, this.dead)
+    const dangerous = burning || drowning || urgent || crowded || (hostile && hp <= this.cfg.retreat_hp)
     if (dangerous) {
       if (now - this.lastExit > 1450) {
         this.cancel('遇到危险，已中断任务并避险', false)
@@ -603,6 +733,7 @@ class Controller {
         this.battle = this.attacker = null
         this.cue('danger', now, { mob: hostile?.name, reason: drowning ? 'water' : burning ? 'heat' : urgent ? 'mob' : 'health' })
         this.reflex = drowning ? '上浮' : burning ? '脱离火源' : '避险'
+        if (crowded) this.emit('notice', { text: '多方向遭遇敌怪，先撤出包围' })
         const point = safeExit(b, hostile, Math.min(8, this.cfg.max_range), this.dead)
         if (point) b.pathfinder.setGoal(new G.GoalNear(...tuple(point), 1))
       }
@@ -655,8 +786,20 @@ class Controller {
     const guarded = !imminent && guarding && pos.distanceTo(target.position) < 12 &&
       ((recent && ordinary(recent) && target.position.distanceTo(recent.position) <= 5 && visible(b, recent))
         ? recent : this.threat(5, target.position, false, ordinary))
-    const danger = close || guarded
+    const danger = (guarded && guarded === recent && hp > this.cfg.retreat_hp + 2) ? guarded : close || guarded
     if (!guarded || this.pursuit?.entity !== guarded) this.pursuit = null
+    if (!close && !imminent && (this.cfg.auto_defend || guarding) && now >= this.peaceUntil &&
+        now - this.lastShot >= 1350 && (!this.job || guarded) && bowFor(b)) {
+      const ranged = guarded || this.threat(14, pos, false, e =>
+        ['skeleton', 'stray', 'bogged', 'pillager', 'blaze', 'ghast', 'creeper'].includes(e.name))
+      if (ranged && shot(b, ranged)) {
+        if (this.job) this.cancel('正在防御，原任务已中断', false)
+        this.clearMotion()
+        this.defending = true
+        this.react('远程防御', check => this.shoot(ranged, check))
+        return
+      }
+    }
     if (danger && now >= this.peaceUntil && (this.cfg.auto_defend || guarding)) {
       const d = pos.distanceTo(danger.position)
       if (d <= 3 || (guarded && d < 10)) {
@@ -689,6 +832,11 @@ class Controller {
     }
     if (this.pursuing) this.clearMotion()
     if (this.job) return
+    if (!hostile && this.previousHand && now - this.lastAttack > 1250) {
+      this.defending = true
+      this.react('恢复工具', check => this.restoreHand(check))
+      return
+    }
     if (this.cfg.auto_eat && b.food <= (hp < 16 ? 17 : 14) && now - this.lastEat > 6500 && !hostile) {
       const item = food(b)
       if (item) {

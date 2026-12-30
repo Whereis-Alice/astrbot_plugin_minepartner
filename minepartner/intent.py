@@ -69,6 +69,12 @@ MOBS = {
     "烈焰人": "blaze",
     "幻翼": "phantom",
     "苦力怕": "creeper",
+    "爬行者": "creeper",
+    "末影人": "enderman",
+    "小黑": "enderman",
+    "猪灵": "piglin",
+    "僵尸猪灵": "zombified_piglin",
+    "僵尸猪人": "zombified_piglin",
     "监守者": "warden",
 }
 PREY = {
@@ -86,7 +92,8 @@ HOSTILES = set(
     (
         "zombie zombie_villager husk drowned skeleton bogged stray spider cave_spider witch "
         "slime magma_cube blaze ghast pillager vindicator evoker vex ravager guardian elder_guardian phantom "
-        "silverfish endermite hoglin zoglin piglin_brute wither_skeleton shulker breeze"
+        "silverfish endermite hoglin zoglin piglin_brute wither_skeleton shulker breeze "
+        "creeper enderman piglin zombified_piglin"
     ).split()
 )
 QUERIES = {
@@ -126,6 +133,18 @@ DOORS = {
     "铁门": "iron_door",
     "铜门": "copper_door",
 }
+TIMBER = {
+    "深色橡木": "dark_oak",
+    "苍白橡木": "pale_oak",
+    "云杉木": "spruce",
+    "白桦木": "birch",
+    "樱花木": "cherry",
+    "丛林木": "jungle",
+    "金合欢木": "acacia",
+    "红树木": "mangrove",
+    "橡木": "oak",
+}
+_TIMBER_WORD = re.compile("|".join(TIMBER))
 MATERIAL = {
     **DOORS,
     "原木": "oak_log",
@@ -565,7 +584,7 @@ def _validate_step(
     if op in ("attack", "clear") and a.get("mob"):
         mob = material(MOBS.get(str(a["mob"]), a["mob"]))
         if mob not in HOSTILES:
-            raise Refused("只能选择普通敌怪。苦力怕和监守者请保持距离。")
+            raise Refused("只能选择支持的敌怪。监守者请保持距离。")
         step["mob"] = mob
     if op in PLAYER:
         p = a.get("player") or "me"
@@ -579,6 +598,14 @@ def _validate_step(
         step["item"] = target_item(op, a.get("item"))
     if op in COUNT:
         step["count"] = integer(a.get("count", 1), 1, 64 if op == "smelt" else 999999999)
+    if "select" in a:
+        if (
+            op not in ("give", "store", "take")
+            or not isinstance(a["select"], str)
+            or a["select"] not in SELECTION
+        ):
+            raise Refused("请明确要交付或存取的物品条件。")
+        step["select"] = a["select"]
     if op == "obtain" and "fresh" in a:
         if type(a["fresh"]) is not bool:
             raise Refused("请明确是否需要额外制作。")
@@ -617,6 +644,10 @@ def _validate_step(
         if not isinstance(name, str) or name not in BUILDS:
             raise Refused("可选建筑为 " + ", ".join(sorted(BUILDS)))
         step["name"] = name
+        if "wood" in a:
+            if a["wood"] not in TIMBER.values():
+                raise Refused("请选择可用的原木种类。")
+            step["wood"] = a["wood"]
     if op == "design":
         step["design"] = design(a.get("design"), cfg.max_blocks)
     if op == "return":
@@ -676,8 +707,90 @@ def demolition_material(part: str) -> str:
     return ""
 
 
+SELECTION = {
+    "fortune": "时运",
+    "silk_touch": "精准采集",
+    "sharpness": "锋利",
+    "enchanted": "附魔",
+    "plain": "未附魔",
+    "worn": "旧",
+}
+_FILTER = r"(?:未附魔|没有附魔|没附魔|不带附魔|时运|精准采集|锋利|附魔|用过|旧)的?"
+
+
+def selection(text: str) -> str:
+    if re.search(r"(?:未|没有|没|不带)附魔", text):
+        return "plain"
+    for choice, word in SELECTION.items():
+        if choice == "worn":
+            word = r"(?:用过的?|旧(?=的|那|一|[把件个]|[铁石钻木金下界合金]{0,5}[镐斧剑铲锄盔靴甲弓盾]))"
+        if re.search(word, text) and not re.search(
+            r"(?:不|别|不要|没|没有|不是)(?:带|有)?(?:的)?" + word, text
+        ):
+            return choice
+    return ""
+
+
+def scope_transfers(text: str, steps: list[dict]) -> None:
+    """Match a requested variant to its own transfer, including identical item types."""
+    transfers = [s for s in steps if s["op"] in ("give", "store", "take")]
+    if not transfers:
+        return
+    parts = [
+        p
+        for p in re.split(r"[。！!?？；;\n，,]|->|→|然后再?|接着|最后|再(?=把|给|存|取)", text)
+        if re.search(r"给|交|递|扔|存|放|取|拿|give|store|take", p, re.I)
+    ]
+    for index, step in enumerate(transfers):
+        if len(transfers) == len(parts):
+            part = parts[index]
+        elif len(transfers) == 1:
+            part = text
+        else:
+            matches = [
+                p
+                for p in parts
+                if step["item"] in p or any(v == step["item"] and k in p for k, v in MATERIAL.items())
+            ]
+            if len(matches) != 1:
+                if not step.get("select") and selection(text):
+                    raise Refused("请分别说清要给、存、取哪件装备，我先不动物品。")
+                continue
+            part = matches[0]
+        if choice := selection(part):
+            step["select"] = choice
+
+
 def scope_edits(text: str, steps: list[dict]) -> None:
     """Derive work orders from the actual player's message, never from tool arguments."""
+    sites = [list(map(int, xyz)) for xyz in re.findall(_COORD, text)]
+    species = {TIMBER[k] for k in _TIMBER_WORD.findall(text)}
+    scope_transfers(text, steps)
+    for step in steps:
+        if step["op"] in ("build", "prepare", "supply") and len(species) == 1 and not _PASSIVE.search(text):
+            step["wood"] = next(iter(species))
+        if step["op"] in ("attack", "clear") and (mob := step.get("mob")):
+            named = mob in text.lower().split() or any(
+                name == mob
+                for name in (MOBS[word] for word in sorted(MOBS, key=len, reverse=True) if word in text)
+            )
+            if mob == "piglin" and re.search(r"僵尸猪灵|猪灵蛮兵", text):
+                named = False
+            if (
+                named
+                and not _PASSIVE.search(text)
+                and re.search(r"打|攻击|射|杀|消灭|清|attack|clear", text, re.I)
+            ):
+                step["engage"] = True
+        if step["op"] not in {"build", "design", "place", "door"} or "pos" not in step:
+            continue
+        if text == "resume" or step["pos"] in sites:
+            continue
+        # A model suggestion doesn't confer the privileges of a manual site.
+        if step["op"] == "door" or (step["op"] == "place" and step["item"].endswith("_door")):
+            step.pop("pos")
+        else:
+            step["autoSite"] = True
     if any(s["op"] == "door" for s in steps) and re.search(
         r"如果|假如|别装|别安|不要装|不要安|能不能做到|会不会|怎么做", text
     ):
@@ -728,6 +841,27 @@ def scope_edits(text: str, steps: list[dict]) -> None:
                     if not item and "木门" in part:
                         step["woodenOnly"] = True
                 step.pop("count", None)
+            elif (
+                not points
+                and "end" not in step
+                and (
+                    re.search(
+                        r"门口|门旁|门边|门框|门洞|门的?[左右两]边|你(?:的)?(?:正?前面|正?前方|面前)", part
+                    )
+                    or (item and step.get("count", 1) == 1)
+                )
+            ):
+                if not item or step.get("count", 1) != 1:
+                    raise Refused("请指向要拆的那一块，或明确指定材料和范围。")
+                relation = (
+                    "entrance"
+                    if "门" in part
+                    else "front"
+                    if re.search(r"前面|前方|面前", part)
+                    else "visible"
+                )
+                step.update(op="dig", pos="relative", relation=relation)
+                step.pop("count", None)
             elif op == "collect":
                 # Never let resource searches inherit a nearby demolition.
                 # Only a named, counted removal can use the local batch tool.
@@ -746,6 +880,11 @@ def scope_edits(text: str, steps: list[dict]) -> None:
                     continue
             elif points and step["pos"] not in points:
                 continue
+            elif not points and op == "dig" and not item:
+                # A bare “这块” refers to the player's actual crosshair.
+                if not re.search(r"这块|这一块|那块|那一块", part):
+                    continue
+                step["pos"] = "target"
             if item:
                 step["item"] = item
             step["ordered"] = True
@@ -765,9 +904,39 @@ def scope_edits(text: str, steps: list[dict]) -> None:
             raise Refused("请明确告诉我需要拆掉哪一块或哪个范围，工具目标要与指令一致。")
 
 
+def denied_login(text: str) -> bool:
+    return bool(
+        re.search(
+            r"(?:别|不要|不用|不必|无需|不许|禁止|别再|先不|不想|不需要|不能|不准|不要再|没让你|没叫你)"
+            r"[，,、\s]*(?:你|再|先|去|现在|着急|急着|急于|帮我|自己|给我|随便|自动|马上|直接|忙着|想着)*"
+            r"(?:上号|上线|登录游戏|登陆游戏|进入游戏|进游戏)",
+            text,
+        )
+    )
+
+
+def login_order(text: str) -> str:
+    """Return the instruction following a request to join the current world."""
+    phrase = text.strip().rstrip("。！!~～").strip()
+    if denied_login(phrase) or re.search(
+        r"[？?]|怎么|为什么|能不能|可以吗|是不是|可以不|行吗|好吗|不要|别去|不许|假如|如果|要是|能否|吗$",
+        phrase,
+    ):
+        return ""
+    match = re.fullmatch(
+        r"(?:[\w·]{1,12}[，,\s]+)?(?:请|麻烦)?(?:你|你先|先)?"
+        r"(?:上号|上线|登录游戏|登陆游戏|进入游戏|进游戏)(?:以后|之后|后|吧)?[，,、\s]*"
+        r"(?:然后|接着)?[，,、\s]*(.+)",
+        phrase,
+    )
+    if not match or re.search(r"不要|别|先不|不用|不需要|拆|指令|命令", match[1]):
+        return ""
+    return match[1].strip()
+
+
 def autonomy_order(text: str) -> tuple[str, str] | None:
     """Short, complete requests can switch mode without waiting for a model."""
-    phrase = text.strip().rstrip("。！!~～").strip()
+    phrase = login_order(text) or text.strip().rstrip("。！!~～").strip()
     if phrase in {"关闭自主", "关闭自主生存", "停止自主生存", "先别自己玩", "auto_off"}:
         return "off", ""
     if phrase in {"智能同行", "开启智能同行", "切换到智能同行", "auto_assist"}:
@@ -788,6 +957,8 @@ def autonomy_order(text: str) -> tuple[str, str] | None:
 def play_order(text: str) -> tuple[str, str] | None:
     """Match a complete server + survival request without guessing a host."""
     phrase = text.strip().rstrip("。！!~～").strip()
+    if login_order(phrase) or re.match(r"^(?:请|麻烦)?(?:你|你先|先)?(?:上号|上线|登录游戏)", phrase):
+        return None
     match = re.fullmatch(
         r"(?:请|麻烦)?(?:你|你先|先)?(?:去|登录|加入|切到|切换到|上)\s*「?([\w\-]{1,20}?)」?"
         r"(?:[，,\s]+)?(?:然后)?((?:自己|自主|自由|独立).+)",
@@ -816,6 +987,20 @@ def local(text: str) -> dict | None:
     text = text.strip().rstrip("。！!~～").strip()
     if not text:
         return None
+    extra = bool(
+        re.search(r"(?:再|重新|另外|额外)(?:帮我|给我|请你)?(?:做|制作|合成)|(?:做|制作|合成).*新", text)
+    )
+    text = re.sub(r"^(?:再|重新|另外|额外)(?=帮我|给我|请|你|去|做|制作|合成)", "", text)
+    text = re.sub(r"^(帮我|请你|给我)(?:再|另外|额外)(?=做|制作|合成)", r"\1", text)
+    if (
+        re.search(r"搭|盖|建|造|建材|材料", text)
+        and len(_TIMBER_WORD.findall(text)) == 1
+        and not _PASSIVE.search(text)
+    ):
+        wood = _TIMBER_WORD.search(text)[0]
+        bare = re.sub(r"(?:使用|用)?" + wood + r"的?", "", text, count=1)
+        if (step := local(bare)) and step["op"] in ("supply", "build", "prepare"):
+            return {**step, "wood": TIMBER[wood]}
     if m := re.fullmatch(
         r"(?:请|麻烦你)?(?:帮我|给我)?(?:去|自己)?(?:备齐|备好|凑齐|准备好?|补齐|收集)\s*"
         r"(?:(?:搭建|建|盖|造)(?:个|一座|一间)?)?([\w]{1,20}?)(?:用)?的?(?:全部)?(?:建材|材料)(?:吧)?",
@@ -857,6 +1042,18 @@ def local(text: str) -> dict | None:
     if m := re.fullmatch(r"dig\s+front_door(?:\s+([\w]+))?", text, re.I):
         return {"op": "dig", "pos": "front_door", **({"item": m[1]} if m[1] else {})}
     phrase = re.sub(r"[\s、，,]", "", text)
+    where = r"(?:门口|门边|门旁边?|门洞旁|门框旁|你(?:的)?(?:正?前方|正?前面|面前))的?(?:这|那)?(?:一|1)?块?"
+    what = "(?:" + "|".join(sorted(_BLOCK_WORDS, key=len, reverse=True)) + ")"
+    if (
+        re.fullmatch(
+            rf"{_DOOR_PLACE}(?:(?:把|将)?{where}{what}(?:拆掉|拆了|拆除|敲掉|打掉)|"
+            rf"(?:拆掉|拆除|敲掉|打掉){where}{what})(?:吧)?",
+            phrase,
+        )
+        and (block := demolition_material(phrase))
+        and not block.endswith("_door")
+    ):
+        return {"op": "collect", "item": block, "count": 1}
     front = r"(?:你(?:自己)?的?)?正?(?:面前|前面|前方|眼前|跟前|正对着)的?"
     pointed = r"我(?:现在|正在)?(?:指|看|瞄准|对准)(?:着|向)?的"
     obj = rf"(?:{front}|{pointed}){_DOOR_QTY}{_DOOR_NAME}"
@@ -873,7 +1070,7 @@ def local(text: str) -> dict | None:
         }
     if re.fullmatch(
         rf"{_DOOR_PLACE}(?:(?:做|制作|合成|造){_DOOR_QTY}{_DOOR_NAME}(?:然后|顺便|并且|并|再|给我|帮我|把它)*"
-        rf"(?:安|装|安装)(?:好|上|上去|起来|到门洞里)|(?:安|装|安装)(?:好|上)?{_DOOR_QTY}{_DOOR_NAME}|"
+        rf"(?:安|装|安装)(?:好|上|上去|起来|到门洞里|(?:在|到)(?:门口|门洞里?))|(?:安|装|安装)(?:好|上)?{_DOOR_QTY}{_DOOR_NAME}|"
         rf"(?:把|将){_DOOR_QTY}{_DOOR_NAME}(?:安装|安|装)(?:上|好|上去))(?:吧|啦|了)?",
         phrase,
     ):
@@ -906,7 +1103,7 @@ def local(text: str) -> dict | None:
         if item in MATERIAL or ITEM.fullmatch(item):
             return {"op": "needs", "item": target_item("needs", item), "count": count}
     if m := re.fullmatch(
-        rf"(?:请|请你|麻烦你)?(?:帮我|给我)?(?:做|制作)\s*{_AMOUNT}\s*{_UNIT}\s*([\w]{{1,56}})",
+        rf"(?:请|请你|麻烦你)?(?:帮我|给我)?(?:做|制作)\s*{_AMOUNT}\s*{_UNIT}\s*(?:新的?)?([\w]{{1,56}}?)(?:吧)?",
         text,
     ):
         qty, item = m.groups()
@@ -915,6 +1112,7 @@ def local(text: str) -> dict | None:
                 "op": "make",
                 "item": target_item("make", item),
                 "count": amount(qty),
+                **({"fresh": True} if extra else {}),
             }
     if m := re.fullmatch(
         r"(?:请|帮我|去)?(?:打猎|狩猎|猎杀|猎|打|杀)\s*(\d+|[一二两三四五六七八九十])?\s*(?:只|头)?\s*([\u4e00-\u9fff]+)",
@@ -964,6 +1162,27 @@ def local(text: str) -> dict | None:
             return {"op": op, "name": m[2]}
         if m[2] in MATERIAL or ITEM.fullmatch(m[2]):
             return {"op": op, "item": material(m[2])}
+    if match := re.fullmatch(
+        rf"(?:请|帮我)?(?:把)?(?:这|那)?(?:一)?(?:把|件)?({_FILTER})([\w]+?)(?:拿|交|送|递)?给我(?:吧)?", text
+    ):
+        if match[2] in MATERIAL:
+            return {
+                "op": "give",
+                "count": 1,
+                "item": target_item("give", match[2]),
+                "select": selection(text),
+            }
+    if match := re.fullmatch(
+        rf"(?:请|帮我)?(给我|存入|取出|拿出)(?:这|那)?{_AMOUNT}{_UNIT}({_FILTER})([\w]+?)(?:吧)?", text
+    ):
+        if match[4] in MATERIAL:
+            op = {"给我": "give", "存入": "store"}.get(match[1], "take")
+            return {
+                "op": op,
+                "count": amount(match[2]),
+                "item": target_item(op, match[4]),
+                "select": selection(text),
+            }
     match = re.fullmatch(
         r"(?:帮我)?(挖|采集|砍|合成|给我|存入|取出|烧炼)\s*(\d{1,9}|[一二两三四五六七八九十])?\s*(?:个|块|根|份|颗|把|扇)?\s*([a-zA-Z_]+|[\u4e00-\u9fff]{1,8})",
         text,
@@ -975,7 +1194,12 @@ def local(text: str) -> dict | None:
         op = {"合成": "craft", "给我": "give", "存入": "store", "取出": "take", "烧炼": "smelt"}.get(
             act, "collect"
         )
-        return {"op": op, "count": NUMBERS.get(qty, qty or 1), "item": target_item(op, item)}
+        return {
+            "op": op,
+            "count": NUMBERS.get(qty, qty or 1),
+            "item": target_item(op, item),
+            **({"fresh": True} if extra and op == "craft" else {}),
+        }
     text = re.sub(r"^(?:去|前往|走到|到)\s*(?=-?\d)", "go ", text)
     op, *args = text.split()
     op = op.lower()
@@ -1032,8 +1256,10 @@ def local(text: str) -> dict | None:
         }
     if op in {"equip", "use"} and len(args) == 1:
         return {"op": op, "item": args[0]}
-    if op in ("prepare", "supply") and len(args) == 1:
-        return {"op": op, "name": args[0]}
+    if op in ("prepare", "supply") and len(args) in (1, 2):
+        return {"op": op, "name": args[0], **({"wood": args[1]} if len(args) == 2 else {})}
+    if op == "build" and len(args) in (2, 5) and args[1] in TIMBER.values():
+        return {"op": op, "name": args[0], "wood": args[1], "pos": args[2:] or None}
     if op == "build" and len(args) in (0, 1, 4):
         return {"op": op, "name": args[0] if args else "cabin", "pos": args[1:] or None}
     if op == "return" and len(args) <= 1:
@@ -1052,9 +1278,10 @@ def local_plan(text: str) -> list[dict] | None:
     ):
         step = local(m[1].removeprefix("再").strip())
         if step and step["op"] == "build" and not step.get("pos"):
-            return [{"op": "supply", "name": step["name"]}, step]
+            return [{**step, "op": "supply"}, step]
     if m := re.fullmatch(
-        r"(.+?)(?:，|,)?(?:做好后?|然后再?|再)?(?:拿给我|送给我|交给我|给我)(?:吧)?[。！!]*", body
+        r"(.+?)(?:，|,)?(?:做好后?|然后再?|再|做完后)?(?:把它|把这个)?(?:拿给我|送给我|交给我|给我)(?:吧)?[。！!]*",
+        body,
     ):
         step = local(m[1].removeprefix("先").strip())
         if step and step["op"] in ("make", "obtain", "craft") and step["item"] not in ("logs", "planks"):
@@ -1077,6 +1304,49 @@ def local_plan(text: str) -> list[dict] | None:
             raise Refused("查询、游戏指令或停止需要单独发送，未执行这组动作。")
         steps.append(step)
     return steps
+
+
+def product_order(text: str, proposed: list[dict]) -> list[dict]:
+    """Recover a literal crafting request when the planner drops 'new' or 'give me'."""
+    if (
+        not proposed
+        or not re.search(r"做|制作|合成", text)
+        or _PASSIVE.search(text)
+        or re.search(r"[？?]|先不|等会|之后再|忙完|待办|如果|假设|假如|不是|不用|别", text)
+        or any(
+            not isinstance(a, dict) or a.get("op") not in {"obtain", "make", "craft", "give", "come"}
+            for a in proposed
+        )
+    ):
+        return proposed
+    text = login_order(text) or text
+    order = local_plan(text) or [local(text)]
+    if not order[0]:
+        phrase = re.sub(r"^[\w·]{1,12}[，,]\s*(?=帮我|给我|请|再|另外|额外|先做|做|制作|合成)", "", text)
+        if phrase == text:
+            return proposed
+        order = local_plan(phrase) or [local(phrase)]
+    if not order[0] or len(order) > 2:
+        return proposed
+    first = order[0]
+    if first["op"] not in ("make", "craft", "obtain"):
+        return proposed
+    if len(order) == 1 and not first.get("fresh"):
+        return proposed
+    if len(order) == 2 and (
+        order[1]["op"] != "give"
+        or order[1].get("player", "me") != "me"
+        or order[1].get("select")
+        or order[1]["item"] != first["item"]
+    ):
+        return proposed
+    if not any(a.get("op") != "come" for a in proposed):
+        return proposed
+    if first["op"] == "obtain" and not first.get("fresh"):
+        return proposed
+    # Use the explicit item, quantity and recipient together. The caller checks
+    # all newly required tool domains and the current binding before committing.
+    return [{"op": "obtain", "item": first["item"], "count": first["count"], "fresh": True}, *order[1:]]
 
 
 def _unique_fields(pairs: list[tuple]) -> dict:

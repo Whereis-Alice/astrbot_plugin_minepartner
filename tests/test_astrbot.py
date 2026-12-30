@@ -263,6 +263,10 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
             "已安排", await self.invoke(req.func_tool.get_tool(self.m.COMBAT), event, action="hunt cow 2")
         )
         self.assertEqual(svc.job.actions, [{"op": "hunt", "mob": "cow", "count": 2}])
+        trace = event.get_extra(self.m.TOOL).trace
+        self.assertEqual(svc.job.trace, trace)
+        tools = await svc.history.read({"trace": trace, "kind": "tool"})
+        self.assertEqual(tools["counts"]["total"], 52)
         svc.reset({})
         self.assertEqual(svc.autonomy_mode, "assist")
 
@@ -635,6 +639,95 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual({t.name for t in req.func_tool.tools} if req.func_tool else set(), names)
                 self.assertEqual(bool(ev.get_extra(m.TOOL)), bool(names))
                 self.assertEqual("[Minecraft Java]" in req.system_prompt, bool(names))
+
+    async def test_qq_literal_delivery_wins_over_a_model_omission_after_authorization(self):
+        m = self.m
+        svc = self.plugin.service
+        self.approve(self.event("接入"))
+        for omit in (m.CRAFT, m.ACTION, None):
+            event = self.event("爱丽丝，帮我再做两把铁镐给我")
+            req = self.request(event, names=[name for name in m.TOOLS if name != omit])
+            await self.plugin.extend_request(event, req)
+            result = await self.invoke(req.func_tool.get_tool(m.ITEMS), event, action="give iron_pickaxe 1")
+            if omit:
+                self.assertIn(omit, result)
+                self.assertIsNone(svc.job)
+            else:
+                self.assertIn("已安排", result)
+                self.assertEqual(
+                    svc.job.actions,
+                    [
+                        {"op": "obtain", "item": "iron_pickaxe", "count": 2, "fresh": True},
+                        {
+                            "op": "give",
+                            "item": "iron_pickaxe",
+                            "count": 2,
+                            "player": "Alex",
+                            "uuid": "a" * 32,
+                        },
+                    ],
+                )
+        job = svc.job
+        event = self.event("爱丽丝，忙完再做一把铁镐给我")
+        req = self.request(event)
+        await self.plugin.extend_request(event, req)
+        result = await self.invoke(req.func_tool.get_tool(m.ITEMS), event, action="give iron_pickaxe 1")
+        self.assertIn("已加入待办", result)
+        self.assertIs(svc.job, job)
+        self.assertEqual([r["step"]["op"] for r in svc.goals.rows], ["obtain", "give"])
+        self.ctx.llm_generate.assert_not_called()
+
+    async def test_qq_connect_registers_errand_once_and_respects_host_tool_selection(self):
+        m = self.m
+        event = self.event("爱丽丝，上号后帮我做一把石镐给我")
+        self.approve(event)
+        svc = self.plugin.service
+        engine = svc.engine
+        engine.active = engine.desired = False
+
+        async def start(**kwargs):
+            engine.desired = True
+            engine.session += 1
+
+        engine.start = AsyncMock(side_effect=start)
+        for msg, expected in (("上号帮我做整套远征用的物资", m.ACTION), ("先别上号跟着我", "暂不上号")):
+            noaction = self.event(msg)
+            subset = self.request(noaction, names=[n for n in m.TOOLS if n != m.ACTION])
+            await self.plugin.extend_request(noaction, subset)
+            result = await self.invoke(subset.func_tool.get_tool(m.SESSION), noaction, action="connect")
+            self.assertIn(expected, result)
+            engine.start.assert_not_awaited()
+            self.ctx.llm_generate.assert_not_called()
+        denied = self.request(event, names=[n for n in m.TOOLS if n != m.CRAFT])
+        await self.plugin.extend_request(event, denied)
+        result = await self.invoke(denied.func_tool.get_tool(m.SESSION), event, action="connect")
+        self.assertIn(m.CRAFT, result)
+        engine.start.assert_not_awaited()
+        event = self.event("爱丽丝，上号后帮我做一把石镐给我")
+        req = self.request(event)
+        await self.plugin.extend_request(event, req)
+        tool = req.func_tool.get_tool(m.SESSION)
+        self.assertIn("已加入待办", await self.invoke(tool, event, action="connect"))
+        await self.invoke(tool, event, action="connect")
+        engine.start.assert_awaited_once()
+        self.assertEqual([r["step"]["op"] for r in svc.goals.rows], ["obtain", "give"])
+        self.assertTrue(svc.goals.rows[0]["step"]["fresh"])
+        self.ctx.llm_generate.assert_not_called()
+        engine.desired = False
+
+    async def test_qq_explicit_offline_queue_does_not_join_or_lose_the_player_target(self):
+        m = self.m
+        event = self.event("加入待办 备齐16根火把")
+        self.approve(event)
+        svc = self.plugin.service
+        svc.engine.active = svc.engine.desired = False
+        req = self.request(event)
+        await self.plugin.extend_request(event, req)
+        result = await self.invoke(req.func_tool.get_tool(m.ACTION), event, action="queue obtain torch 1")
+        self.assertIn("已加入待办", result)
+        self.assertFalse(svc.engine.desired)
+        self.assertEqual(svc.goals.rows[0]["step"]["count"], 16)
+        self.assertEqual(svc.goals.rows[0]["status"], "paused")
 
     async def test_qq_agent_queues_and_queries_without_replacing_work(self):
         m = self.m

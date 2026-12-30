@@ -16,13 +16,23 @@ from typing import Any
 
 from .brain import template_costs
 from .diagnostics import LABELS, SECRET, engine_detail, trace_id, tracing
-from .intent import MATERIAL, STRUCTURES, local, local_plan, validate
+from .intent import (
+    MATERIAL,
+    SELECTION,
+    STRUCTURES,
+    TIMBER,
+    autonomy_order,
+    local,
+    local_plan,
+    login_order,
+    validate,
+)
 from .rooms import Peer
 from .settings import Refused, Settings, clean, player_id
 
 # Delay only typed tasks. A look direction, demolition order or command is valid
 # in its original turn only. Non-repeatable jobs are never retried on their own.
-REPEATABLE = {"obtain", "supply", "seek", "equip", "gear", "come"}
+REPEATABLE = {"obtain", "supply", "seek", "equip", "gear", "come", "follow", "guard"}
 ONCE = {"collect", "make", "craft", "prepare", "build", "door", "give", "eat", "sleep", "tend"}
 # Match workshop.treeLogs. Bamboo, nether planks and stripped logs are separate items.
 TREE_SPECIES = "oak birch spruce jungle acacia dark_oak cherry mangrove pale_oak".split()
@@ -90,6 +100,11 @@ PREFIX = re.compile(
 
 def parse_queue(line: str) -> dict | None:
     body = line.strip().rstrip("。!！").strip()
+    if addressed := re.fullmatch(r"([\w·-]{1,12})[，,]\s*(.+)", body):
+        if not re.search(
+            r"别|不|如果|假如|怎么|能否|取消|先|做|要|问|说|请|给|帮|上号|待办|排队", addressed[1]
+        ) and PREFIX.match(addressed[2]):
+            body = addressed[2]
     body = re.sub(
         r"^(?:请你|请|麻烦你|你先|帮我|你)(?=查看待办|看看待办|继续待办|暂停待办|加入待办|忙完|做完这个|把.+加入待办)",
         "",
@@ -134,13 +149,58 @@ def parse_queue(line: str) -> dict | None:
     return {"kind": kind, "steps": steps}
 
 
+def login_task(line: str) -> dict | None:
+    """Only carry over an explicit errand, never a query, a live target or queue management."""
+    text = login_order(line)
+    if not text or autonomy_order(text) or SECRET.search(text):
+        return None
+    text = re.sub(r"^(?:先|去)(?=帮我|给我|跟|保护|准备|备齐|做|找|收集)", "", text)
+    request = parse_queue("queue " + text)
+    if not request:
+        return None
+    if request.get("plan") and not re.match(
+        r"^(?:请你?|麻烦你?)?(?:帮我|给我)?(?:去|自己去)?(?:找|备|准备|凑|收集|做|制作|合成|弄|挖|采|砍|整备|穿|搭|建|盖)",
+        text,
+    ):
+        return None
+    if any(step["op"] not in REPEATABLE | ONCE or "pos" in step for step in request.get("steps", [])):
+        return None
+    return {**request, "kind": "next"}
+
+
 def title(step: dict) -> str:
     op = step["op"]
     target = step.get("item") or step.get("name") or ""
     name = DISPLAY.get(target, target)
+    if step.get("select"):
+        name = SELECTION[step["select"]] + name
     count = f" ×{step['count']}" if step.get("count") else ""
     verb = "另外准备" if step.get("fresh") else "交给我" if op == "give" else LABELS.get(op, op)
-    return (verb + (" " + name if name else "") + count).strip()
+    wood = next((label for label, key in TIMBER.items() if key == step.get("wood")), "")
+    return (verb + (" " + wood + name if name else "") + count).strip()
+
+
+def row_title(row: dict) -> str:
+    step = row["step"]
+    if "extra" in row:
+        return title({**step, "count": row["extra"], "fresh": True})
+    return title(step)
+
+
+def prerequisite(new: list[dict], step: dict) -> dict | None:
+    """Only link consumers to matching outputs in this request. Other errands stay movable."""
+    if step.get("select"):
+        return None
+    for row in reversed(new):
+        prior = row["step"]
+        if step["op"] == "build" and prior["op"] in ("supply", "prepare") and step["name"] == prior["name"]:
+            return row
+        if step["op"] in ("give", "equip") and step["item"] == prior.get("item"):
+            if prior["op"] in ("obtain", "collect", "make", "craft"):
+                return row
+            if prior["op"] == "give":
+                break
+    return None
 
 
 def unmet(step: dict, data: dict, text: str) -> str:
@@ -171,6 +231,10 @@ def unmet(step: dict, data: dict, text: str) -> str:
     if op == "supply":
         targets = template_costs()[step["name"]]
         if supplied:
+            wood = proof.get("wood", "oak")
+            if wood not in TIMBER.values() or wood != step.get("wood", wood):
+                return "未确认蓝图材料，请先核对背包"
+            targets = {wood + k[3:] if k.startswith("oak_") else k: n for k, n in targets.items()}
             stock = proof.get("stock")
             ok = proof.get("name") == step["name"] and (
                 proof.get("creative") is True
@@ -180,7 +244,10 @@ def unmet(step: dict, data: dict, text: str) -> str:
                 )
             )
         else:
-            ok = old == f"已备齐 {step['name']} 蓝图材料 ×{sum(targets.values())}"
+            ok = (
+                step.get("wood", "oak") == "oak"
+                and old == f"已备齐 {step['name']} 蓝图材料 ×{sum(targets.values())}"
+            )
         return "" if ok else "未确认蓝图材料，请先核对背包"
     item, n = step["item"], step["count"]
     if supplied:
@@ -253,6 +320,24 @@ class Goals:
             or type(number) is not int
             or not 1 <= number <= self.serial
             or number in ids
+            or ("requires" in row and (type(row["requires"]) is not int or row["requires"] not in ids))
+            or (
+                "extra" in row
+                and (
+                    step["op"] != "obtain"
+                    or step.get("fresh")
+                    or type(row["extra"]) is not int
+                    or not 1 <= row["extra"] <= step["count"]
+                )
+            )
+            or (
+                "product" in row
+                and (
+                    not isinstance(row["product"], str)
+                    or not re.fullmatch(r"[0-9a-f]{24}", row["product"])
+                    or step["op"] not in ("obtain", "give", "make", "craft")
+                )
+            )
             or type(row["time"]) is not int
             or not 0 <= row["time"] <= 10**11
             or type(row["attempt"]) is not int
@@ -293,8 +378,19 @@ class Goals:
                     or not isinstance(board["recent"], list)
                 ):
                     raise ValueError
+                seen = {}
                 for row in board["rows"]:
                     self.validate_row(row, ids, completed=False)
+                    if "requires" in row:
+                        parent = seen.get(row["requires"])
+                        if (
+                            not parent
+                            or parent["owner"] != row["owner"]
+                            or parent["trace"] != row["trace"]
+                            or not prerequisite([parent], row["step"])
+                        ):
+                            raise ValueError
+                    seen[row["id"]] = row
                     self._park(row, "插件已重载，请确认后继续")
                 for row in board["recent"]:
                     self.validate_row(row, ids, completed=True)
@@ -355,6 +451,8 @@ class Goals:
         return [row for row in rows if row["owner"] == owner]
 
     def delay(self, row: dict, now: float, clock: float) -> str:
+        if not self.s.engine.online:
+            return "等待本次上号完成" if self.s.engine.desired else "等待游戏连接"
         retry = row.get("retry_at", 0) - now
         if retry > 0:
             return f"避险后等待复查，{math.ceil(retry)} 秒后重试"
@@ -370,13 +468,21 @@ class Goals:
         prior = {}
 
         def public(row):
-            data = {k: row[k] for k in ("id", "status", "source", "reason", "time", "dimension") if k in row}
-            data["title"] = title(row["step"])
+            data = {
+                k: row[k]
+                for k in ("id", "status", "source", "reason", "time", "dimension", "trace", "requires")
+                if k in row
+            }
+            if row.get("requires"):
+                data["reason"] = f"等待前置任务 #{row['requires']} 完成"
+            if row.get("product") and row["step"]["op"] == "give":
+                data["fresh_delivery"] = True
+            data["title"] = row_title(row)
             data["retryable"] = row["step"]["op"] in REPEATABLE
             data["authorized"] = row["owner"] in self.grants or row["source"] == "管理页"
             if row["status"] == "active" and row.get("pause_after"):
                 data.update(pause_after=True, reason="当前项完成后暂停")
-            if row["status"] == "waiting":
+            if row["status"] == "waiting" and not row.get("requires"):
                 if ahead := prior.get(row["owner"]):
                     data["reason"] = f"等待 #{ahead} 完成或移除"
                 elif wait := self.delay(row, now, clock):
@@ -427,9 +533,9 @@ class Goals:
             if raw.get("pos") is not None or raw.get("end") is not None:
                 raise Refused("待办按目标自动选址。指定位置的操作请直接下达。")
             step = validate([raw], s.cfg, s.engine.state, link.player if link else "")[0]
-            if step["op"] in ("give", "come"):
+            if step["op"] in ("give", "come", "follow", "guard"):
                 if not link or step.get("player", "").lower() != link.player.lower():
-                    raise Refused("延后交付和会合仅支持自己绑定的角色。")
+                    raise Refused("延后交付、会合与护卫仅支持自己绑定的角色。")
                 step["player"] = "me"
             if step["op"] == "make" and not step.get("bench"):
                 step = {**step, "op": "obtain", "fresh": True}
@@ -444,6 +550,23 @@ class Goals:
             for row in self.visible(peer, self.rows)
             if row["status"] in ("paused", "blocked") and (number is None or row["id"] == number)
         ]
+
+    def product(self, number: int) -> str:
+        return next(
+            (
+                r["product"]
+                for r in self.rows
+                if r["id"] == number and r["status"] == "active" and r.get("product")
+            ),
+            "",
+        )
+
+    def including_dependents(self, selected: list[dict]) -> list[dict]:
+        removed = {row["id"] for row in selected}
+        for row in self.rows:
+            if row.get("requires") in removed:
+                removed.add(row["id"])
+        return [r for r in self.rows if r["id"] in removed]
 
     async def plan(self, peer: Peer, command: dict, guard=None) -> dict:
         """Ask once for an ambiguous goal. Never let the planner administer the list."""
@@ -502,7 +625,9 @@ class Goals:
             raise Refused("自动拆解只能补齐库存，额外制作请单独指定。")
         return {**command, "plan": "", "steps": self.normalize(peer, raw)}
 
-    async def control(self, peer: Peer, command: dict, *, game=False, guard=None) -> str:
+    async def control(
+        self, peer: Peer, command: dict, *, game=False, guard=None, joining=False, started=None
+    ) -> str:
         s = self.s
         s.ensure_control(peer)
         if self.corrupt:
@@ -514,6 +639,22 @@ class Goals:
             raise Refused("待办已变化，请刷新后重试。")
         command = await self.plan(peer, command, guard)
         cfg, identity, generation = s.cfg, self.owner(peer), s.generation
+        if joining:
+            link = s.rooms.link(peer)
+            if not link or kind != "next":
+                raise Refused("请先绑定当前世界的角色，再安排上号任务。")
+            self.normalize(peer, command["steps"])
+            if not s.engine.online and not s.engine.desired:
+                ticket = s.ticket
+                if guard and not guard():
+                    raise Refused("本次上号请求已过期。")
+                await s.engine.start(manual=True)
+                if s.ticket != ticket or s.rooms.link(peer) is not link or generation != s.generation:
+                    raise Refused("会话已变化，未继续安排上号任务。")
+                if started:
+                    started()
+            if not s.engine.online and not s.engine.desired:
+                raise Refused("未能发起连接，未添加上号任务。")
         async with self.editing:
             s.ensure_control(peer)
             if (
@@ -525,9 +666,9 @@ class Goals:
                 raise Refused("本次待办操作已过期。")
             if self.panel(peer) and command.get("revision") != self.revision:
                 raise Refused("待办已变化，请刷新后重试。")
-            return await self._change(peer, command, game)
+            return await self._change(peer, command, game, joining=joining)
 
-    async def _change(self, peer: Peer, command: dict, game: bool) -> str:
+    async def _change(self, peer: Peer, command: dict, game: bool, *, joining=False) -> str:
         s = self.s
         kind = command["kind"]
         rows = self.rows
@@ -543,7 +684,7 @@ class Goals:
                 raise Refused("请先绑定游戏角色，再添加待办。")
             phase = (
                 "waiting"
-                if s.engine.online and not s.auto_paused and not s.engine.state.get("suspended")
+                if joining or (s.engine.online and not s.auto_paused and not s.engine.state.get("suspended"))
                 else "paused"
             )
             if kind != "next" and any(
@@ -552,7 +693,9 @@ class Goals:
             ):
                 phase = "paused"
             new = []
+            request_id = trace_id()
             for step in steps:
+                parent = prerequisite(new, step)
                 self.serial += 1
                 new.append(
                     {
@@ -565,9 +708,21 @@ class Goals:
                         "reason": "" if phase == "waiting" else "等待继续待办",
                         "attempt": 0,
                         "time": int(time.time()),
-                        "trace": trace_id(),
+                        "trace": request_id,
                     }
                 )
+                if parent:
+                    new[-1]["requires"] = parent["id"]
+                    source = parent["step"]
+                    if step["op"] == "build":
+                        if step.get("wood") and source.get("wood") and step["wood"] != source["wood"]:
+                            raise Refused("备料和施工指定了不同木材，请分开安排。")
+                        if step.get("wood"):
+                            source["wood"] = step["wood"]
+                        elif source.get("wood"):
+                            step["wood"] = source["wood"]
+                    if step["op"] == "give" and (source.get("fresh") or source["op"] in ("make", "craft")):
+                        new[-1]["product"] = parent["product"] = secrets.token_hex(12)
             offset = (
                 int(bool(self.rows and self.rows[0]["status"] == "active"))
                 if kind == "next"
@@ -577,7 +732,9 @@ class Goals:
             if owner not in self.grants or self.grants[owner].link is not grant.link:
                 self.grants[owner] = grant
             reply = "已加入待办 · " + " → ".join(f"#{r['id']} {title(r['step'])}" for r in new)
-            if phase == "paused":
+            if joining and not s.engine.online:
+                reply += "。正在等本次上号完成，连上后会自动开始。"
+            elif phase == "paused":
                 reply += "。上线并准备好后说「继续待办」。"
         else:
             if not mine:
@@ -618,12 +775,15 @@ class Goals:
                 reply = f"已恢复 {len(targets)} 项待办。" if targets else "已取消完成后暂停。"
             elif kind == "cancel" and number is not None:
                 row = selected[0]
-                if row["status"] != "active" or not s.job or s.job.goal_id != number:
+                live_job = s.awaiting.job if s.awaiting and s.awaiting.job.goal_id == number else s.job
+                if row["status"] != "active" or not live_job or live_job.goal_id != number:
                     raise Refused("当前行动已变化，请刷新后再试。")
-                self.rows.remove(row)
+                selected = self.including_dependents(selected)
+                for dependent in selected:
+                    self.rows.remove(dependent)
                 self.changed()
                 await s.stop()
-                reply = "已取消当前项，余下待办已暂停。"
+                reply = "已取消当前项及关联步骤，余下待办已暂停。"
             elif kind in ("skip", "remove", "clear"):
                 if kind == "remove" and number is None:
                     raise Refused("请选择要移除的待办。")
@@ -633,9 +793,12 @@ class Goals:
                     selected = [r for r in selected if r["status"] != "active"]
                 if any(row["status"] == "active" for row in selected):
                     raise Refused("这项还在执行，想立刻取消请先急停，再移除。")
+                selected = self.including_dependents(selected)
                 for row in selected:
                     self.rows.remove(row)
-                reply = f"已移除 {len(selected)} 项待办。"
+                reply = f"已移除 {len(selected)} 项待办。" + (
+                    "依赖它的后续步骤也已取消。" if kind != "clear" and len(selected) > 1 else ""
+                )
             elif kind in ("top", "up", "down") and number is not None:
                 row = selected[0]
                 if row["status"] == "active":
@@ -651,6 +814,11 @@ class Goals:
                 )
                 positions = [self.rows.index(r) for r in movable]
                 movable.insert(target, movable.pop(index))
+                earlier = {r["id"] for r in mine if r["status"] == "active"}
+                for entry in movable:
+                    if entry.get("requires") and entry["requires"] not in earlier:
+                        raise Refused(f"待办 #{entry['id']} 需要先完成前置任务 #{entry['requires']}。")
+                    earlier.add(entry["id"])
                 for pos, entry in zip(positions, movable, strict=True):
                     self.rows[pos] = entry
                 reply = "待办顺序已更新。"
@@ -681,7 +849,7 @@ class Goals:
                 s.note("control", "已加入待办 · " + title(row["step"]), trace=row["trace"], goal=row["id"])
             return reply
         for row in selected:
-            s.note("control", reply + f" · 待办 #{row['id']}", goal=row["id"])
+            s.note("control", reply + f" · 待办 #{row['id']}", trace=row["trace"], goal=row["id"])
         return reply
 
     def ready(self, *, dispatch=False) -> dict | None:
@@ -695,20 +863,31 @@ class Goals:
             if owner in prior:
                 continue
             prior.add(owner)
-            if row["status"] != "waiting":
+            if row["status"] != "waiting" or row.get("requires"):
                 continue
             if dispatch and self.delay(row, now, clock):
                 continue
             return row
         return None
 
-    def finish(self, number: int, ok: bool, detail: str, *, cancelled=False):
+    def finish(self, number: int, ok: bool, detail: str, *, cancelled=False, wood=None):
         row = next((r for r in self.rows if r["id"] == number and r["status"] == "active"), None)
         if not row:
             return ""
-        label = f"待办 #{number} · {title(row['step'])}"
+        label = f"待办 #{number} · {row_title(row)}"
+        if row.get("pause_after"):
+            for later in self.rows:
+                if later["owner"] == row["owner"] and later["status"] == "waiting":
+                    self._park(later, f"按要求在 #{number} 后暂停")
         if ok:
+            for later in self.rows:
+                if later.get("requires") == number:
+                    later.pop("requires")
+                    if later["step"]["op"] == "build" and wood in TIMBER.values():
+                        later["step"].setdefault("wood", wood)
             self.rows.remove(row)
+            row.pop("pause_after", None)
+            row.pop("product", None)
             row.update(status="done", reason="", time=int(time.time()))
             history = self.board["recent"]
             history.insert(0, row)
@@ -797,6 +976,9 @@ class Goals:
         s = self.s
         if self.driving or self.editing.locked() or not s.alive:
             return
+        s.check_pending()
+        if await s.recover_interruption():
+            return
         if self.dirty:
             await self.flush()
         row = self.ready(dispatch=True)
@@ -812,6 +994,7 @@ class Goals:
             not s.engine.online
             or s.job
             or s.submitting
+            or s.awaiting
             or s.player_plans
             or s.emergency_running
             or s.companion.queues
@@ -849,6 +1032,7 @@ class Goals:
                     row.update(status="blocked", reason="额外制作数量超出可执行范围，请调整目标。")
                     self.changed()
                     return
+                row["extra"] = step["count"]
                 step["count"] += count
                 row["step"] = step
             if self.rows[0] is not row:
@@ -894,7 +1078,7 @@ class Goals:
             await s.execute(
                 peer,
                 actions,
-                "待办 " + title(step),
+                "待办 " + row_title(row),
                 ticket,
                 game=row["source"] == "游戏",
                 guard=lambda: valid() and ticket == s.ticket,
@@ -908,7 +1092,7 @@ class Goals:
                     row["reason"] = reason
                     s.note(
                         "task",
-                        f"待办 #{row['id']} 暂停 · " + title(step) + " · " + reason,
+                        f"待办 #{row['id']} 暂停 · " + row_title(row) + " · " + reason,
                         level="warning",
                         recipient=owner if not self.panel(peer) and s.rooms.link(peer) is grant.link else "",
                     )

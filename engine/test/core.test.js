@@ -266,6 +266,50 @@ test('generic planks use ordinary logs only, preflight the entire order and veri
   await assert.rejects(new Skills(c, c.job).produce({ op: 'make', item: 'planks', count: 4 }), /未确认合成/)
 })
 
+test('a freshly crafted sword in the active slot is not used for reflex attacks', async () => {
+  const { bot, items, c, hist } = setup()
+  const { beginProduct, endProduct } = require('../products')
+  const step = { item: 'iron_sword', product: 'sword-for-alex' }
+  beginProduct(bot, step)
+  const sword = { name: step.item, slot: 36, count: 1, maxDurability: 250 }
+  items.push(sword)
+  bot.inventory.slots = []
+  bot.inventory.slots[36] = bot.heldItem = sword
+  bot.setQuickBarSlot = n => { bot.heldItem = bot.inventory.slots[36 + n] }
+  endProduct(bot, step)
+  const enemy = entity(2)
+  enemy.id = 18
+  bot.entities[18] = enemy
+  assert.equal(await c.strike(enemy, () => {}), true)
+  assert.equal(bot.heldItem, undefined)
+  assert.equal(hist.filter(([k]) => k === 'attack').length, 1)
+})
+
+test('large partial handovers count each dropped entity once', async () => {
+  const { watchDelivery } = require('../delivery')
+  const { identity } = require('../products')
+  const { bot } = setup()
+  const target = bot.players.Alex.entity
+  target.position = point(2)
+  target.id = 33
+  const bread = { name: 'bread', count: 1 }
+  const rows = [{ key: identity(bread), count: 32, size: 64 }]
+  const watch = watchDelivery(bot, target, 'bread', 32, rows)
+  for (let id = 40; id < 72; id++) {
+    const drop = { id, position: point(0).offset(0.1, 1.2, 0), name: 'item', getDroppedItem: () => bread }
+    watch.throwing()
+    bot.emit('entitySpawn', drop)
+    const packet = { collectedEntityId: id, collectorEntityId: 33, pickupItemCount: 1 }
+    for (let duplicate = 0; duplicate < 2; duplicate++) {
+      bot.emit('itemDrop', drop)
+      bot._client.emit('collect', packet)
+    }
+    if (id < 71) assert.equal(watch.proof, null)
+  }
+  assert.equal(watch.proof.count, 32)
+  watch.close()
+})
+
 test('delivery receipts require a newly spawned stack and the same visible recipient', async () => {
   const { watchDelivery } = require('../delivery')
   for (const scenario of ['recipient', 'other', 'changed', 'old', 'partial', 'ambiguous', 'cancelled']) {
@@ -376,6 +420,79 @@ test('surface when air is low and release jump afterwards',()=>{
   bot.entity.isInWater=false; tick()
   assert.deepEqual(hist.at(-1),['jump',false])
 })
+test('neutral mobs need evidence or an explicit target, even beside a guard', async () => {
+  for (const name of ['enderman', 'piglin', 'zombified_piglin', 'spider', 'cave_spider']) {
+    const { bot, c, hist, tick } = setup()
+    bot.time = { isDay: true }
+    bot.entities = { mob: entity(2, name) }
+    bot.players.Alex.entity.position = point(-2)
+    c.setEscort('guard', 'Alex', uuid)
+    tick(); await settle()
+    assert.equal(c.threat(5), null, name)
+    assert.equal(c.threat(5, point(0), false, null, false, name), bot.entities.mob)
+    assert.ok(!hist.some(([op]) => op === 'attack'))
+    bot.emit('entityHurt', name === 'piglin' ? bot.players.Alex.entity : bot.entity, bot.entities.mob)
+    tick(); await settle()
+    assert.deepEqual(hist.filter(([op]) => op === 'attack'), [['attack', name]])
+  }
+})
+
+test('aggressive metadata, darkness, gold and sustained closing motion matter', () => {
+  const { hostile, observeApproach } = require('../combat')
+  for (const version of ['1.20.1', '1.21.11']) {
+    const { bot } = setup()
+    bot.registry = require('prismarine-registry')(version)
+    const mob = entity(2, 'enderman')
+    mob.metadata = []
+    mob.metadata[bot.registry.entitiesByName.enderman.metadataKeys.indexOf('creepy')] = true
+    assert.ok(hostile(bot, mob))
+    bot.time = { isDay: true }
+    for (const name of ['piglin', 'spider']) {
+      const e = entity(6, name)
+      bot.inventory.slots = { 5: { name: 'golden_helmet' } }
+      for (let i = 0; i < 3; i++) {
+        e.position = point(6 - i)
+        observeApproach(bot, e, i * 200)
+      }
+      assert.equal(hostile(bot, e, 500), false)
+      bot.time.isDay = false
+      bot.inventory.slots = {}
+      assert.equal(hostile(bot, e, 500), true)
+      assert.equal(hostile(bot, e, 3000), false)
+      bot.time.isDay = true
+    }
+  }
+})
+
+test('ranged defence cancels a draw if a teammate enters the corridor and restores the tool', async () => {
+  for (const stop of ['teammate', 'stop', 'wall', 'clear']) {
+    const { bot, c, hist, items } = setup()
+    const tool = bot.heldItem = { name: 'diamond_pickaxe', slot: 36 }
+    items.push(tool, { name: 'bow', slot: 37 }, { name: 'arrow', count: 5 })
+    const mob = entity(10, 'skeleton')
+    bot.entities = { mob }
+    bot.quickBarSlot = 0
+    bot.players.Alex.entity.position = point(8, 4)
+    bot.equip = async item => { bot.heldItem = item; bot.quickBarSlot = item.slot - 36 }
+    bot.setQuickBarSlot = i => hist.push(['switch', i])
+    bot.activateItem = () => hist.push(['draw'])
+    bot.deactivateItem = () => hist.push(['release'])
+    bot.waitForTicks = async () => {
+      if (stop === 'teammate') bot.players.Alex.entity.position = point(4)
+      if (stop === 'wall') bot.world.raycast = () => ({ position: point(7) })
+      if (stop === 'stop') c.stop()
+    }
+    assert.equal(await c.shoot(mob, () => {}), stop === 'clear')
+    assert.ok(hist.some(([op]) => op === 'draw'))
+    assert.equal(hist.some(([op]) => op === 'release'), stop === 'clear')
+    assert.equal(hist.some(([op]) => op === 'switch'), stop !== 'clear')
+    if (stop === 'clear') {
+      await c.restoreHand(() => {})
+      assert.equal(bot.heldItem.name, 'diamond_pickaxe')
+    }
+  }
+})
+
 test('defence is restricted to hostile mobs and attack has cooldown',async()=>{
   const {bot,tick,hist}=setup()
   bot.entities={player:{...entity(1),type:'player'},animal:entity(1.2,'cow'),mob:entity(2)}

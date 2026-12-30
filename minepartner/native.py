@@ -8,16 +8,20 @@ import time
 from dataclasses import dataclass, field
 
 from .brain import GAME_WORDS, dump
-from .goals import parse_queue
+from .diagnostics import trace_id
+from .goals import login_task, parse_queue
 from .intent import (
     QUERIES,
     autonomy_order,
     command,
     decode,
+    denied_login,
     local,
     local_plan,
     model_actions,
     play_order,
+    product_order,
+    scope_transfers,
     validate,
 )
 from .rooms import Peer
@@ -143,7 +147,13 @@ def available(s: Service, peer: Peer | None, text: str) -> set[str]:
         and (not peer.private or s.rooms.link(peer))
     ):
         return set()
-    if not s.engine.online:
+    offline_change = None
+    if not s.engine.online and s.rooms.link(peer):
+        try:
+            offline_change = login_task(text) or parse_queue(text)
+        except Refused:
+            pass
+    if not s.engine.online and (not offline_change or offline_change["kind"] == "list"):
         if s.rooms.link(peer) and re.search(
             r"待办|回执|队列|任务|做完|做到哪|忙完|进度|上次.{0,10}结果|receipts|tasks", text, re.I
         ):
@@ -156,6 +166,8 @@ def available(s: Service, peer: Peer | None, text: str) -> set[str]:
         names.add(INTERACT)
     if s.cfg.allow_build:
         names.add(BUILD)
+    if not s.engine.online:
+        return names
     if s.rooms.active(peer.room).relay != "off":
         names.add(SAY)
     if peer.admin and s.cfg.allow_commands:
@@ -176,6 +188,8 @@ def instructions(s: Service, peer: Peer, text: str, names: set[str]) -> str:
     if SESSION in names:
         result += "指定服务器时可先 servers 查名字，connect 名称 会切服并上号，switch 名称 只更改选择。指定服并让你自己生存时一次调用 play 名称 [生存重点]。换世界后要重新核实绑定，不能沿用原世界的动作。"
         result += "持续自己玩或独立发展用 auto_survival [生存重点]，例如 auto_survival 优先做石镐，离线会尝试上号。临时帮忙请直接查询并安排动作。"
+    if ACTION in names and not s.engine.online:
+        result += "离线时明确要求上号后帮忙，仅调用一次 minepartner_session 的 connect，原话里的目标会一起登记并在本次上线后执行。只要求排队用 minepartner_action 的 queue，离线记录为暂停，不自动上号。"
     if GATHER in names:
         result += (
             "找资源先 scan，看可采候选；只有玩家本轮明确要拆除时才用 dig 指定位置，玩家指着时用 dig target。"
@@ -188,7 +202,7 @@ def instructions(s: Service, peer: Peer, text: str, names: set[str]) -> str:
     if CRAFT in names:
         result += "想得到成品或材料首选 obtain，按背包补齐并能自行烧好取出。另做用 obtain iron_pickaxe 1 new。做完给玩家用 minepartner_action 的 obtain stone_pickaxe 1 new -> give stone_pickaxe 1 me。只用现有材料用 make。"
     if BUILD in names:
-        result += "做门安好用 minepartner_build 的 door 或 door spruce_door，会找门洞和备料。要自己找材料并搭营地用 supply camp -> build camp，先核对整张蓝图再开工。"
+        result += "做门安好用 minepartner_build 的 door 或 door spruce_door，会找门洞和备料，不要猜测坐标或擅自指定材质。玩家只说搭营地，省略木材会优先就地选材。要自己找材料并搭营地用 supply camp -> build camp，先核对整张蓝图再开工。"
     if GATHER in names:
         result += "「拆你面前的门」用 minepartner_gather 的 dig front_door，不是玩家准星，也不用猜坐标。"
     if SAY in names:
@@ -273,6 +287,7 @@ class Turn:
     personal: bool = False
     calls: int = 0
     usage_recorded: bool = False
+    trace: str = field(default_factory=trace_id)
     proxies: dict = field(default_factory=dict)
 
     async def authorize(self, s: Service, event, needed: set[str]) -> None:
@@ -341,11 +356,62 @@ class Turn:
                 raise Refused("工具参数为空、过长或含有敏感信息。")
             line = arg.strip()
             peer = self.peer
+
+            async def queue(change: dict, *, joining=False):
+                if self.committed:
+                    raise Refused("本轮已安排过行动，不能重复添加。")
+                self.personal = True
+                kind = change["kind"]
+                if kind == "list":
+                    return s.goals.summary(peer)[:1200]
+                needed = {ACTION, SESSION} if joining else {ACTION}
+                grants.update(needed)
+                if extra := needed - {name}:
+                    await self.authorize(s, event, extra)
+                if not valid():
+                    raise Refused(EXPIRED)
+                change = await s.goals.plan(peer, change, valid)
+                if kind in ("next", "append"):
+                    scope_transfers(self.request, change["steps"])
+                pending = (
+                    s.goals.pending(peer, change.get("id")) if kind == "resume" else change.get("steps", [])
+                )
+                revision = s.goals.revision
+                if pending:
+                    extra = additional(s, s.goals.normalize(peer, pending)) - grants
+                    grants.update(extra)
+                    if extra:
+                        await self.authorize(s, event, extra)
+                if not valid() or s.goals.revision != revision:
+                    raise Refused(EXPIRED)
+                self.committed = True
+
+                def started():
+                    self.session = s.engine.session
+
+                return await s.goals.control(peer, change, guard=valid, joining=joining, started=started)
+
             if name == SESSION:
                 op = line.lower()
                 if op in ("status", "状态"):
                     return f"状态：{'在线' if s.engine.online else '离线'}（{getattr(s.engine, 'reason', '')}），自主模式 {s.autonomy_mode}"
                 verb, _, target = line.partition(" ")
+                if denied_login(self.request) and verb.lower() in (
+                    "play",
+                    "join",
+                    "connect",
+                    "切服",
+                    "换服",
+                    "加入",
+                    "上线",
+                    "进游戏",
+                    "auto_survival",
+                    "auto_on",
+                    "自由生存",
+                    "自主生存",
+                    "开启自主",
+                ):
+                    raise Refused("本次消息要求暂不上号，已保持原状。")
                 # A server change invalidates this turn. Carry an unambiguous
                 # player goal through the same call, even for shorthand connect.
                 choice = play_order(self.request)
@@ -371,6 +437,13 @@ class Turn:
                         peer, target.strip(), join=verb.lower() != "switch", guard=valid
                     )
                 if op in ("connect", "join", "上线", "进游戏", "加入"):
+                    if order := autonomy_order(self.request):
+                        if order[0] == "survival":
+                            result = await s.request_mode(peer, *order)
+                            self.ticket, self.session = s.ticket, s.engine.session
+                            return result
+                    if self.link and (change := login_task(self.request)):
+                        return await queue(change, joining=True)
                     if s.engine.online:
                         return "已经在游戏服务器里了。"
                     await s.engine.start(manual=True)
@@ -476,26 +549,20 @@ class Turn:
                     guard=valid,
                 )
                 return f"已提交 /{line}，结果以游戏服为准。"
+            if not s.engine.online and (errand := login_task(self.request)):
+                return await queue(errand, joining=True)
+            if s.engine.online and (original := parse_queue(self.request)):
+                if original.get("steps") and original["kind"] in ("next", "append"):
+                    return await queue(original)
             if name == ACTION and (change := parse_queue(line)):
-                self.personal = True
-                kind = change["kind"]
-                if kind == "list":
-                    return s.goals.summary(peer)[:1200]
-                change = await s.goals.plan(peer, change, valid)
-                pending = (
-                    s.goals.pending(peer, change.get("id")) if kind == "resume" else change.get("steps", [])
-                )
-                revision = s.goals.revision
-                if pending:
-                    checked = s.goals.normalize(peer, pending)
-                    extra = additional(s, checked) - {name}
-                    grants.update(extra)
-                    if extra:
-                        await self.authorize(s, event, extra)
-                if not valid() or s.goals.revision != revision:
-                    raise Refused(EXPIRED)
-                self.committed = True
-                return await s.goals.control(peer, change, guard=valid)
+                if not s.engine.online:
+                    original = parse_queue(self.request)
+                    if not original or original["kind"] != change["kind"]:
+                        raise Refused("离线待办操作与原请求不符。")
+                    change = original
+                return await queue(change)
+            if not s.engine.online:
+                raise Refused("当前离线，可用 queue 添加待办，或请我上号后帮忙。")
             if name == BUILD and line == "resume":
                 previous = s.resume.get(peer.room)
                 if not previous or previous[0] != peer.uid or previous[2] != s.engine.state.get("dimension"):
@@ -511,7 +578,13 @@ class Turn:
                 self.link.player if self.link else "",
                 marks=s.rooms.marks.get(peer.room),
             )
-            extra = additional(s, steps) - {name}
+            resolved = product_order(self.request, steps)
+            if resolved is not steps:
+                checked = validate(resolved, s.cfg, s.engine.state, self.link.player if self.link else "")
+            extra = (additional(s, steps) | additional(s, resolved)) - {name}
+            if resolved is not steps and len(resolved) > 1 and name != ACTION:
+                extra.add(ACTION)
+            steps = resolved
             grants.update(extra)
             if extra:
                 await self.authorize(s, event, extra)
@@ -524,4 +597,5 @@ class Turn:
             self.committed = True
             # Tool arguments describe the target. Only the player's original
             # message can grant an exception to the natural-resource filter.
-            return await s.execute(peer, steps, self.request, self.ticket, guard=valid)
+            source = "resume" if name == BUILD and line == "resume" else self.request
+            return await s.execute(peer, steps, source, self.ticket, guard=valid)

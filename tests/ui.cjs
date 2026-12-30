@@ -96,7 +96,15 @@ async function run () {
             const counts = { total: matches.length, issues: matches.filter(r => r.level !== 'info').length,
               successes: matches.filter(r => r.kind === 'success').length, models: matches.filter(r => r.role).length }
             if (data.slowHistory) { data.slowHistory = false; await new Promise(resolve => { window.releaseHistory = resolve }) }
-            return { items, counts, world, models: ['Forest-Plus'], ceiling, next: rows.length > limit ? items.at(-1).id : 0 }
+            const timeline = trace || goal ? [
+              { goal: 31, updated: (data.logs[10] || data.logs[8]).time, request: data.logs[0], action: data.logs[8],
+                decision: { text: '建筑保护 · 跳过 stone · 紧邻建筑或设施', level: 'info' },
+                receipt: { text: '任务回报已补交 QQ 适配器', level: 'info' }, retries: 1 },
+              ...(trace ? [{ goal: 32, updated: (data.logs[14] || data.logs[9]).time, request: { text: '已加入待办 · 交给我 铁镐 ×1' },
+                action: { text: '已靠近玩家，正在核对拾取', level: 'info' },
+                decision: { text: '交付核对 · iron_pickaxe ×1 · 本次新增 · 槽位 36', level: 'info' } }] : [])
+            ] : []
+            return { items, counts, timeline, world, models: ['Forest-Plus'], ceiling, next: rows.length > limit ? items.at(-1).id : 0 }
           }
           if (key !== 'usage') return data[key]
           const days = Number(params.days)
@@ -382,8 +390,9 @@ async function run () {
       window.mock.state.goals = {
         revision: 'board2',
         items: [
-          { id: 31, title: '备齐 铁镐 ×1', status: 'active', source: 'QQ', authorized: true },
-          { id: 32, title: '备齐 火把 ×16', status: 'waiting', source: '管理页', authorized: true, dimension: 'overworld' },
+          { id: 31, title: '备齐 铁镐 ×1', status: 'active', source: 'QQ', authorized: true, trace: 'T48e9d36a5ec9' },
+          { id: 32, title: '交给我 铁镐 ×1', status: 'waiting', source: 'QQ', authorized: true, dimension: 'overworld',
+            trace: 'T48e9d36a5ec9', requires: 31, fresh_delivery: true, reason: '等待前置任务 #31 完成' },
           { id: 33, title: '寻找目标 钻石矿', status: 'blocked', source: '游戏', authorized: true, reason: '附近没有新的安全观察点' },
           { id: 34, title: '准备远行的食物', status: 'paused', source: '管理页', authorized: true }
         ],
@@ -410,7 +419,42 @@ async function run () {
     await page.focus('#goalLive [data-kind="history"]')
     await page.evaluate(() => refresh(true))
     assert.equal(await page.evaluate(() => document.activeElement.dataset.kind), 'history')
+    assert.match(await page.textContent('[data-goal="32"]'), /等待前置任务 #31 完成.*仅交付本次新增/)
+    await page.click('#goalLive [data-kind="cancel"]')
+    assert.match(await page.textContent('#dialogText'), /一并移除.*#32/)
+    await page.click('#cancel')
+    await page.evaluate(() => { window.mock.state.awaiting = { goal: 31, trace: 'T48e9d36a5ec9', observed: true }; return refresh(true) })
+    assert.match(await page.textContent('#goalLive'), /看到执行进度.*不会重复下单/)
     await page.evaluate(() => {
+      window.mock.state.awaiting = null
+      window.originalLogs = window.mock.logs
+      const first = window.mock.logs[0]
+      window.mock.logs = window.mock.logs.map(r => ({ ...r, trace: 'T48e9d36a5ec9' }))
+      Object.assign(window.mock.logs[6], { kind: 'game', level: 'info', text: '建筑保护 · 跳过 stone · 紧邻建筑或设施' })
+      Object.assign(window.mock.logs[9], { kind: 'receipt', level: 'warning', text: 'QQ 适配器未接收，稍后补发一次' })
+      for (const [kind, text, goal] of [
+        ['receipt', '任务回报已补交 QQ 适配器', 31],
+        ['control', '已加入待办 · 交给我 铁镐 ×1', 32],
+        ['task', '已接单 · 交付 Alex iron_pickaxe ×1', 32],
+        ['game', '交付核对 · iron_pickaxe ×1 · 本次新增 · 槽位 36', 32],
+        ['progress', '已靠近玩家，正在核对拾取', 32]
+      ]) window.mock.logs.push({ ...first, kind, text, goal, trace: 'T48e9d36a5ec9', id: window.mock.logs.length + 1 })
+      window.mock.logs.forEach((r, i) => { r.time = first.time + i * 8 })
+      return refresh(true)
+    })
+    await page.click('#goalLive [data-kind="trace"]')
+    await page.waitForSelector('#timeline .historyStage')
+    assert.equal(await page.locator('#timeline .historyStage').count(), 2)
+    assert.match(await page.textContent('#timeline'), /建筑保护.*补交 QQ 适配器.*#32.*本次新增/)
+    await page.locator('#toast').waitFor({ state: 'hidden' })
+    await shot('timeline')
+    await page.setViewportSize({ width: 375, height: 800 })
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+    await shot('timeline-mobile')
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await nav('goals')
+    await page.evaluate(() => {
+      window.mock.logs = window.originalLogs
       window.originalGoals = window.mock.state.goals
       window.originalTask = window.mock.state.state.task
       window.mock.state.state.task = null
@@ -448,6 +492,7 @@ async function run () {
     await page.click('#historyFocus button:first-child')
     assert.equal(await page.inputValue('#historyGoal'), '31')
     await page.click('#historyReset')
+    assert.equal(await page.isVisible('#timeline'), false)
     await page.selectOption('#historyLevel', 'issue')
     assert.equal(await page.locator('#historyRows li').count(), 1)
     await page.selectOption('#historyLevel', 'all')

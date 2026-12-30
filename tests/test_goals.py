@@ -14,7 +14,7 @@ from test_core import GROUP, OTHER, PRIVATE, Context, FakeConfig, StubEngine, bi
 
 from minepartner.dashboard import PANEL, Dashboard
 from minepartner.engine import Engine
-from minepartner.goals import Goals, parse_queue, unmet
+from minepartner.goals import Goals, login_task, parse_queue, unmet
 from minepartner.service import Service
 from minepartner.settings import Refused, Settings
 
@@ -81,6 +81,72 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
             await self.s.on_engine("result", data)
         await asyncio.gather(*tuple(self.s.tasks))
 
+    async def test_dependency_cannot_be_reordered_or_survive_removed_prerequisite(self):
+        await self.command("待办 再做一把新的铁镐给我")
+        await self.command("待办 备齐火把")
+        view = self.board.view()["items"]
+        self.assertEqual(view[0]["trace"], view[1]["trace"])
+        self.assertEqual(view[1]["requires"], 1)
+        for how in ("置顶待办 2", "queue top 2"):
+            with self.assertRaisesRegex(Refused, "前置"):
+                await self.command(how)
+        with self.assertRaisesRegex(Refused, "前置"):
+            await self.control("down", id=1)
+        await self.command("取消待办 1")
+        self.assertEqual([r["id"] for r in self.board.rows], [3])
+        await self.command("待办 自己备料搭个营地")
+        await self.command("取消待办 4")
+        self.assertEqual([r["id"] for r in self.board.rows], [3])
+
+    async def test_numbered_pause_survives_active_completion_and_retains_product(self):
+        await self.command("待办 做一把铁镐给我")
+        await self.board.tick()
+        product = self.s.job.actions[-1]["product"]
+        await self.command("暂停待办 1")
+        await self.finish()
+        await self.board.tick()
+        self.assertIsNone(self.s.job)
+        self.assertEqual(self.board.rows[0]["status"], "paused")
+        await self.command("继续待办")
+        await self.board.tick()
+        self.assertEqual(self.s.job.actions[-1]["product"], product)
+        self.assertNotIn("requires", self.board.view()["items"][0])
+
+    async def test_selectors_survive_scheduling_reload_and_multiple_deliveries(self):
+        await self.command("待办 先把时运铁镐给我，然后给我一把未附魔的铁镐")
+        self.assertEqual([r["step"]["select"] for r in self.board.rows], ["fortune", "plain"])
+        self.assertIn("未附魔", self.board.summary(GROUP))
+        snapshot = Goals(self.s, self.home)
+        await snapshot.load()
+        self.assertFalse(snapshot.corrupt)
+        self.assertEqual([r["step"]["select"] for r in snapshot.rows], ["fortune", "plain"])
+        await self.board.tick()
+        self.assertEqual(self.s.job.actions[0]["select"], "fortune")
+        await self.finish(True, "已向 Alex 抛出 iron_pickaxe ×1，看到 Alex 拾取了对应物品 ×1")
+        await self.board.tick()
+        self.assertEqual(self.s.job.actions[0]["select"], "plain")
+        await self.finish(True, "已向 Alex 抛出 iron_pickaxe ×1，看到 Alex 拾取了对应物品 ×1")
+        await self.command("待办 先做一把新铁镐，然后把旧铁镐给我")
+        self.assertNotIn("product", self.board.rows[-1])
+        self.assertEqual(self.board.rows[-1]["step"]["select"], "worn")
+        self.ctx.llm_generate.assert_not_called()
+
+    async def test_explicit_new_order_preserves_target_if_planner_omits_extra_and_changes_quantity(self):
+        self.ctx.respond(
+            '{"actions":[{"op":"obtain","item":"iron_pickaxe","count":1},{"op":"give","item":"iron_pickaxe"}]}'
+        )
+        await self.command("plan 再做两把铁镐，给我")
+        self.assertEqual(
+            self.s.job.actions[0], {"op": "obtain", "item": "iron_pickaxe", "count": 2, "fresh": True}
+        )
+        self.assertEqual(self.s.job.actions[1]["count"], 2)
+        self.assertEqual(self.s.job.actions[1]["player"], "Alex")
+
+    async def test_direct_selectors_are_applied_to_the_matching_transfer_only(self):
+        await self.command("先取出一把精准采集的铁镐，然后存入一把旧铁镐，再给我一把时运铁镐")
+        self.assertEqual([a["select"] for a in self.s.job.actions], ["silk_touch", "worn", "fortune"])
+        self.ctx.llm_generate.assert_not_called()
+
     async def test_queue_does_not_preempt_and_preserves_goals(self):
         await self.command("wait 12")
         first = self.s.job.id
@@ -111,7 +177,7 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         self.ctx.llm_generate.assert_not_awaited()
         events = await self.s.history.read({"goal": 2, "order": "asc"})
         kinds = [r["kind"] for r in events["items"]]
-        self.assertEqual(kinds, ["control", "task", "task", "progress", "success", "receipt"])
+        self.assertEqual(kinds, ["control", "task", "task", "progress", "success", "receipt", "receipt"])
         self.assertEqual(len({r["trace"] for r in events["items"]}), 1)
 
     async def test_pause_one_owner_keeps_other_person_ready(self):
@@ -220,6 +286,19 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         await self.board.tick()
         self.assertEqual(self.s.job.actions[-1], {"op": "obtain", "item": "planks", "count": 14})
 
+    async def test_legacy_connector_preserves_movement_but_cannot_claim_smart_delivery(self):
+        engine = Engine(replace(self.cfg, transport="connector"), self.home, self.s.on_engine)
+        engine.socket = object()
+        engine.provision = True
+        engine.rpc = AsyncMock(return_value=True)
+        await engine.submit_action(1, actions=[{"op": "follow", "player": "Alex"}])
+        with self.assertRaisesRegex(Refused, "v1.7.0"):
+            await engine.submit_action(2, actions=[{"op": "give", "item": "bread", "count": 1}])
+        engine.rpc.assert_awaited_once()
+        engine.smart_work = True
+        await engine.submit_action(3, actions=[{"op": "give", "item": "bread", "count": 1}])
+        self.assertEqual(engine.rpc.await_count, 2)
+
     def wire_engine(self):
         state = self.eng.state
         engine = self.eng = self.s.engine = Engine(self.cfg, self.home, self.s.on_engine)
@@ -313,6 +392,66 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.s.job)
         self.assertIsNone(self.s.submitting)
         self.assertEqual((await self.s.receipts(GROUP)).count("已完成"), 1)
+
+    async def test_result_after_missing_ack_settles_once_with_or_without_running_frame(self):
+        engine = self.wire_engine()
+        engine.on_progress = self.s.record_progress
+        for visible in (False, True):
+
+            async def late(ticket, visible=visible, **kw):
+                if visible:
+                    engine.handle(
+                        {
+                            "event": "state",
+                            "data": {**engine.state, "task": {"id": kw["id"], "op": "obtain", "step": 1}},
+                        }
+                    )
+                raise Refused("引擎响应超时，请检查游戏状态。")
+
+            engine.submit_action.side_effect = late
+            await self.command("待办 备齐8根火把")
+            await self.board.tick()
+            job = self.s.awaiting.job
+            self.assertFalse(self.s.auto_goal())
+            self.assertTrue(self.panel.state()["awaiting"])
+            await self.board.tick()
+            engine.handle({"event": "state", "data": {**engine.state, "task": None}})
+            result = {
+                "event": "result",
+                "data": {
+                    "id": job.id,
+                    "ok": True,
+                    "index": 0,
+                    "proof": {"op": "obtain", "item": "torch", "held": 8, "target": 8},
+                },
+            }
+            engine.handle(result)
+            engine.handle(result)
+            await asyncio.gather(*tuple(self.s.tasks))
+            self.assertIsNone(self.s.awaiting)
+            self.assertFalse(self.board.rows)
+        self.assertEqual(self.send.await_count, 2)
+        self.assertEqual(engine.submit_action.await_count, 2)
+
+    async def test_uncertain_handover_not_replayed_on_expiry_or_stop(self):
+        engine = self.wire_engine()
+        engine.submit_action.side_effect = Refused("等待接单超时")
+        await self.command("待办 给我一把铁镐")
+        await self.board.tick()
+        self.s.awaiting.last_seen -= 100
+        await self.board.tick()
+        self.assertEqual(self.board.rows[0]["status"], "review")
+        self.assertIsNone(self.s.awaiting)
+        await self.command("跳过这项")
+        msg = await self.command("备齐8根火把")
+        self.assertIn("核实", msg)
+        job = self.s.awaiting.job
+        engine.rpc = AsyncMock()
+        await self.s.stop()
+        engine.handle({"event": "result", "data": {"id": job.id, "ok": True}})
+        self.assertIsNone(self.s.awaiting)
+        self.assertEqual(engine.submit_action.await_count, 2)
+        self.assertNotIn("已完成", await self.s.receipts(GROUP))
 
     async def test_queued_receipt_checks_binding_after_respawn_and_before_delivery(self):
         engine = self.wire_engine()
@@ -463,6 +602,7 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         await self.command("你忙完再做16根火把")
         await self.board.tick()
         self.assertEqual(self.s.job.actions[-1]["count"], 23)
+        self.assertIn("×16", self.board.view()["items"][0]["title"])
         await self.finish(False, "正在防御，原任务已中断", True)
         self.eng.state["inventory"]["torch"] = 11
         await self.board.tick()
@@ -588,6 +728,118 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.board.rows)
         self.assertIsNone(self.s.job)
 
+    async def test_interrupted_meet_waits_for_calm_and_resumes_only_original_job(self):
+        submit = self.eng.submit_action
+
+        async def checked(ticket, **kwargs):
+            if "_guard" in kwargs:
+                self.assertTrue(kwargs["_guard"]())
+            return await submit(ticket, **kwargs)
+
+        self.eng.submit_action = checked
+        await self.command("come")
+        first = self.s.job
+        await self.finish(False, "正在防御，原任务已中断", cancelled=True)
+        self.assertEqual(self.panel.state()["recovering"], first.trace)
+        self.s.recovery.last_seen -= 8
+        self.eng.state["danger"] = "zombie"
+        await self.board.tick()
+        self.assertIsNone(self.s.job)
+        self.assertIsNone(self.s.auto_goal())
+        self.eng.state["danger"] = ""
+        await self.board.tick()
+        self.assertEqual(self.s.job.actions, first.actions)
+        self.assertEqual(self.s.job.trace, first.trace)
+        self.assertNotEqual(self.s.job.id, first.id)
+        await self.finish()
+        self.send.assert_awaited_once()
+        self.ctx.llm_generate.assert_not_called()
+
+    async def test_recovery_never_repeats_irreversible_actions_or_overwrites_a_new_order(self):
+        for line in ("give bread 1", "obtain iron_pickaxe 1 new", "build camp", "come -> give bread 1"):
+            await self.command(line)
+            await self.finish(False, "正在防御，原任务已中断", cancelled=True)
+            self.assertIsNone(self.s.recovery, line)
+        for event in ("new", "stop", "reset", "revoke"):
+            await self.command("seek crafting_table")
+            await self.finish(False, "遇到危险，已中断任务并避险", cancelled=True)
+            self.assertIsNotNone(self.s.recovery)
+            if event == "new":
+                await self.command("follow")
+                await self.finish()
+            elif event == "stop":
+                await self.s.stop()
+            elif event == "revoke":
+                self.s.revoke(GROUP.room)
+            else:
+                self.s.reset(self.eng.state)
+            self.assertIsNone(self.s.recovery, event)
+            await self.board.tick()
+            self.assertIsNone(self.s.job)
+
+    async def test_autonomy_ack_timeout_resolves_once_without_stealing_control(self):
+        self.eng.rpc = AsyncMock(return_value={"equipment": {}, "upgrades": []})
+        self.eng.submit_action = AsyncMock(side_effect=Refused("引擎响应超时"))
+        await self.s.request_mode(GROUP, "survival", "优先去找工作台")
+        await self.s.autonomy_once()
+        pending = self.s.awaiting
+        self.assertTrue(pending.job.autonomous)
+        self.assertIsNone(self.s.auto_goal())
+        for _ in range(2):
+            await self.s.on_engine("result", {"id": pending.job.id, "ok": True, "detail": "已完成"})
+        self.assertIsNone(self.s.awaiting)
+        self.assertFalse(self.s.priority)
+        self.assertEqual(len(self.s.auto_results), 1)
+        self.assertIsNot(self.s.active_peer, pending.job.peer)
+        self.send.assert_not_called()
+
+    async def test_unconfirmed_structure_is_not_built_twice_even_when_the_planner_moves_it(self):
+        self.eng.rpc = AsyncMock(return_value={"equipment": {}, "upgrades": []})
+        self.eng.submit_action = AsyncMock(side_effect=Refused("引擎响应超时"))
+        await self.s.request_mode(GROUP, "survival", "先搭个营地")
+        await self.s.autonomy_once()
+        self.s.awaiting.last_seen -= 32
+        self.s.check_pending()
+        self.assertTrue(self.panel.state()["autonomy_review"])
+        self.ctx.respond('{"actions":[{"op":"build","name":"camp","pos":[3,64,2]}]}')
+        self.s.last_autonomy = 0
+        self.eng.submit_action.side_effect = None
+        await self.s.autonomy_once()
+        self.eng.submit_action.assert_awaited_once()
+        self.assertIsNone(self.s.job)
+        self.assertIn("勿重复", self.ctx.llm_generate.await_args.kwargs["prompt"])
+        self.eng.state["hp"] = 19
+        self.ctx.respond('{"actions":[{"op":"seek","item":"crafting_table"}]}')
+        self.s.last_autonomy = 0
+        await self.s.autonomy_once()
+        self.assertEqual(self.s.job.actions[0]["op"], "seek")
+        await self.finish()
+        await self.s.request_mode(GROUP, "survival", "先搭个营地")
+        await self.s.autonomy_once()
+        self.assertEqual(self.s.job.actions[-1]["op"], "build")
+        self.assertFalse(self.s.auto_review)
+
+    async def test_survival_stops_planning_a_completed_focus_and_finishes_live_goals(self):
+        self.eng.state["inventory"] = {"stone_pickaxe": 1, "iron_helmet": 1}
+        self.eng.rpc = AsyncMock(return_value={"equipment": {}, "upgrades": []})
+        await self.s.request_mode(GROUP, "survival", "优先做石镐")
+        self.ctx.respond('{"actions":[]}')
+        await self.s.autonomy_once()
+        self.assertNotIn("优先做石镐", self.ctx.llm_generate.await_args.kwargs["prompt"])
+        self.assertFalse(self.s.priority)
+        self.assertIsNone(self.s.job)
+        await self.s.request_mode(GROUP, "survival", "优先做石镐，然后去找工作台，再搭个营地")
+        await self.s.autonomy_once()
+        self.assertEqual(self.s.job.actions, [{"op": "seek", "item": "crafting_table"}])
+        await self.finish()
+        self.assertIn("营地", self.s.priority)
+        self.s.last_autonomy = 0
+        await self.s.autonomy_once()
+        self.assertEqual([x["op"] for x in self.s.job.actions], ["supply", "build"])
+        await self.finish()
+        self.assertFalse(self.s.priority)
+        self.assertEqual(self.ctx.llm_generate.await_count, 1)
+
     async def test_local_progress_then_idle_deduplication(self):
         self.eng.rpc = AsyncMock(
             return_value={
@@ -650,6 +902,74 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
             [c.kwargs["chat_provider_id"] for c in self.ctx.llm_generate.await_args_list],
             ["visitor", "backup"],
         )
+
+    async def test_join_runs_only_the_new_request_in_the_same_binding(self):
+        self.eng.active = self.eng.desired = False
+        self.eng.start = AsyncMock(side_effect=lambda **kw: setattr(self.eng, "desired", True))
+        await self.command("待办 备齐16根火把")
+        reply = await self.command("爱丽丝，上号后帮我再做一把铁镐给我")
+        self.assertIn("本次上号", reply)
+        self.eng.start.assert_awaited_once_with(manual=True)
+        self.assertEqual([r["status"] for r in self.board.rows], ["waiting", "waiting", "paused"])
+        self.assertIn("上号", self.board.view()["items"][0]["reason"])
+        await self.board.tick()
+        self.assertIsNone(self.s.job)
+        self.eng.active = True
+        self.eng.session += 1
+        self.eng.state["inventory"] = {"iron_pickaxe": 2}
+        await self.board.tick()
+        job = self.s.job
+        self.assertEqual(job.actions[0]["count"], 3)
+        self.assertTrue(job.actions[0]["product"])
+        await self.finish()
+        await self.board.tick()
+        self.assertEqual(self.s.job.actions[0]["product"], job.actions[0]["product"])
+        self.assertEqual(self.board.rows[-1]["status"], "paused")
+        self.ctx.llm_generate.assert_not_called()
+
+    async def test_join_escort_cannot_survive_stop_or_a_restart(self):
+        self.eng.active = False
+        for line in ("上号跟着我", "上线保护我"):
+            await self.command(line)
+            self.assertEqual(self.board.rows[0]["step"]["player"], "me")
+            snapshot = Goals(self.s, self.home)
+            await snapshot.load()
+            self.assertFalse(snapshot.corrupt)
+            self.assertEqual(snapshot.rows[0]["status"], "paused")
+            await self.s.stop()
+            self.assertIsNone(self.board.ready())
+        self.eng.active = True
+        await self.board.tick()
+        self.assertIsNone(self.s.job)
+        for text in (
+            "上号看看背包",
+            "上号帮我做个镐吗",
+            "不要上号帮我做东西",
+            "上号把你前面的门拆了",
+            "上号自己去生存",
+            "不用，上号后帮我做石镐",
+            "别，上号后跟着我",
+            "先不要，上号给我把铁镐",
+        ):
+            self.assertIsNone(login_task(text), text)
+
+    async def test_join_starts_survival_on_current_world_and_freezes_fresh_quota(self):
+        self.eng.active = False
+        await self.command("上号自己去生存，优先做石镐")
+        self.assertEqual(self.s.priority, "优先做石镐")
+        for priority in (
+            "obtain iron_pickaxe 1 new",
+            "优先再做一把铁镐",
+            "优先做一把新的铁镐",
+            "先额外做一把铁镐",
+        ):
+            self.s.priority = priority
+            self.s.focus_steps.clear()
+            for count in (2, 2, 3):
+                self.s.check_focus({"inventory": {"iron_pickaxe": count}})
+                if count == 2:
+                    self.assertEqual(self.s.focus_steps[0]["count"], 3, priority)
+            self.assertFalse(self.s.priority)
 
     async def test_offline_goals_and_denied_actions(self):
         self.eng.active = False
@@ -750,7 +1070,9 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.send.await_count, 2)
         self.assertEqual(self.send.await_args_list[0], self.send.await_args_list[1])
         events = await self.s.history.read({"goal": 1, "kind": "receipt", "order": "asc"})
-        self.assertEqual([r["level"] for r in events["items"]], ["warning", "info"])
+        self.assertEqual([r["level"] for r in events["items"]], ["info", "warning", "info"])
+        self.assertEqual(events["timeline"][0]["retries"], 1)
+        self.assertIn("补交", events["timeline"][0]["receipt"]["text"])
         self.send.side_effect = TimeoutError
         await self.command("待办 备齐一把铁镐")
         await self.board.tick()
@@ -758,6 +1080,31 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.send.await_count, 3)
         errors = await self.s.history.read({"goal": 2, "kind": "receipt", "level": "error"})
         self.assertEqual(errors["counts"]["total"], 1)
+
+    async def test_timber_is_bound_at_supply_and_reused_for_build_and_resume(self):
+        await self.command("待办 自己备料搭个营地")
+        await self.board.tick()
+        proof = {
+            "op": "supply",
+            "name": "camp",
+            "wood": "spruce",
+            "stock": {"spruce_log": 6, "spruce_planks": 20, "cobblestone": 7},
+        }
+        self.assertTrue(unmet({"op": "supply", "name": "camp", "wood": "birch"}, {"proof": proof}, ""))
+        await self.s.on_engine("result", {"id": self.s.job.id, "ok": True, "proof": proof})
+        self.assertEqual(self.board.rows[0]["step"]["wood"], "spruce")
+        await self.board.tick()
+        self.assertEqual(self.s.job.actions[0]["wood"], "spruce")
+        await self.s.on_engine(
+            "result", {"id": self.s.job.id, "ok": False, "origin": [4, 64, 3], "wood": "spruce"}
+        )
+        await self.command("resume")
+        self.assertEqual(self.s.job.actions[0]["pos"], [4, 64, 3])
+        self.assertEqual(self.s.job.actions[0]["wood"], "spruce")
+        self.assertNotIn("autoSite", self.s.job.actions[0])
+        self.assertEqual(
+            [s["wood"] for s in parse_queue("待办 自己备料用白桦木搭个营地")["steps"]], ["birch", "birch"]
+        )
 
     async def test_blueprint_procurement_and_build_are_two_ordered_jobs(self):
         await self.command("待办 自己备料搭个营地")
@@ -778,14 +1125,24 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         await self.command("待办 先做一把铁镐，然后再给我")
         self.assertEqual([r["step"]["op"] for r in self.board.rows], ["obtain", "give"])
         await self.board.tick()
-        for message in [
+        messages = [
             "近战 zombie · diamond_sword · 亡灵杀手5",
             "采掘工具 diamond_ore · iron_pickaxe · 时运3、效率4",
             "寻路垫脚 · cobblestone",
             "寻路破障 · oak_leaves",
-        ]:
+            "建筑保护 · 跳过 stone · 等厚且两面外露的规则墙体",
+            "交付核对 · iron_pickaxe ×1 · 本次新增 · 槽位 36",
+            "重新靠近 · 玩家已移动或被遮挡",
+            "护具升级 · 空位 → iron_boots",
+            "附近找到 spruce_log，改用 spruce_door",
+            "远射 skeleton · bow · 力量3、无限1",
+            "战后恢复 · stone_pickaxe",
+        ]
+        for message in messages:
             await self.s.on_engine("notice", {"id": self.s.job.id, "text": message})
         rows = (await self.s.history.read({"kind": "game", "goal": 1}))["items"]
-        self.assertEqual(len(rows), 4)
+        self.assertCountEqual([r["text"] for r in rows], messages)
         self.assertTrue(all(r["level"] == "info" and "隐去" not in r["text"] for r in rows))
         self.assertEqual(len({r["trace"] for r in rows}), 1)
+        await self.s.on_engine("notice", {"text": messages[-1] + " private_data"})
+        self.assertIn("隐去", self.s.notes[0]["text"])

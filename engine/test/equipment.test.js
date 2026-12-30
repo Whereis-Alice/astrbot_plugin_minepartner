@@ -2,7 +2,7 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { harvestTool, liveMiningTime, weaponFor } = require('../equipment')
+const { harvestTool, liveMiningTime, weaponFor, upgrades } = require('../equipment')
 
 function kit (version) {
   const registry = require('prismarine-registry')(version)
@@ -30,6 +30,88 @@ function kit (version) {
 }
 
 for (const v of ['1.20.1', '1.21.1', '1.21.11', '26.1']) {
+  test(v + ' food fits hunger and health without consuming a pending handover', () => {
+    const { food } = require('../skills')
+    const { beginProduct, endProduct } = require('../delivery')
+    const { bot, add } = kit(v)
+    const bread = add('bread')
+    const steak = add('cooked_beef')
+    bot.food = 15
+    bot.health = 20
+    assert.equal(food(bot), bread)
+    bot.health = 11
+    assert.equal(food(bot), steak)
+    const step = { product: 'meal', item: 'golden_carrot', count: 1 }
+    beginProduct(bot, step)
+    add('golden_carrot')
+    endProduct(bot, step)
+    assert.equal(food(bot), steak)
+  })
+  test(v + ' pending tools and armor are not used before handover', () => {
+    const { beginProduct, endProduct } = require('../delivery')
+    const { bot, block, add } = kit(v)
+    const old = add('iron_pickaxe')
+    for (const item of ['diamond_pickaxe', 'diamond_helmet', 'netherite_sword']) {
+      const step = { product: item, item, count: 1 }
+      beginProduct(bot, step)
+      add(item)
+      endProduct(bot, step)
+    }
+    assert.equal(weaponFor(bot, 'zombie').item, old)
+    assert.equal(harvestTool(bot, block('stone')), old)
+    assert.deepEqual(upgrades(bot), [])
+  })
+  test(v + ' armor uses protection and durability; preserves elytra, binding and nether gold', () => {
+    const { bot, add } = kit(v)
+    bot.getEquipmentDestSlot = slot => ({ head: 5, torso: 6, legs: 7, feet: 8, 'off-hand': 45 })[slot]
+    const current = bot.inventory.slots
+    current[5] = { name: 'golden_helmet' }
+    current[6] = { name: 'elytra' }
+    current[8] = { name: 'iron_boots' }
+    add('diamond_helmet')
+    add('netherite_chestplate')
+    add('netherite_leggings', { binding_curse: 1 })
+    add('netherite_boots', {}, 2)
+    add('iron_boots', { protection: 4 })
+    assert.deepEqual(upgrades(bot).map(ch => ch.item.name), ['diamond_helmet', 'iron_boots'])
+    bot.game.dimension = 'the_nether'
+    assert.deepEqual(upgrades(bot).map(ch => ch.slot), ['feet'])
+  })
+  test(v + ' crafted gear is delivered by verified slot without losing a worn, enchanted duplicate', async () => {
+    const { beginProduct, endProduct, selectStacks, tossSelected } = require('../delivery')
+    const { bot, add, items } = kit(v)
+    const { Vec3 } = require('vec3')
+    const old = add('iron_pickaxe', { fortune: 3 }, 69)
+    old.slot = 9
+    const step = { product: 'lot-1', item: old.name, count: 1, player: 'Alex' }
+    beginProduct(bot, step)
+    const made = add('iron_pickaxe')
+    made.slot = 36
+    endProduct(bot, step)
+    const rows = selectStacks(bot, step)
+    assert.deepEqual(rows.map(r => r.slot), [36])
+    assert.equal(selectStacks(bot, { ...step, product: null, select: 'fortune' })[0].slot, 9)
+    assert.equal(selectStacks(bot, { ...step, product: null, select: 'plain' })[0].slot, 36)
+    items.pop()
+    assert.throws(() => selectStacks(bot, step), /新制物品/)
+    items.push(made)
+    bot.inventory.slots[9] = old
+    bot.inventory.slots[36] = made
+    bot.entity.position = new Vec3(0, 64, 0)
+    bot.world = { raycast: () => null }
+    const target = { position: new Vec3(1, 64, 0), isValid: true }
+    bot.players = { Alex: { username: 'Alex', entity: target } }
+    const clicks = []
+    bot.clickWindow = async (...args) => clicks.push(args)
+    await tossSelected({ check () {}, bot, wait: p => p }, step, rows, target)
+    assert.deepEqual(clicks, [[36, 1, 4]])
+    assert.throws(() => selectStacks(bot, step), /核对/)
+    beginProduct(bot, step)
+    old.slot = 22
+    endProduct(bot, step)
+    assert.throws(() => selectStacks(bot, step), /新制物品/)
+  })
+
   test(v + ' melee chooses a useful axe over a weak sword; same-name enchanted weapons depend on the target', () => {
     const { bot, add, items } = kit(v)
     assert.equal(weaponFor(bot, 'zombie'), null)

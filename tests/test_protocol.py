@@ -105,6 +105,7 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
             self.addAsyncCleanup(self._finish, child)
             await wait_for(lambda: e.socket)
             self.assertTrue(e.status()["provision"])
+            self.assertTrue(e.status()["smart_work"])
         try:
             await e.start()
             await wait_for(lambda: e.online or not e.active)
@@ -1042,13 +1043,53 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["ok"], result)
         inventory = {"oak_log": 6, "oak_planks": 20, "cobblestone": 7}
         self.assertEqual(
-            result["proof"], {"op": "supply", "name": "camp", "stock": inventory, "creative": False}
+            result["proof"],
+            {"op": "supply", "name": "camp", "wood": "oak", "stock": inventory, "creative": False},
         )
         self.assertEqual(await e.rpc("query", op="inventory"), inventory)
         self.assertFalse(any("put" in p or "dug" in p for p in self.packets))
         site = await e.rpc("query", op="site", name="camp")
         self.assertEqual(site["missing"], {})
         self.assertEqual(site["total"], 33)
+
+    async def test_inventory_driven_camp_and_checked_pick_handoff(self):
+        e = await self.laboratory("1.20.4")
+        await self._inject("quarry", "spruce_log:6 spruce_planks:20 cobblestone:7")
+        await wait_for(lambda: e.state.get("inventory", {}).get("spruce_log") == 6)
+        await e.rpc("action", id="spruce", actions=[{"op": "supply", "name": "camp"}])
+        ready = await wait_for(lambda: self.result_for("spruce"))
+        self.assertTrue(ready["ok"], ready)
+        self.assertEqual(ready["proof"]["wood"], "spruce")
+        site = await e.rpc("query", op="site", name="camp")
+        self.assertEqual((site["wood"], site["missing"]), ("spruce", {}))
+        await self._inject("resource", "crafting_table 8 64 7")
+        await self._inject("quarry", "iron_pickaxe iron_ingot:3 stick:2")
+        await wait_for(lambda: e.state.get("inventory", {}).get("iron_pickaxe") == 1)
+        await e.rpc(
+            "action",
+            id="newpick",
+            actions=[
+                {"op": "obtain", "item": "iron_pickaxe", "fresh": True, "count": 1},
+                {
+                    "op": "give",
+                    "item": "iron_pickaxe",
+                    "count": 1,
+                    "player": "Alex",
+                    "uuid": "00000001222233334444555555555555",
+                },
+            ],
+        )
+        result = await wait_for(lambda: self.result_for("newpick"), 40)
+        self.assertTrue(result["ok"], (result, self.packets[-8:]))
+        self.assertEqual(result["proof"]["count"], 1, result)
+        self.assertEqual((await e.rpc("query", op="inventory")).get("iron_pickaxe"), 1)
+        self.assertEqual(sum(p.get("dropped") == "iron_pickaxe" for p in self.packets), 1)
+        self.assertTrue(
+            any(
+                k == "notice" and "本次新增" in d["text"] and not d["text"].endswith("槽位 36")
+                for k, d in self.events
+            )
+        )
 
     async def test_goal_queue_qq_to_smelting_pickaxe_receipts_and_history(self):
         self.server = await asyncio.create_subprocess_exec(
@@ -1227,7 +1268,11 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         )
         await self._inject("clearMob", "")
         await asyncio.sleep(0.2)
+        attacks = sum("attack" in p for p in self.packets)
         await self._inject("mob", "spider 10.5 5.5")
+        await asyncio.sleep(1.35)
+        self.assertEqual(sum("attack" in p for p in self.packets), attacks)
+        await self._inject("angry", "spider")
         await wait_for(lambda: any(p.get("slot") == 3 for p in self.packets), 6)
         await self._inject("clearMob", "")
         await self._inject("kit", "wooden_sword netherite_axe")

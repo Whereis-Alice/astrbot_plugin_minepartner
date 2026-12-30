@@ -23,7 +23,11 @@ function blueprint (step, limit) {
       for (let x = 0; x < width; x++) {
         const letter = row[x]
         if (letter === '.') continue
-        const item = data.palette[letter]
+        let item = data.palette[letter]
+        if (step.op !== 'design' && step.wood && typeof item === 'string' && item.startsWith('oak_')) {
+          ensure(/^(?:oak|spruce|birch|dark_oak|acacia|cherry|jungle|mangrove|pale_oak)$/.test(step.wood), '不支持这种图纸木材')
+          item = step.wood + item.slice(3)
+        }
         ensure(/^[A-Z]$/.test(letter) && Object.hasOwn(data.palette, letter) && typeof item === 'string' && ITEM.test(item) && !FORBIDDEN.test(item) && !Object.hasOwn(Object.prototype, item), '蓝图中有无效或受限材料')
         ensure(cells.length + level.length < limit, '建筑超出单次方块配额 ' + limit)
         level.push({ x, y, z, item })
@@ -125,8 +129,8 @@ function selectSite (bot, cfg, step, width, depth, height) {
   }
   if (step.pos) {
     const p = new Vec3(...step.pos)
-    ensure(!step.autonomous || fits(p), '未找到能避开建筑和通道的空地')
-    return p
+    if ((!step.autonomous && !step.autoSite) || fits(p)) return p
+    ensure(step.autoSite && !step.autonomous, '未找到能避开建筑和通道的空地')
   }
   for (const gap of [3, 5, 7, 9]) {
     for (const offset of [0, -3, 3]) {

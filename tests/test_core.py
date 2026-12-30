@@ -219,6 +219,14 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(Refused):
             checked("拆掉两块玻璃", "collect glass 3")
         self.assertEqual(checked("把我指着的这块拆掉", "dig 7 64 1")[0]["pos"], "target")
+        for line in ("dig 7 64 1", "collect glass 1", "帮我把门口这块玻璃拆了"):
+            by_door = checked("帮我把门口这块玻璃拆了", line)
+            self.assertEqual(
+                by_door[0],
+                {"op": "dig", "item": "glass", "ordered": True, "pos": "relative", "relation": "entrance"},
+            )
+        self.assertTrue(checked("给我盖个小屋", "build cabin 1 64 2")[0]["autoSite"])
+        self.assertNotIn("autoSite", checked("在 1 64 2 盖个小屋", "build cabin 1 64 2")[0])
         with self.assertRaises(Refused):
             model_actions({"actions": [{"op": "dig", "pos": [3, 65, 1], "ordered": True}]})
         with self.assertRaises(Refused):

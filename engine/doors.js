@@ -85,6 +85,21 @@ function frameAt (p, at, axis) {
   return l + r
 }
 
+function besideEntrance (bot, p, at = terrainAt(bot)) {
+  for (const axis of axes) {
+    for (const side of [-1, 0, 1]) {
+      for (const down of [0, 1, 2]) {
+        if (side === 0 && down !== 2) continue
+        const q = p.plus(axis.scaled(side)).offset(0, -down, 0)
+        const block = at(q.x, q.y, q.z)
+        if (isDoor(block?.name) && pair(bot, block) && (inspect(bot, q) || inspect(bot, q.plus(up)))) return true
+        if (AIR.has(block?.name) && frameAt(q, at, axis.x ? axes[1] : axes[0]) && inspect(bot, q)) return true
+      }
+    }
+  }
+  return false
+}
+
 function ownFrame (bot, p, axis) {
   const across = axis.x ? axes[1] : axes[0]
   return [p.plus(across), p.minus(across)].every(side =>
@@ -144,14 +159,16 @@ async function supplyDoor (skills, request, site) {
     const s = inventory(b), w = family(item)
     return (s[w + '_planks'] || 0) + 4 * (s[w + '_log'] || s[w + '_stem'] || 0)
   }
-  // A generic door may use the first available species. Once chosen, all
-  // six boards must match. Never take logs from the doorway or house.
+  // Keep an explicit species. With a partial stack and no matching tree
+  // in sight, let the ordinary protected tree search select the first log.
+  if (generic && stock() < (bench ? 6 : 10) && !treeLogs.includes(family(item) + '_log')) item = 'oak_door'
   if (treeLogs.includes(family(item) + '_log') && skills.cfg.allow_dig) {
     const trip = expedition(skills, Math.min(22, skills.cfg.max_range))
     const required = bench ? 6 : 10
     for (let i = 0; i < 4 && stock() < required; ++i) {
-      const any = generic && stock() === 0
-      const prev = stock()
+      const any = generic && i === 0 && (!stock() || !findSeen(b, [family(item) + '_log'], 18))
+      const before = inventory(b)
+      let prev = stock()
       try {
         await skills.collect({ item: any ? 'logs' : family(item) + '_log', count: 1 }, trip, true)
       } catch (err) {
@@ -161,7 +178,16 @@ async function supplyDoor (skills, request, site) {
       // Item drops have a pickup delay, plus any server lag. Wait for the
       // inventory packet instead of felling a second tree on a stale count.
       for (let t = 0; t < 24; t++) {
-        if (any) item = chooseDoor(b, request, bench)
+        if (any) {
+          const now = inventory(b)
+          const log = treeLogs.find(n => now[n] > (before[n] || 0))
+          if (log) {
+            const next = log.slice(0, -4) + '_door'
+            if (item !== next) skills.owner.emit?.('notice', { id: skills.job.id, text: '附近找到 ' + log + '，改用 ' + next })
+            item = next
+            prev = (before[family(item) + '_planks'] || 0) + 4 * (before[log] || 0)
+          }
+        }
         if (stock() > prev || !b.waitForTicks) break
         await skills.wait(b.waitForTicks(1), 1000)
       }
@@ -235,4 +261,4 @@ async function install (skills, step) {
   return '装好了一扇 ' + item + '，已确认上下两半'
 }
 
-module.exports = { isDoor, pair, frontDoor, doorway, chooseDoor, install }
+module.exports = { isDoor, pair, frontDoor, doorway, besideEntrance, chooseDoor, supplyDoor, install }
