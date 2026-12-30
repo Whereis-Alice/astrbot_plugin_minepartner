@@ -310,6 +310,60 @@ for (const version of ['1.20.1', '1.21.11']) {
     }
   })
 
+  test(version + ' following and gathering spare a low wall, a banded wall and a suspended stone deck', () => {
+    const { terrainAt, buildingSite } = require('../terrain')
+    for (const [depth, height, stripes, window] of [[3, 2, false, false], [3, 3, true, true],
+      [3, 3, true, false], [5, 2, true, false], [4, 3, 'columns', false], [4, 2, 'mixed', false]]) {
+      const { bot, moves, put, plan } = room(version)
+      moves.canDig = true
+      for (let x = 1; x <= depth; x++) for (let z = -6; z <= 6; z++) {
+        for (let y = 64; y < 64 + height; y++) {
+          const accent = stripes === 'columns' ? z % 3 === 0 : stripes === 'mixed' ? (x + y + z) % 2 : stripes && y === 65
+          put(x, y, z, window && y === 65 && z === 4 ? 'glass' : accent ? 'andesite' : 'stone')
+        }
+      }
+      for (const y of [64, 65]) {
+        const b = bot.blockAt(new Vec3(1, y, 0))
+        assert.ok(!moves.safeToBreak(b))
+        assert.ok(!resource(bot, b))
+      }
+      const route = plan(depth + 1, 0)
+      assert.ok(!route.path.some(m => m.toBreak.length))
+    }
+    const { bot, put, moves } = room(version)
+    moves.canDig = true
+    for (let x = -5; x <= 5; x++) for (let z = -5; z <= 5; z++) {
+      for (let y = 67; y <= 68; y++) put(x, y, z, 'stone')
+    }
+    for (const [x, z] of [[1, 0], [5, 0], [-5, 4], [5, -5], [-5, -5]]) {
+      const p = new Vec3(x, 68, z)
+      const b = bot.blockAt(p)
+      assert.ok(!moves.safeToBreak(b))
+      assert.ok(!resource(bot, b))
+      assert.ok(!canScaffold(bot, b, bot.blockAt(p.offset(0, 1, 0))))
+      assert.ok(!buildingSite(bot, p.offset(0, 1, 0), terrainAt(bot), 2, false))
+    }
+  })
+
+  test(version + ' a rise on a thin world floor is not a suspended roof', () => {
+    const { bot, moves, put } = room(version)
+    moves.canDig = true
+    for (let x = 1; x <= 6; ++x) for (let z = -6; z <= 6; ++z) {
+      for (const y of [64, 65]) put(x, y, z, 'dirt')
+    }
+    assert.ok(moves.safeToBreak(bot.blockAt(new Vec3(1, 65, 0))))
+    const patch = room(version)
+    for (let x = -2; x <= 2; ++x) for (let z = -3; z <= 3; ++z) patch.put(x, 64, z, 'stone')
+    assert.ok(resource(patch.bot, patch.bot.blockAt(new Vec3(0, 64, 0))))
+    assert.ok(resource(patch.bot, patch.bot.blockAt(new Vec3(2, 64, 0))))
+    const roof = room(version)
+    for (let x = -5; x <= 5; ++x) for (let z = -5; z <= 5; ++z) {
+      for (const y of [76, 77]) roof.put(x, y, z, 'stone')
+    }
+    assert.ok(!resource(roof.bot, roof.bot.blockAt(new Vec3(5, 77, 0))))
+    assert.ok(!canClear(roof.bot, roof.bot.blockAt(new Vec3(0, 77, 0))))
+  })
+
   test(version + ' a natural bank can be opened, unless the live site now has a structure', () => {
     const { bot, moves, put } = room(version)
     moves.canDig = true

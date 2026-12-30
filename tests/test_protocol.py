@@ -845,6 +845,48 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
                 await engine.shutdown()
                 await self._finish(self.server)
 
+    async def test_equipped_follow_spares_low_stone_wall_and_takes_available_detour(self):
+        for version in ("1.20.1", "1.21.11"):
+            for width in (16, 11):
+                with self.subTest(version=version, width=width):
+                    self.events.clear()
+                    self.packets.clear()
+                    engine = await self.laboratory(version, follow_distance=1)
+                    try:
+                        await self._inject("route", "")
+                        for x in range(10, 13):
+                            for z in range(width):
+                                for y in (64, 65):
+                                    await self._inject("resource", f"stone {x} {y} {z}")
+                        await self._inject("kit", "diamond_pickaxe")
+                        await wait_for(
+                            lambda engine=engine: engine.state.get("inventory", {}).get("diamond_pickaxe")
+                        )
+                        await engine.rpc("action", id="low", actions=[{"op": "follow", "player": "Alex"}])
+                        if width == 11:
+                            await wait_for(lambda: any(p.get("moved", 0) > 12.5 for p in self.packets), 15)
+                            crossing = [
+                                p["step"] for p in self.packets if "step" in p and 10 < p["step"][0] < 13
+                            ]
+                            self.assertTrue(crossing and all(z >= 11 for _, _, z in crossing), crossing)
+                        else:
+                            await wait_for(
+                                lambda: (
+                                    any(
+                                        k == "notice" and "建筑保护" in d.get("text", "")
+                                        for k, d in self.events
+                                    )
+                                    or any("attemptedDig" in p for p in self.packets)
+                                ),
+                                10,
+                            )
+                            await asyncio.sleep(2)
+                        edits = [p for p in self.packets if {"attemptedDig", "dug", "put"} & p.keys()]
+                        self.assertFalse(edits, edits)
+                    finally:
+                        await engine.shutdown()
+                        await self._finish(self.server)
+
     async def test_path_clears_wild_leaves_when_no_detour_exists(self):
         engine = await self.laboratory("1.20.4", allow_dig=False, allow_path_dig=True, allow_path_build=False)
         await self._inject("route", "")

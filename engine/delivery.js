@@ -1,6 +1,6 @@
 'use strict'
 
-const { beginProduct, endProduct, identity, reservations } = require('./products')
+const { beginProduct, endProduct, gains, identity, reservations, reservedCount, withdrawal } = require('./products')
 const { findPlayer, uuidOf, visible, ensure } = require('./safety')
 const { effectsOf } = require('./equipment')
 
@@ -14,7 +14,9 @@ function selectStacks (bot, s, items = bot.inventory.items()) {
   const lot = s.product && reservations.get(bot)?.get(s.product)
   if (s.product) ensure(lot?.delta && lot.item === s.item && lot.dimension === bot.game.dimension,
     '无法核对新制物品，请检查背包后重新指定')
+  const current = lot && gains(bot, lot)
   const available = new Map(lot?.delta)
+  for (const [key, n] of available) available.set(key, Math.min(n, current.delta.get(key) || 0))
   const preferred = i => lot?.slots.find(x => x.slot === i.slot && x.key === identity(i))
   const candidates = items.filter(i => i.name === s.item && Number.isInteger(i.slot))
     .filter(i => {
@@ -26,23 +28,38 @@ function selectStacks (bot, s, items = bot.inventory.items()) {
       return true
     }).sort((a, b) => worth(bot, a) - worth(bot, b) || b.count - a.count)
   const rows = []
-  let left = s.count
+  let left = s.count, pending = 0
   for (const i of candidates) {
     const key = identity(i)
-    const count = Math.min(left, i.count, lot ? Math.min(preferred(i).gained, available.get(key) || 0) : Infinity)
+    let free = i.count
+    if (lot) {
+      const live = current.slots.find(r => r.slot === i.slot && r.key === key)
+      free = Math.min(free, preferred(i).gained, live?.gained || 0, available.get(key) || 0)
+    } else if (s.op !== 'take') {
+      const held = reservedCount(bot, i, inventorySlot(bot, s, i.slot))
+      pending += held
+      free -= held
+    }
+    const count = Math.min(left, free)
     if (count <= 0) continue
     rows.push({ key, slot: i.slot, count, size: i.count })
     if (lot) available.set(key, available.get(key) - count)
     left -= count
     if (!left) break
   }
+  if (left && pending) ensure(false, '部分指定物品正在等待交付，其他库存不足')
   ensure(left === 0, lot ? '新制物品已变化，不会改用旧装备，请核对背包' : '背包中缺少指定物品')
   return rows
 }
 
+function inventorySlot (bot, s, slot) {
+  if (s.op !== 'store' || !Number.isInteger(bot.currentWindow?.inventoryStart)) return slot
+  return (bot.inventory.inventoryStart ?? 9) + slot - bot.currentWindow.inventoryStart
+}
+
 async function tossSelected (skills, s, rows, target, receipt) {
   const b = skills.bot
-  if (s.product) reservations.get(b)?.delete(s.product)
+  let account
   for (const { key, slot, count, size } of rows) {
     // Mode 4 drops directly from the checked slot without using the cursor.
     for (let n = 0; n < count; n++) {
@@ -53,10 +70,13 @@ async function tossSelected (skills, s, rows, target, receipt) {
       const p = findPlayer(b, s.player)
       ensure(p?.entity === target && (!s.uuid || uuidOf(p.uuid) === uuidOf(s.uuid)) &&
         visible(b, target) && target.position.distanceTo(b.entity.position) <= 3, '接收人走远或被遮挡')
+      // Keep the reservation if the player walked away before the first click.
+      account ??= withdrawal(b, s.product)
       receipt?.throwing()
       await skills.wait(b.clickWindow(slot, count === size ? 1 : 0, 4))
       if (count === size) break
     }
+    account({ key, slot, count, size })
   }
 }
 
@@ -134,4 +154,4 @@ function watchDelivery (bot, target, name, count, expected = null) {
     }
   }
 }
-module.exports = { beginProduct, endProduct, selectStacks, tossSelected, watchDelivery }
+module.exports = { beginProduct, endProduct, inventorySlot, selectStacks, tossSelected, watchDelivery }

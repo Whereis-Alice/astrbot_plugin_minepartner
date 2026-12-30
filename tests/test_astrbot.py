@@ -11,6 +11,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -134,6 +135,7 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
             svc.rooms.confirm(peer, code)
         engine = svc.engine
         engine.active = True
+        engine.last_frame = time.monotonic()
         self.addCleanup(setattr, engine, "active", False)
         engine.state = {"online": True, "name": "Scout", "pos": [0, 64, 0], "inventory": {"bread": 2}}
         engine.rpc = AsyncMock(return_value={"bread": 2})
@@ -192,6 +194,93 @@ class AstrBotSDKTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("自由生存", result)
         self.assertEqual(svc.priority, "做石镐")
+
+    async def test_qq_missing_server_never_falls_back_to_another_profile(self):
+        svc = self.plugin.service
+        panel = self.plugin.panel
+        self.approve(self.event("准备"))
+        await panel.control({"op": "bookmark", "revision": panel.revision, "name": "生存服"})
+        svc.engine.active = svc.engine.desired = False
+        svc.engine.start = AsyncMock()
+        for msg, arg in (
+            ("去测试服自己玩，优先做石镐", "connect"),
+            ("爱丽丝，去建筑服自己玩，先做石镐", "connect 生存服"),
+            ("去「建筑服」自己玩，先做铁镐", "play 生存服"),
+            ("切换到建筑服", "switch 生存服"),
+            ("爱丽丝，加入建筑服", "connect"),
+        ):
+            event = self.event(msg)
+            req = self.request(event)
+            await self.plugin.extend_request(event, req)
+            answer = await self.invoke(req.func_tool.get_tool(self.m.SESSION), event, action=arg)
+            self.assertIn("未找到", answer, msg)
+            self.assertEqual(panel.active_profile, "生存服")
+            svc.engine.start.assert_not_awaited()
+        for msg in ("我只是举个例子，去生存服自己玩", "先别换服", "先别去生存服"):
+            event = self.event(msg)
+            req = self.request(event)
+            await self.plugin.extend_request(event, req)
+            answer = await self.invoke(req.func_tool.get_tool(self.m.SESSION), event, action="connect 生存服")
+            self.assertIn("暂不上号", answer)
+            svc.engine.start.assert_not_awaited()
+        self.ctx.llm_generate.assert_not_awaited()
+
+    async def test_qq_queue_intent_preserves_literal_operation_and_number(self):
+        s = self.plugin.service
+        peer = self.approve(self.event("准备"))
+        s.goals.driving = True
+        for text in ("待办 备齐16根火把", "待办 备齐4块圆石", "待办 备齐2根木棍"):
+            await s.handle(peer, text)
+
+        async def action(text, code):
+            event = self.event(text)
+            req = self.request(event)
+            await self.plugin.extend_request(event, req)
+            return await self.invoke(req.func_tool.get_tool(self.m.ACTION), event, action=code)
+
+        self.assertIn("已暂停", await action("爱丽丝，暂停待办 2", "queue pause"))
+        self.assertEqual([r["status"] for r in s.goals.rows], ["waiting", "paused", "waiting"])
+        self.assertIn("#2", await action("现在做到哪了？", "queue clear"))
+        self.assertEqual([r["id"] for r in s.goals.rows], [1, 2, 3])
+        for phrase in ("不要清空待办", "我只是举个例子，清空待办", "清空待办吗？", "你会清空待办吗？"):
+            self.assertIn("保持不变", await action(phrase, "queue clear"), phrase)
+            self.assertEqual([r["id"] for r in s.goals.rows], [1, 2, 3])
+        for phrase in ("把做木棍的那一项移除", "清空背包", "清空箱子里的东西"):
+            self.assertIn("全部待办", await action(phrase, "queue clear"), phrase)
+            self.assertEqual([r["id"] for r in s.goals.rows], [1, 2, 3])
+        self.assertIn("已恢复", await action("爱丽丝，帮我把待办 #2 恢复", "queue resume 1"))
+        self.assertEqual([r["status"] for r in s.goals.rows], ["waiting", "waiting", "waiting"])
+        await action("取消待办 3", "queue drop 1")
+        self.assertEqual([r["id"] for r in s.goals.rows], [1, 2])
+        await action("帮我把待办都清空吧", "queue drop 1")
+        self.assertFalse(s.goals.rows)
+        self.assertIsNone(s.job)
+        self.ctx.llm_generate.assert_not_awaited()
+
+    async def test_qq_quoted_door_actions_are_not_live_work_orders(self):
+        s = self.plugin.service
+        self.approve(self.event("准备"))
+        for text, tool, code in (
+            ("如果我说，把你前面的门拆了，你会怎么做？", self.m.GATHER, "dig front_door"),
+            ("我只是举个例子，“把你前面这个门拆了”，别执行", self.m.GATHER, "dig front_door"),
+            ("先别动，我只想问一下，把你前面这个门拆了可以吗？", self.m.GATHER, "dig front_door"),
+            ("你会做门安好吗？", self.m.BUILD, "door"),
+            ("先别装门", self.m.ACTION, "queue door"),
+            ("不需要安装门", self.m.BUILD, "door"),
+            ("把门拆了，开个玩笑", self.m.GATHER, "dig front_door"),
+            ("先别拆门，只是问问，你会做门安好吗？", self.m.ACTION, "queue door"),
+        ):
+            event = self.event(text)
+            req = self.request(event)
+            await self.plugin.extend_request(event, req)
+            ticket = s.ticket
+            answer = await self.invoke(req.func_tool.get_tool(tool), event, action=code)
+            self.assertIn("不改动现场", answer, text)
+            self.assertEqual(s.ticket, ticket)
+            self.assertIsNone(s.job)
+            self.assertFalse(s.goals.rows)
+            s.engine.rpc.assert_not_awaited()
+        self.ctx.llm_generate.assert_not_awaited()
 
     async def test_real_qq_gather_tool_ties_demolition_to_the_original_message(self):
         svc = self.plugin.service

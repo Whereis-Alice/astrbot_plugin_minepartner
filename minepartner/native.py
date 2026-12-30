@@ -9,16 +9,19 @@ from dataclasses import dataclass, field
 
 from .brain import GAME_WORDS, dump
 from .diagnostics import trace_id
-from .goals import login_task, parse_queue
+from .goals import login_task, parse_queue, queue_control, receipt_query
 from .intent import (
     QUERIES,
     autonomy_order,
+    check_work_request,
     command,
     decode,
     denied_login,
+    discussion,
     local,
     local_plan,
     model_actions,
+    named_destination,
     play_order,
     product_order,
     scope_transfers,
@@ -372,6 +375,7 @@ class Turn:
                     raise Refused(EXPIRED)
                 change = await s.goals.plan(peer, change, valid)
                 if kind in ("next", "append"):
+                    check_work_request(self.request, change["steps"])
                     scope_transfers(self.request, change["steps"])
                 pending = (
                     s.goals.pending(peer, change.get("id")) if kind == "resume" else change.get("steps", [])
@@ -391,15 +395,27 @@ class Turn:
 
                 return await s.goals.control(peer, change, guard=valid, joining=joining, started=started)
 
+            # A progress question must not become a server switch or a new order
+            # when the planner invokes a different tool. Keep the host's grants.
+            literal = queue_control(self.request)
+            if name != QUERY and receipt_query(self.request):
+                self.personal = True
+                raise Refused("本次只查任务回执，请用 minepartner_query 的 receipts。")
+            if literal and name != QUERY:
+                self.personal = True
+                if name != ACTION:
+                    raise Refused("本次只涉及待办，请使用待办查询或管理工具。")
+                return await queue(literal)
             if name == SESSION:
                 op = line.lower()
                 if op in ("status", "状态"):
                     return f"状态：{'在线' if s.engine.online else '离线'}（{getattr(s.engine, 'reason', '')}），自主模式 {s.autonomy_mode}"
                 verb, _, target = line.partition(" ")
-                if denied_login(self.request) and verb.lower() in (
+                entering = verb.lower() in (
                     "play",
                     "join",
                     "connect",
+                    "switch",
                     "切服",
                     "换服",
                     "加入",
@@ -410,19 +426,25 @@ class Turn:
                     "自由生存",
                     "自主生存",
                     "开启自主",
-                ):
-                    raise Refused("本次消息要求暂不上号，已保持原状。")
+                )
+                if entering and denied_login(self.request):
+                    raise Refused("本次消息没有确认连接请求，暂不上号或换服，已保持原状。")
                 # A server change invalidates this turn. Carry an unambiguous
                 # player goal through the same call, even for shorthand connect.
                 choice = play_order(self.request)
-                if (
-                    s.servers
-                    and choice
-                    and verb.lower()
-                    in ("connect", "join", "切服", "换服", "加入", "auto_survival", "auto_on", "play")
-                    and choice[0] in s.servers.profiles
-                ):
-                    return await s.servers.travel(peer, choice[0], join=True, goal=choice[1], guard=valid)
+                destination = choice[0] if choice else named_destination(self.request)
+                if destination and entering:
+                    if not s.servers:
+                        raise Refused("请先打开服务器管理页。")
+                    # Check the actual label even when absent or inaccessible. A
+                    # shortened tool call must never silently enter another world.
+                    return await s.servers.travel(
+                        peer,
+                        destination,
+                        join=bool(choice) or verb.lower() != "switch",
+                        goal=choice[1] if choice else None,
+                        guard=valid,
+                    )
                 if verb.lower() == "play" and s.servers:
                     profile, _, goal = target.strip().partition(" ")
                     if not profile:
@@ -551,15 +573,36 @@ class Turn:
                 return f"已提交 /{line}，结果以游戏服为准。"
             if not s.engine.online and (errand := login_task(self.request)):
                 return await queue(errand, joining=True)
-            if s.engine.online and (original := parse_queue(self.request)):
-                if original.get("steps") and original["kind"] in ("next", "append"):
-                    return await queue(original)
+            # A literal request already identifies both the operation and the row.
+            # Keep those together even when a model drops a number or calls the
+            # wrong queue operation. A query must stay read-only.
+            original = parse_queue(self.request)
+            if original and original.get("steps"):
+                return await queue(original)
             if name == ACTION and (change := parse_queue(line)):
+                if change["kind"] != "list" and (
+                    discussion(self.request)
+                    or re.search(
+                        r"(?:不许|不要|先别|别|不用|禁止|暂不|不想|没让你|没叫你|无需).{0,14}(?:清空|取消|删除|移除|暂停|继续|恢复|置顶|跳过|添加|加入|排队)|"
+                        r"如果我|假如我|假设|举例|怎么|如何|会不会|为什么|只是问|只想问|"
+                        r"(?:你会|是否|能否).{0,12}(?:待办|队列)|(?:待办|队列)(?:吗|么|嘛)[？?！!。]*$",
+                        self.request,
+                    )
+                ):
+                    check_work_request(self.request, change.get("steps", []))
+                    raise Refused("没有确认要改动待办，原队列保持不变。")
+                # A full-queue request is already handled by queue_control.
+                # "清空背包" is never permission to delete every task.
+                if change["kind"] == "clear":
+                    raise Refused("请说明是要清空全部待办，还是只移除其中一项。")
                 if not s.engine.online:
-                    original = parse_queue(self.request)
                     if not original or original["kind"] != change["kind"]:
                         raise Refused("离线待办操作与原请求不符。")
                     change = original
+                elif original:
+                    if change["kind"] not in ("next", "append"):
+                        raise Refused("这次只要求添加待办，请保留原来的队列。")
+                    change["kind"] = original["kind"]
                 return await queue(change)
             if not s.engine.online:
                 raise Refused("当前离线，可用 queue 添加待办，或请我上号后帮忙。")
@@ -593,6 +636,7 @@ class Turn:
             if checked[0]["op"] in ("stay", "stop"):
                 self.committed = True
                 return await s.stop(checked[0]["op"] == "stop")
+            check_work_request(self.request, checked)
             self.ticket = s.reserve(peer)
             self.committed = True
             # Tool arguments describe the target. Only the player's original

@@ -91,7 +91,11 @@ for (const v of ['1.20.1', '1.21.1', '1.21.11', '26.1']) {
     const rows = selectStacks(bot, step)
     assert.deepEqual(rows.map(r => r.slot), [36])
     assert.equal(selectStacks(bot, { ...step, product: null, select: 'fortune' })[0].slot, 9)
-    assert.equal(selectStacks(bot, { ...step, product: null, select: 'plain' })[0].slot, 36)
+    assert.throws(() => selectStacks(bot, { ...step, product: null, select: 'plain' }), /等待交付/)
+    const spare = add('iron_pickaxe')
+    spare.slot = 40
+    assert.equal(selectStacks(bot, { ...step, product: null, select: 'plain' })[0].slot, 40)
+    items.pop()
     items.pop()
     assert.throws(() => selectStacks(bot, step), /新制物品/)
     items.push(made)
@@ -103,6 +107,11 @@ for (const v of ['1.20.1', '1.21.1', '1.21.11', '26.1']) {
     bot.players = { Alex: { username: 'Alex', entity: target } }
     const clicks = []
     bot.clickWindow = async (...args) => clicks.push(args)
+    target.position.x = 8
+    await assert.rejects(tossSelected({ check () {}, bot, wait: p => p }, step, rows, target), /接收人/)
+    assert.deepEqual(clicks, [])
+    assert.throws(() => selectStacks(bot, { ...step, product: null, select: 'plain' }), /等待交付/)
+    target.position.x = 1
     await tossSelected({ check () {}, bot, wait: p => p }, step, rows, target)
     assert.deepEqual(clicks, [[36, 1, 4]])
     assert.throws(() => selectStacks(bot, step), /核对/)
@@ -110,6 +119,119 @@ for (const v of ['1.20.1', '1.21.1', '1.21.11', '26.1']) {
     old.slot = 22
     endProduct(bot, step)
     assert.throws(() => selectStacks(bot, step), /新制物品/)
+  })
+
+  test(v + ' a second player or a container cannot take the pending pick, but spare stock still works', async () => {
+    const { beginProduct, endProduct, selectStacks } = require('../delivery')
+    const { Skills } = require('../skills')
+    const { bot, add } = kit(v)
+    const a = { op: 'give', product: 'a', item: 'iron_pickaxe', count: 1, player: 'Alex' }
+    const b = { op: 'give', item: a.item, count: 1, player: 'Steve' }
+    beginProduct(bot, a)
+    const pick = add(a.item)
+    endProduct(bot, a)
+    assert.throws(() => selectStacks(bot, b), /等待交付/)
+    assert.equal(selectStacks(bot, a)[0].slot, pick.slot)
+    bot.currentWindow = { inventoryStart: 54 }
+    const shifted = Object.assign(Object.create(pick), { slot: 54 + pick.slot - 9 })
+    assert.throws(() => selectStacks(bot, { ...b, op: 'store' }, [shifted]), /等待交付/)
+    assert.equal(selectStacks(bot, { ...b, op: 'take' }, [pick])[0].slot, pick.slot)
+    bot.currentWindow = null
+    const spare = add(a.item)
+    assert.equal(selectStacks(bot, b)[0].slot, spare.slot)
+    bot.heldItem = pick
+    let selected
+    bot.equip = async i => { selected = i }
+    await Skills.prototype.equip.call({ bot, check () {}, wait: p => p }, pick.name)
+    assert.equal(selected, spare)
+  })
+  test(v + ' merged stack requires both current slot growth and a live net increase', () => {
+    const { beginProduct, endProduct, selectStacks } = require('../delivery')
+    const { bot, add } = kit(v)
+    const step = { op: 'give', item: 'torch', count: 8, product: 'torches' }
+    const stack = add('torch')
+    stack.count = 16
+    beginProduct(bot, step)
+    stack.count += 8
+    endProduct(bot, step)
+    assert.equal(selectStacks(bot, step)[0].count, 8)
+    stack.count -= 1
+    assert.throws(() => selectStacks(bot, step), /新制物品/)
+    stack.count = 16
+    add('torch').count = 8
+    assert.throws(() => selectStacks(bot, step), /新制物品/)
+    const another = { ...step, product: 'more' }
+    beginProduct(bot, another)
+    stack.count += 8
+    endProduct(bot, another)
+    bot.inventory.items().pop()
+    assert.throws(() => selectStacks(bot, another), /新制物品/)
+  })
+  test(v + ' storing spare stock from a merged stack keeps the reserved handover verifiable', async () => {
+    const { beginProduct, endProduct, selectStacks } = require('../delivery')
+    const { Skills } = require('../skills')
+    const { bot } = kit(v)
+    const step = { op: 'give', item: 'torch', count: 8, product: 'torches' }
+    const windows = require('prismarine-windows')(bot.registry)
+    const Item = require('prismarine-item')(bot.registry)
+    bot.inventory = windows.createWindow(0, 'minecraft:inventory', 'Inventory')
+    const stack = new Item(bot.registry.itemsByName.torch.id, 16)
+    bot.inventory.updateSlot(36, stack)
+    beginProduct(bot, step)
+    stack.count += 8
+    endProduct(bot, step)
+    // Mineflayer copies a container's inventory back to the player on close.
+    const window = windows.createWindow(1, 'minecraft:generic_9x6', 'Chest', 54)
+    const live = Item.fromNotch(Item.toNotch(stack))
+    window.updateSlot(window.inventoryStart + stack.slot - 9, live)
+    window.close = () => {
+      stack.count = live.count
+      bot.currentWindow = null
+    }
+    bot.openContainer = async () => (bot.currentWindow = window)
+    const skills = { bot, findVisible: async () => ({}), reach: p => p, check () {}, wait: p => p }
+    const store = count => Skills.prototype.station.call(skills, { op: 'store', item: step.item, count })
+    await assert.rejects(store(17), /等待交付/)
+    bot.transfer = async () => {}
+    await assert.rejects(store(16), /没有核实/)
+    assert.equal(stack.count, 24)
+    bot.transfer = async ({ sourceStart, count }) => {
+      assert.equal(sourceStart, live.slot)
+      live.count -= count
+    }
+    await store(16)
+    assert.equal(stack.count, 8)
+    assert.equal(selectStacks(bot, step)[0].count, 8)
+  })
+  test(v + ' independent deliveries from the same stack can finish in either order', async () => {
+    const { beginProduct, endProduct, selectStacks, tossSelected } = require('../delivery')
+    const { Vec3 } = require('vec3')
+    for (const order of [[0, 1], [1, 0]]) {
+      const { bot, add } = kit(v)
+      const stack = add('torch')
+      bot.inventory.slots[stack.slot] = stack
+      bot.entity.position = new Vec3(0, 64, 0)
+      bot.world = { raycast: () => null }
+      bot.players = {}
+      bot.clickWindow = async (slot, button, mode) => {
+        assert.deepEqual([slot, button, mode], [stack.slot, 0, 4])
+        stack.count--
+      }
+      const steps = ['Alex', 'Steve'].map((player, i) => {
+        const step = { op: 'give', item: stack.name, player, count: (i + 1) * 4, product: 'lot-' + i }
+        bot.players[player] = { username: player, entity: { position: new Vec3(1, 64, 0), isValid: true } }
+        beginProduct(bot, step)
+        stack.count += step.count
+        endProduct(bot, step)
+        return step
+      })
+      assert.throws(() => selectStacks(bot, { op: 'give', item: stack.name, count: 2 }), /等待交付/)
+      for (const i of order) {
+        const s = steps[i]
+        await tossSelected({ bot, check () {}, wait: p => p }, s, selectStacks(bot, s), bot.players[s.player].entity)
+      }
+      assert.equal(stack.count, 1)
+    }
   })
 
   test(v + ' melee chooses a useful axe over a weak sword; same-name enchanted weapons depend on the target', () => {

@@ -22,6 +22,7 @@ from .intent import (
     STRUCTURES,
     TIMBER,
     autonomy_order,
+    discussion,
     local,
     local_plan,
     login_order,
@@ -68,6 +69,11 @@ COMMANDS = {
     "待办列表": "list",
     "任务队列": "list",
     "查看待办": "list",
+    "我的待办还有什么": "list",
+    "我的待办": "list",
+    "还有哪些待办": "list",
+    "还有哪些任务": "list",
+    "待办做到哪了": "list",
     "看看待办": "list",
     "查待办": "list",
     "查看任务队列": "list",
@@ -98,15 +104,67 @@ PREFIX = re.compile(
 )
 
 
-def parse_queue(line: str) -> dict | None:
+_QUEUE_VERBS = {
+    "取消": "remove",
+    "移除": "remove",
+    "删除": "remove",
+    "删掉": "remove",
+    "置顶": "top",
+    "暂停": "pause",
+    "继续": "resume",
+    "恢复": "resume",
+}
+_QVERB = "(?:" + "|".join(_QUEUE_VERBS) + ")"
+_QNUMBER = r"(?:编号\s*)?#?([1-9]\d{0,11})(?:号)?"
+
+
+def _queue_body(line: str) -> str:
     body = line.strip().rstrip("。!！").strip()
+    if discussion(body):
+        return ""
+    if PREFIX.match(body):
+        return body
     if addressed := re.fullmatch(r"([\w·-]{1,12})[，,]\s*(.+)", body):
         if not re.search(
-            r"别|不|如果|假如|怎么|能否|取消|先|做|要|问|说|请|给|帮|上号|待办|排队", addressed[1]
-        ) and PREFIX.match(addressed[2]):
-            body = addressed[2]
+            r"别|不|如果|假如|假设|怎么|能否|取消|先|做|要|问|说|请|给|帮|上号|待办|排队|举例|例如",
+            addressed[1],
+        ):
+            return addressed[2]
+    return body
+
+
+def queue_control(line: str) -> dict | None:
+    """Match a complete control request. A task number is not a list position."""
+    body = _queue_body(line)
+    body = re.sub(r"^(?:请你|请|麻烦你|你先|你)?(?:帮我)?", "", body).lower().strip()
+    if COMMANDS.get(body.rstrip("？?")) == "list":
+        return {"kind": "list"}
+    if action := COMMANDS.get(body):
+        return {"kind": action}
+    if m := re.fullmatch(r"queue (drop|top|resume|pause)\s+#?([1-9]\d{0,11})", body):
+        return {"kind": "remove" if m[1] == "drop" else m[1], "id": int(m[2])}
+    bare = body.removesuffix("吧")
+    if re.fullmatch(
+        r"(?:(?:把|将)?(?:我的)?(?:待办(?:列表)?|任务队列|队列|排队的任务)(?:给我)?"
+        r"(?:(?:全(?:部)?|都|统统|全部都)?(?:清空|清除干净)|(?:全(?:部)?|都|统统|全部都)(?:清|清掉|取消|删除|删掉|移除))"
+        r"|(?:清空|清除全部|删除所有|全部取消|取消所有|取消全部)(?:我的)?(?:全部|所有)?(?:待办(?:列表)?|任务队列|队列))"
+        r"(?:了|掉|一下)?",
+        bare,
+    ):
+        return {"kind": "clear"}
+    if m := re.fullmatch(rf"({_QVERB})(?:我的)?待办\s*{_QNUMBER}", bare):
+        return {"kind": _QUEUE_VERBS[m[1]], "id": int(m[2])}
+    if m := re.fullmatch(rf"(?:把|将)?(?:我的)?待办\s*{_QNUMBER}\s*({_QVERB})(?:了|一下)?", bare):
+        return {"kind": _QUEUE_VERBS[m[2]], "id": int(m[1])}
+    return None
+
+
+def parse_queue(line: str) -> dict | None:
+    if control := queue_control(line):
+        return control
+    body = _queue_body(line)
     body = re.sub(
-        r"^(?:请你|请|麻烦你|你先|帮我|你)(?=查看待办|看看待办|继续待办|暂停待办|加入待办|忙完|做完这个|把.+加入待办)",
+        r"^(?:请你|请|麻烦你|你先|帮我|你)(?=加入待办|忙完|做完这个|把.+加入待办)",
         "",
         body,
     )
@@ -114,27 +172,6 @@ def parse_queue(line: str) -> dict | None:
         r"(?:把)?(.+?)(?:加入|放进|放到|加到)(?:我的)?(?:待办(?:列表)?|任务队列)(?:里)?", body
     ):
         body = "待办 " + m[1]
-    if COMMANDS.get(body.lower().rstrip("？?")) == "list":
-        return {"kind": "list"}
-    if action := COMMANDS.get(body.lower()):
-        return {"kind": action}
-    if m := re.fullmatch(
-        r"(queue (?:drop|top|resume|pause) |取消待办|移除待办|置顶待办|继续待办|暂停待办)\s*#?([1-9]\d{0,11})",
-        body,
-        re.I,
-    ):
-        action = m[1].lower().strip()
-        return {
-            "kind": {
-                "置顶待办": "top",
-                "queue top": "top",
-                "暂停待办": "pause",
-                "queue pause": "pause",
-                "继续待办": "resume",
-                "queue resume": "resume",
-            }.get(action, "remove"),
-            "id": int(m[2]),
-        }
     if not (prefix := PREFIX.match(body)):
         return None
     text = body[prefix.end() :].strip()
@@ -147,6 +184,34 @@ def parse_queue(line: str) -> dict | None:
             raise Refused("这不是明确的可排队目标，请单独说明。")
         return {"kind": kind, "plan": text}
     return {"kind": kind, "steps": steps}
+
+
+def receipt_query(text: str) -> bool:
+    return bool(
+        re.fullmatch(
+            r"(?:[\w·-]{1,12}[，,]\s*)?(?:请|帮我)?(?:查一下|看看|查看|查)?"
+            r"(?:回执|任务回执|receipts|最近完成了什么任务|(?:我|我的)?(?:上次|上个|刚才的?|刚刚的?|之前的?)?"
+            r"(?:任务|待办)(?:做完了?吗|完成了?吗|做完了?没|完成了?没|结果(?:如何|怎么样)?))"
+            r"[？?！!。]*",
+            text.strip(),
+            re.I,
+        )
+    )
+
+
+def personal_request(text: str) -> bool:
+    """Classify before a QQ relay can publish the request or the host's reply."""
+    if receipt_query(text) or re.search(
+        r"(?:清空|取消|删除|移除|暂停|恢复|继续|置顶|加入|查看)(?:我的)?(?:待办|任务队列|队列)"
+        r"|(?:待办|任务队列)\s*(?:#?[0-9]+|进度|结果)",
+        text,
+    ):
+        return True
+    try:
+        return bool(parse_queue(text) or login_task(text))
+    except Refused:
+        # A malformed request should be explained in QQ, never sent to the game.
+        return True
 
 
 def login_task(line: str) -> dict | None:
@@ -672,6 +737,8 @@ class Goals:
         s = self.s
         kind = command["kind"]
         rows = self.rows
+        world, generation = s.cfg.world, s.generation
+        scheduled = []
         # Keep the original row objects. A job already in the engine may finish
         # or be interrupted while we are awaiting the disk write.
         original = [(row, row.copy()) for row in rows]
@@ -729,6 +796,8 @@ class Goals:
                 else len(self.rows)
             )
             self.rows[offset:offset] = new
+            if phase == "waiting":
+                scheduled = new
             if owner not in self.grants or self.grants[owner].link is not grant.link:
                 self.grants[owner] = grant
             reply = "已加入待办 · " + " → ".join(f"#{r['id']} {title(r['step'])}" for r in new)
@@ -767,6 +836,7 @@ class Goals:
                         raise Refused("请回到原来的维度再继续这项待办。")
                 if owner not in self.grants or self.grants[owner].link is not grant.link:
                     self.grants[owner] = grant
+                scheduled = targets
                 for row in targets:
                     row.update(status="waiting", reason="", attempt=0)
                     row.pop("retry_at", None)
@@ -844,12 +914,26 @@ class Goals:
                     self._park(row, "保存失败，请核对后继续")
             self.changed()
             raise
-        if kind in ("append", "next"):
-            for row in new:
-                s.note("control", "已加入待办 · " + title(row["step"]), trace=row["trace"], goal=row["id"])
-            return reply
-        for row in selected:
-            s.note("control", reply + f" · 待办 #{row['id']}", trace=row["trace"], goal=row["id"])
+        # A disconnect, world switch or revocation can park rows during fsync.
+        # Never attribute the old order (including its title) to a new world.
+        if (
+            s.cfg.world != world
+            or s.rooms.link(peer) is not grant.link
+            or not s.alive
+            or (not self.panel(peer) and not s.rooms.can_control(peer))
+        ):
+            return "世界或控制关系已变化，请在原会话重新查看待办。"
+        adding = kind in ("append", "next")
+        paused = sum(row["status"] == "paused" for row in scheduled)
+        interrupted = bool(paused) or ((adding or kind == "resume") and generation != s.generation)
+        if interrupted:
+            status = f"{paused} 项待办已暂停，" if paused else ""
+            reply = f"保存期间连接或控制关系已变化，{status}请查看待办后再继续。"
+        for row in new if adding else selected:
+            detail = reply + f" · 待办 #{row['id']}"
+            if adding and not interrupted:
+                detail = "已加入待办 · " + title(row["step"])
+            s.note("control", detail, trace=row["trace"], goal=row["id"])
         return reply
 
     def ready(self, *, dispatch=False) -> dict | None:

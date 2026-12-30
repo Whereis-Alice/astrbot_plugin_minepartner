@@ -11,7 +11,7 @@ const { resetSight, glance } = require('./perception')
 const { watchConstruction } = require('./terrain')
 const { Skills, food, inventory, tuple } = require('./skills')
 const { beginProduct, endProduct } = require('./delivery')
-const { bowFor, hostile: isThreat, hurtBy, observeApproach, shot, surrounded } = require('./combat')
+const { bowFor, hostile: isThreat, hurtBy, observeApproach, ordinaryArrow, shot, surrounded } = require('./combat')
 
 function safeExit (bot, enemy, distance = 8, dead = null) {
   const p = bot.entity.position.floored()
@@ -443,25 +443,26 @@ class Controller {
     this.lowerShield()
     await this.arm(bow, check)
     check()
+    const armed = () => b.heldItem?.name === 'bow' && !reserved(b, b.heldItem) && ordinaryArrow(b)
     const aim = valid()
-    if (!aim || b.heldItem?.name !== 'bow') return false
+    if (!aim || !armed()) return false
     await b.lookAt(aim, true)
     check()
-    if (!valid() || b.heldItem?.name !== 'bow') return false
+    if (!valid() || !armed()) return false
     const drawing = this.drawing = {}
     try {
       b.activateItem()
       for (let i = 0; i < 5; i++) {
         await b.waitForTicks(4)
         check()
-        if (drawing !== this.drawing || b.heldItem?.name !== 'bow' || !valid()) return false
+        if (drawing !== this.drawing || !armed() || !valid()) return false
       }
       const final = valid()
       if (!final) return false
       await b.lookAt(final, true)
       check()
       const confirm = valid()
-      if (drawing !== this.drawing || !confirm || confirm.distanceTo(final) > 0.45 || b.heldItem?.name !== 'bow') return false
+      if (drawing !== this.drawing || !confirm || confirm.distanceTo(final) > 0.45 || !armed()) return false
       this.drawing = null
       b.deactivateItem()
       this.lastAttack = Date.now()

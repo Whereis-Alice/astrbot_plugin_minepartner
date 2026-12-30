@@ -274,6 +274,65 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         self.s.quiet_say.assert_not_awaited()
         self.assertFalse(self.s.journal.recent(GROUP.room, 10, 30))
 
+    def test_queue_prefix_is_not_a_name_before_a_comma(self):
+        for line in ("忙完再去找工作台，然后去找床", "爱丽丝，忙完再去找工作台，然后去找床"):
+            order = parse_queue(line)
+            self.assertEqual(order["kind"], "append")
+            self.assertEqual([a["item"] for a in order["steps"]], ["crafting_table", "bed"])
+        for example in ("如果我说，取消待办 1", "我只是举个例子，清空待办", "原话是，删除待办 2"):
+            self.assertIsNone(parse_queue(example), example)
+        for example in ("举个例子，上号帮我做一把铁镐", "我只想知道，上号帮我做门安好"):
+            self.assertIsNone(login_task(example), example)
+        self.assertEqual(parse_queue("帮我恢复待办 #2"), {"kind": "resume", "id": 2})
+        for text in ("帮我把待办都清空吧", "清空所有待办", "我的待办全部取消", "清空任务队列", "queue clear"):
+            self.assertEqual(parse_queue(text), {"kind": "clear"}, text)
+
+    async def test_queued_escort_reports_start_once_while_direct_follow_stays_quiet(self):
+        for number, text in enumerate(("跟着我", "保护我"), 1):
+            self.send.reset_mock()
+            await self.command("忙完再" + text)
+            await self.board.tick()
+            self.assertEqual(self.s.job.goal_id, number)
+            await self.finish(detail="开始跟随 Alex" if number == 1 else "开始护卫 Alex")
+            self.send.assert_awaited_once()
+            self.assertIn(f"待办 #{number}", self.send.await_args.args[1])
+            self.assertIn("开始", self.send.await_args.args[1])
+            rows = await self.s.history.read({"goal": number, "kind": "receipt"})
+            self.assertIn("已提交", rows["timeline"][0]["receipt"]["text"])
+            self.send.reset_mock()
+            await self.command(text)
+            await self.finish()
+            self.send.assert_not_awaited()
+
+    async def test_full_relay_keeps_personal_questions_and_login_errands_in_qq(self):
+        self.s.rooms.edit(GROUP.room, "all", "bound", True)
+        self.s.quiet_say = AsyncMock()
+        self.s.forward_text = AsyncMock()
+        for i, text in enumerate(
+            (
+                "待办 备齐一把石镐",
+                "现在做到哪了？",
+                "上次任务做完了吗",
+                "最近完成了什么任务？",
+                "我只是举个例子，清空待办",
+                "爱丽丝，暂停待办 2",
+                "查看回执",
+                "爱丽丝，上号后帮我做一把铁镐给我",
+            )
+        ):
+            self.assertEqual(await self.s.qq(GROUP, text, str(i), wake=True), (False, "", False))
+        for i, text in enumerate(("/mp 上号后帮我再做一把铁镐给我", "/mp 上次任务做完了吗"), 10):
+            consumed, reply, mirror = await self.s.qq(GROUP, text, str(i))
+            self.assertTrue(consumed and reply)
+            self.assertFalse(mirror)
+        self.s.quiet_say.assert_not_awaited()
+        await asyncio.sleep(0)
+        self.s.forward_text.assert_not_awaited()
+        self.assertFalse(self.s.journal.recent(GROUP.room, 10, 30))
+        self.assertEqual(await self.s.qq(GROUP, "天气真不错", "chat", wake=True), (False, "", True))
+        await asyncio.sleep(0)
+        self.s.forward_text.assert_awaited_once_with(GROUP, "天气真不错")
+
     async def test_fresh_planks_counts_only_wood_supported_by_the_engine(self):
         self.eng.state["inventory"] = {
             "oak_planks": 2,
@@ -1010,6 +1069,53 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         board = Goals(self.s, self.home)
         await board.load()
         self.assertEqual(board.rows, [])
+
+    async def change_during_save(self, command, interrupt):
+        entered, release = asyncio.Event(), asyncio.Event()
+        save = self.board.flush
+
+        async def delayed():
+            await save()
+            entered.set()
+            await release.wait()
+
+        with patch.object(self.board, "flush", side_effect=delayed):
+            editing = asyncio.create_task(self.command(command))
+            try:
+                await asyncio.wait_for(entered.wait(), 3)
+                interrupt()
+            finally:
+                release.set()
+            return await editing
+
+    async def test_resume_and_append_report_interrupt_during_save(self):
+        await self.command("待办 去找工作台")
+        await self.command("暂停待办")
+        for text in ("继续待办", "插队 去找铁矿"):
+            with self.subTest(text=text), patch.object(self.s, "note", wraps=self.s.note) as notes:
+                reply = await self.change_during_save(text, lambda: self.s.reset(self.eng.state))
+                self.assertIn("暂停", reply)
+                self.assertNotIn("已恢复", reply)
+                self.assertNotIn("已恢复", str(notes.call_args_list))
+                self.assertTrue(all(r["status"] == "paused" for r in self.board.rows))
+                await self.board.tick()
+                self.assertIsNone(self.s.job)
+        self.assertEqual(len(self.board.rows), 2)
+        self.assertIn("已恢复 2 项", await self.command("继续待办"))
+
+    async def test_world_switch_during_save_does_not_log_old_order_on_new_board(self):
+        def switch_world():
+            self.s.reset(self.eng.state, switching=True)
+            self.s.cfg = replace(self.cfg, host="different.example")
+
+        with patch.object(self.s, "note", wraps=self.s.note) as notes:
+            reply = await self.change_during_save("待办 去找工作台", switch_world)
+        self.assertIn("已变化", reply)
+        self.assertNotIn("工作台", reply)
+        self.assertFalse(any(call.kwargs.get("goal") == 1 for call in notes.call_args_list))
+        self.assertEqual(self.board.rows, [])
+        self.s.cfg = self.cfg
+        self.assertEqual(self.board.rows[0]["status"], "paused")
 
     async def test_failed_resume_and_late_write_do_not_launch_unconfirmed_work(self):
         await self.command("待办 去找工作台")

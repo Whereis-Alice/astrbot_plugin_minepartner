@@ -1,6 +1,6 @@
 'use strict'
 
-const { reserved } = require('./products')
+const { removed, reserved, withdrawal } = require('./products')
 
 const { inspect, findSeen, recall } = require('./perception')
 const { Vec3 } = require('vec3')
@@ -12,7 +12,7 @@ const { expedition, search, viewpoints } = require('./exploration')
 const { harvestTool, sameStack, upgrades } = require('./equipment')
 const { obtain, supply, canFit } = require('./provision')
 const { blueprint, survey } = require('./blueprints')
-const { selectStacks, tossSelected, watchDelivery } = require('./delivery')
+const { inventorySlot, selectStacks, tossSelected, watchDelivery } = require('./delivery')
 const { buildingSite, canClear, digRisk, intersects, nearStructure, openGround, recordPlacement, terrainAt } = require('./terrain')
 const { inventory, optionsFor, demand, supplies, craftPlan, planBench, freeBenchSite, treeLogs, plankPlan, harvestable, underCanopy, selectWood, reportWood } = require('./workshop')
 
@@ -375,8 +375,10 @@ class Skills {
   async equip (name, hand = 'hand', create = false) {
     this.check()
     const b = this.bot
-    if (hand === 'hand' && b.heldItem?.name === name) return
-    let item = b.inventory.items().find(i => i.name === name)
+    if (hand === 'hand' && b.heldItem?.name === name && !reserved(b, b.heldItem)) return
+    const matching = b.inventory.items().filter(i => i.name === name)
+    let item = matching.find(i => !reserved(b, i))
+    ensure(item || !matching.length, '指定物品正在等待交付')
     if (!item && create && b.game.gameMode === 'creative') {
       const Item = require('prismarine-item')(b.registry)
       const slot = b.inventory.firstEmptyInventorySlot()
@@ -858,12 +860,19 @@ class Skills {
       const store = s.op === 'store'
       const candidates = store ? window.items() : window.containerItems()
       const chosen = selectStacks(b, s, candidates)
+      const account = store && withdrawal(b)
       for (const row of chosen) {
-        ensure(b.currentWindow === window && selectStacks(b, { ...s, count: row.count }, [window.slots[row.slot]].filter(Boolean))[0].key === row.key,
-          '容器或背包已变化，请重新核对')
+        const stack = window.slots[row.slot]
+        ensure(b.currentWindow === window && !window.selectedItem && stack?.count === row.size &&
+          selectStacks(b, { ...s, count: row.count }, [stack])[0].key === row.key, '容器或背包已变化，请重新核对')
         await this.wait(b.transfer({ window, itemType: id, metadata: null, count: row.count,
           sourceStart: row.slot, sourceEnd: row.slot + 1,
           destStart: store ? 0 : window.inventoryStart, destEnd: store ? window.inventoryStart : window.inventoryEnd }))
+        // Until closeWindow, the container holds the live player slots.
+        const left = window.slots[row.slot]
+        ensure(b.currentWindow === window && !window.selectedItem && removed(row, left),
+          '没有核实转移数量，请先检查容器和背包')
+        if (store) account({ ...row, slot: inventorySlot(b, s, row.slot) }, left || null)
       }
       return (s.op === 'store' ? '存入 ' : '取出 ') + s.item + ' ×' + s.count
     } finally { if (b.currentWindow === window) window.close() }

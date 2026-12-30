@@ -26,7 +26,17 @@ from .diagnostics import (
     tracing,
 )
 from .engine import Engine
-from .goals import WOOD, Goals, login_task, parse_queue, quantity, title, unmet
+from .goals import (
+    WOOD,
+    Goals,
+    login_task,
+    parse_queue,
+    personal_request,
+    quantity,
+    receipt_query,
+    title,
+    unmet,
+)
 from .history import History
 from .intent import (
     ALIASES,
@@ -1956,7 +1966,7 @@ class Service:
             if not link:
                 return "还没绑定游戏角色，请发送 /mp bind 游戏名。"
             return f"你在{channel}绑定的游戏名为 {link.player}，QQ 称呼是{link.nickname}。{self.binding_hint(room, link)}"
-        if not game and head in ("receipts", "回执", "任务回执", "查看回执"):
+        if not game and (head in ("receipts", "回执", "任务回执", "查看回执") or receipt_query(body)):
             return await self.receipts(peer)
         if not game and head in ("log", "记录"):
             rows = self.journal.recent(peer.room, 10, self.cfg.memory_minutes)
@@ -2242,6 +2252,9 @@ class Service:
                 or not self.rooms.can_control(job.peer)
                 or (
                     ok
+                    # Immediate lightweight actions already replied to the caller.
+                    # For a queued escort the first reply only acknowledged enqueue.
+                    and not job.goal_id
                     and len(job.actions) == 1
                     and step["op"] in ("follow", "guard", "wave", "look", "jump", "face")
                 )
@@ -2770,7 +2783,7 @@ class Service:
             body = match.group(1).strip()
             public_action = (
                 not play_order(body)
-                and not parse_queue(body)
+                and not personal_request(body)
                 and not re.match(
                     r"^(?:apply|link|接入|help|帮助|陪伴|companion|安静|聊起来|台词|lines|source|源码|bind|绑定|confirm|确认|解绑|unbind|say|说|log|记录|receipts|任务回执|回执|查看回执|身份|我是谁|whoami|cmd|command|suggest|previewcmd|预览指令|approve|建议指令|执行指令|mark|标记|unmark|play|servers|server|切服|换服|加入服务器|服务器列表)(?:\s|$)",
                     body,
@@ -2834,6 +2847,8 @@ class Service:
         if prefixed:
             return False, "", False
         if room.relay == "all":
+            if personal_request(text):
+                return False, "", False
             self.journal.remember(peer.room, "QQ", self.author(peer), text)
             self.spawn(self.forward_text(peer, text), peer.room)
         return False, "", room.relay == "all" and wake

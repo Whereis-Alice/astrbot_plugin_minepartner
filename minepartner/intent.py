@@ -672,7 +672,7 @@ _DEMOLITION = re.compile(
 )
 _PASSIVE = re.compile(
     r"不(?:要|用|许|能|准|可|会|想|该|必|得|拆|挖)|别|禁止|避免|无需|防止|怎么|如何|为什么|能否|会不会|"
-    r"假如|如果|没(?:有)?(?:让|叫|要|请)|只是问|只问|只看|预览|模拟|告诉我|解释|(?:有人|他|她)说|"
+    r"假如|假设|如果|不希望|不打算|没(?:有)?(?:让|叫|要|请|打算)|只是问|只问|只看|预览|模拟|告诉我|解释|(?:有人|他|她)说|"
     r"(?:你|你们)(?:会|能|可以)拆.*吗|(?:能|可以|会)拆(?:吗|不)|拆.*(?:会怎样|会怎么样|有什么|过吗|了吗)|"
     r"\b(?:do not|don't|never|avoid|without|how to|preview|simulate)\b",
     re.I,
@@ -761,8 +761,55 @@ def scope_transfers(text: str, steps: list[dict]) -> None:
             step["select"] = choice
 
 
+# Look at the full sentence before splitting it into orders. The words
+# introducing a quotation, hypothetical or cancellation may be in another clause.
+_DISCUSSION = re.compile(
+    r"(?:如果|假设|假如|要是)(?:我|有人|你|他|她|我们|玩家)?(?:这样|这么)?(?:跟你)?(?:说|叫|让|要求|喊|问|输入|发)"
+    r"|(?:只是|只想|就是|仅仅|举个|举一个)(?:在)?(?:问|看看|想问|想知道|知道|例子|举例|测试|打个比方)"
+    r"|(?:只是|就是|仅供|这是|当成)(?:个|一个)?(?:例子|示例|举例|假设|比方)"
+    r"|(?:比如说?|例如|举个例子|打个比方|原话是|我在想|开个玩笑|说着玩|别当真)"
+    r"|(?:是不是|有没有|是否|难道)(?:我|曾经|刚才|刚刚)?(?:说过|叫|让|请|要求|喊)"
+)
+
+
+def discussion(text: str) -> bool:
+    """A quoted example remains an example even after a comma or address."""
+    return bool(_DISCUSSION.search(text))
+
+
+_DISCUSS_WORK = re.compile(
+    r"(?:我|有人|他|她)(?:可)?没(?:有)?(?:让|叫|要|请)你(?:动|执行|操作)"
+    r"|(?:别|不要|不许|不用|禁止|先不|暂时不|无需)(?:真的?|实际|现在|马上|直接|再)?(?:执行|操作|动手|行动|施工|开工|照做|动(?:了|啊|哈|哦)?(?:[，,。！!?？\s]|$))"
+    r"|(?:今天|这次|现在|先|暂时)(?:不要|别|不)(?:动门|动工|动它|动这|动那|碰它|碰门)"
+    r"|(?:能听懂|听得懂|能做到|做得到|做得到吗|能办到|是什么意思|会怎么做|会发生什么|后果是什么)"
+    r"|(?:你|她|它)(?:会不会|能不能|可以|会|能)(?:自己)?(?:做|装|安|拆|挖|建).{0,40}(?:吗|么|嘛)[。？！?!\s]*$"
+)
+
+
+def check_work_request(text: str, steps: list[dict]) -> None:
+    installing = any(
+        a["op"] == "door" or (a["op"] == "place" and a.get("item", "").endswith("_door")) for a in steps
+    )
+    if installing and re.search(
+        r"如果|假如|能不能做到|会不会|怎么做|怎么装|如何安装"
+        r"|(?:别|不要|不用|无需|不许|禁止|不需要|先不|暂不|没叫你|没让你)"
+        r"(?:再|现在|马上|急着|帮我|给我|自己|去)*(?:装|安|放|做门|做[一扇个木铁]*门)",
+        text,
+    ):
+        raise Refused("这听起来是在询问或取消安装，我先不改动现场。")
+    if not discussion(text) and not _DISCUSS_WORK.search(text):
+        return
+    if any(
+        step["op"] in {"dig", "door", "place", "build", "design"}
+        or (step["op"] == "collect" and _DEMOLITION.search(text))
+        for step in steps
+    ):
+        raise Refused("这句话像是在举例、询问或要求先别动，我先不改动现场。")
+
+
 def scope_edits(text: str, steps: list[dict]) -> None:
     """Derive work orders from the actual player's message, never from tool arguments."""
+    check_work_request(text, steps)
     sites = [list(map(int, xyz)) for xyz in re.findall(_COORD, text)]
     species = {TIMBER[k] for k in _TIMBER_WORD.findall(text)}
     scope_transfers(text, steps)
@@ -791,10 +838,6 @@ def scope_edits(text: str, steps: list[dict]) -> None:
             step.pop("pos")
         else:
             step["autoSite"] = True
-    if any(s["op"] == "door" for s in steps) and re.search(
-        r"如果|假如|别装|别安|不要装|不要安|能不能做到|会不会|怎么做", text
-    ):
-        raise Refused("这听起来是在询问或取消安装，我先不动门。")
     parts = re.split(r"[。！!?？；;\n，,](?!\s*-?\d)|->|→|然后|接着|再(?=拆|挖|砍)", text)
     orders = []
     denied = False
@@ -905,11 +948,12 @@ def scope_edits(text: str, steps: list[dict]) -> None:
 
 
 def denied_login(text: str) -> bool:
-    return bool(
+    return discussion(text) or bool(
         re.search(
             r"(?:别|不要|不用|不必|无需|不许|禁止|别再|先不|不想|不需要|不能|不准|不要再|没让你|没叫你)"
             r"[，,、\s]*(?:你|再|先|去|现在|着急|急着|急于|帮我|自己|给我|随便|自动|马上|直接|忙着|想着)*"
-            r"(?:上号|上线|登录游戏|登陆游戏|进入游戏|进游戏)",
+            r"(?:上号|上线|登录游戏|登陆游戏|进入游戏|进游戏|切服|换服|切换服务器|"
+            r"(?:去|进|加入|登录|切换到|切到)\s*[「“]?[\w-]{1,20}(?:服|世界|服务器|」|”))",
             text,
         )
     )
@@ -954,13 +998,37 @@ def autonomy_order(text: str) -> tuple[str, str] | None:
     return None
 
 
+def _server_phrase(text: str) -> str:
+    if denied_login(text):
+        return ""
+    phrase = text.strip().rstrip("。！!~～").strip()
+    if addressed := re.fullmatch(r"([\w·-]{1,12})[，,]\s*(.+)", phrase):
+        if not re.search(
+            r"如果|假设|假如|说|问|别|不|禁止|去|切换|上号|上线|登录|加入|换服|切服", addressed[1]
+        ):
+            phrase = addressed[2]
+    return phrase
+
+
+def named_destination(text: str) -> str:
+    """Recognize an explicit destination, never invent one from ordinary chat."""
+    phrase = _server_phrase(text)
+    match = re.fullmatch(
+        r"(?:请|麻烦)?(?:你|你先|先)?(?:帮我)?(?:去|进|登录|加入|切到|切换到|切服|换服|上)\s*"
+        r"(?:[「“]([\w-]{1,20})[」”]|([\w-]{1,18}(?:服|世界|服务器)))"
+        r"(?:上号|上线|玩|吧|去吧)?",
+        phrase,
+    )
+    return (match[1] or match[2]) if match else ""
+
+
 def play_order(text: str) -> tuple[str, str] | None:
     """Match a complete server + survival request without guessing a host."""
-    phrase = text.strip().rstrip("。！!~～").strip()
+    phrase = _server_phrase(text)
     if login_order(phrase) or re.match(r"^(?:请|麻烦)?(?:你|你先|先)?(?:上号|上线|登录游戏)", phrase):
         return None
     match = re.fullmatch(
-        r"(?:请|麻烦)?(?:你|你先|先)?(?:去|登录|加入|切到|切换到|上)\s*「?([\w\-]{1,20}?)」?"
+        r"(?:请|麻烦)?(?:你|你先|先)?(?:帮我)?(?:去|进|登录|加入|切到|切换到|上)\s*[「“]?([\w\-]{1,20}?)[」”]?"
         r"(?:[，,\s]+)?(?:然后)?((?:自己|自主|自由|独立).+)",
         phrase,
     )

@@ -464,8 +464,40 @@ test('aggressive metadata, darkness, gold and sustained closing motion matter', 
   }
 })
 
+test('ranged defence checks a moving teammate at the time the arrow would arrive', () => {
+  const { shot } = require('../combat')
+  const { bot } = setup()
+  const target = entity(17, 'skeleton')
+  const ally = bot.players.Alex.entity
+  ally.position = point(13, 3.2)
+  assert.ok(shot(bot, target, 1000))
+  ally.position = point(13, 2)
+  assert.equal(shot(bot, target, 1200), null)
+  ally.position = point(13, 2.6)
+  assert.ok(shot(bot, target, 1400))
+  ally.velocity = new Vec3(0, 0, -0.32)
+  ally.position = point(13, 1.6)
+  assert.equal(shot(bot, target, 2200), null)
+  ally.velocity = new Vec3(0, 0, 0)
+  assert.ok(shot(bot, target, 2400))
+})
+
+test('ordinary ammunition is checked in offhand, hotbar and bag order', () => {
+  const { ordinaryArrow } = require('../combat')
+  const { bot, items } = setup()
+  bot.inventory.slots = []
+  items.push({ name: 'tipped_arrow', count: 4, slot: 9 }, { name: 'arrow', count: 4, slot: 36 })
+  assert.ok(ordinaryArrow(bot))
+  bot.inventory.slots[45] = { name: 'spectral_arrow', count: 1, slot: 45 }
+  assert.ok(!ordinaryArrow(bot))
+  bot.inventory.slots[45] = null
+  items.push({ name: 'spectral_arrow', count: 1, slot: 37 })
+  items.find(i => i.slot === 36).count = 0
+  assert.ok(!ordinaryArrow(bot))
+})
+
 test('ranged defence cancels a draw if a teammate enters the corridor and restores the tool', async () => {
-  for (const stop of ['teammate', 'stop', 'wall', 'clear']) {
+  for (const stop of ['teammate', 'stop', 'wall', 'ammo', 'clear']) {
     const { bot, c, hist, items } = setup()
     const tool = bot.heldItem = { name: 'diamond_pickaxe', slot: 36 }
     items.push(tool, { name: 'bow', slot: 37 }, { name: 'arrow', count: 5 })
@@ -479,6 +511,7 @@ test('ranged defence cancels a draw if a teammate enters the corridor and restor
     bot.deactivateItem = () => hist.push(['release'])
     bot.waitForTicks = async () => {
       if (stop === 'teammate') bot.players.Alex.entity.position = point(4)
+      if (stop === 'ammo') items.find(i => i.name === 'arrow' || i.name === 'tipped_arrow').name = 'tipped_arrow'
       if (stop === 'wall') bot.world.raycast = () => ({ position: point(7) })
       if (stop === 'stop') c.stop()
     }

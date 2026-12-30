@@ -181,7 +181,8 @@ function nearStructure (bot, pos, at = terrainAt(bot), radius = 2, batch = null,
 // A wall can be several blocks thick. Follow its exposed plane, not just
 // the radius around the pick. A window, lamp or witnessed placement belongs
 // to that same face only while the intervening masonry stays continuous.
-// With no fittings, require a repeated, freestanding three-high cross section.
+// Without fittings, require a repeated cross section with both faces exposed.
+// Use geometry for alternating materials, not just matching block names.
 function facade (bot, block, at = terrainAt(bot)) {
   if (!natural(block)) return ''
   const p = block.position
@@ -193,15 +194,20 @@ function facade (bot, block, at = terrainAt(bot)) {
     while (base > -2 && natural(cell(0, base - 1)) && open(cell(0, base - 1, -1))) base--
     // Check the adjacent level too when a previous route has already
     // removed the head block. Ground with no raised face isn't a wall.
-    const same = b => b?.name === block.name
-    const band = side => same(cell(side, base)) && same(cell(side, base + 1))
+    const band = side => natural(cell(side, base)) && natural(cell(side, base + 1))
     if (!band(0) && !band(1) && !band(-1)) continue
     let depth = 1
-    while (depth <= 5 && natural(cell(0, base, depth))) depth++
+    while (depth <= 8 && natural(cell(0, base, depth))) depth++
+    const height = natural(cell(0, base + 2)) ? 3 : 2
     const panel = side => {
-      if (depth > 5 || !band(side) || !same(cell(side, base + 2))) return false
-      for (const dy of [base, base + 1, base + 2]) {
-        if (!open(cell(side, dy, -1)) || !open(cell(side, dy, depth)) || !same(cell(side, dy, depth - 1))) return false
+      if (depth > 8 || !band(side)) return false
+      if (height === 2 && (!open(cell(side, base + 2)) || !open(cell(side, base + 2, depth - 1)))) return false
+      for (let h = 0; h < height; h++) {
+        const dy = base + h
+        if (!open(cell(side, dy, -1)) || !open(cell(side, dy, depth))) return false
+        for (let d = 0; d < depth; ++d) {
+          if (!natural(cell(side, dy, d))) return false
+        }
       }
       return true
     }
@@ -225,9 +231,72 @@ function facade (bot, block, at = terrainAt(bot)) {
   return ''
 }
 
+// The top of a thick suspended floor looks solid to the normal neighbor
+// check. Require a flat, repeated 4x4 patch and a matching air gap below it.
+// Never assume an unloaded block is air, or scan down a solid mountainside.
+function suspendedFloor (block, at) {
+  if (!natural(block)) return false
+  const { x, z } = block.position
+  let y = block.position.y
+  const clear = b => AIR.has(b?.name) || !!(b && plants.test(b.name))
+  if (natural(at(x, y + 1, z))) y++
+  if (!clear(at(x, y + 1, z))) return false
+  const surface = at(x, y, z)
+  if (!natural(surface)) return false
+  const layers = [surface.name]
+  for (let h = 1; h <= 3; h++) {
+    const part = at(x, y - h, z)
+    if (!natural(part)) break
+    layers.push(part.name)
+  }
+  const depth = layers.length
+  if (depth < 2 || depth > 3 || !clear(at(x, y - depth, z))) return false
+  // At an edge or a corner the patch extends inward, not through the drop.
+  function matches (i, k) {
+    if (!clear(at(i, y + 1, k)) || !clear(at(i, y - depth, k))) return false
+    for (let h = 0; h < depth; ++h) {
+      if (at(i, y - h, k)?.name !== layers[h]) return false
+    }
+    return true
+  }
+  // On a thin world floor, a bank also has air underneath. Distinguish it
+  // from a deck by tracing the lowest layer out to a broad exposed apron.
+  function widerGround () {
+    const bottom = y - depth + 1
+    for (let h = 2; h <= 5; ++h) {
+      if (!clear(at(x, bottom - h, z))) return false
+    }
+    const base = (i, k) => at(i, bottom, k)?.name === layers[depth - 1]
+    const exposed = (i, k) => base(i, k) && clear(at(i, bottom + 1, k))
+    for (const [dx, , dz] of faces.slice(2)) {
+      let run = 0
+      for (let d = 1; d <= 7; ++d) {
+        const i = x + d * dx, k = z + d * dz
+        if (!base(i, k)) break
+        if (exposed(i, k) && exposed(i - dz, k - dx) && exposed(i + dz, k + dx)) {
+          if (++run === 3) return true
+        } else run = 0
+      }
+    }
+    return false
+  }
+  const offsets = [-1, -2, 0, -3]
+  for (const dx of offsets) {
+    candidate: for (const dz of offsets) {
+      for (let i = x + dx; i <= x + dx + 3; ++i) {
+        for (let k = z + dz; k <= z + dz + 3; ++k) {
+          if (!matches(i, k)) continue candidate
+        }
+      }
+      return !widerGround()
+    }
+  }
+  return false
+}
+
 function onWall (bot, floor, at) {
   if (!natural(floor)) return false
-  if (facade(bot, floor, at)) return true
+  if (suspendedFloor(floor, at) || facade(bot, floor, at)) return true
   // A roof can be approached from above. Only probe its edges at a drop.
   const p = floor.position
   for (const [x, , z] of faces.slice(2)) {
@@ -281,7 +350,8 @@ function canClear (bot, block, at = terrainAt(bot), skipped) {
     if (!(rock.test(block.name) || soil.test(block.name)) || !embedded(block.position, at, true)) return false
   }
   const reason = supportsStructure(bot, block.position, at) ? '上方有建筑承重' :
-    nearStructure(bot, block.position, at) ? '紧邻建筑或设施' : facade(bot, block, at)
+    nearStructure(bot, block.position, at) ? '紧邻建筑或设施' :
+      suspendedFloor(block, at) ? '规则悬空楼板或屋面' : facade(bot, block, at)
   if (reason) skipped?.(reason)
   return !reason
 }
@@ -304,7 +374,9 @@ function resource (bot, block, { canopy = false, loose = false } = {}, at = terr
       return b && (AIR.has(b.name) || (y === -1 && natural(b)))
     })
   }
-  if (soil.test(n) || rock.test(n) || n.startsWith('raw_')) return embedded(p, at, false) && !facade(bot, block, at)
+  if (soil.test(n) || rock.test(n) || n.startsWith('raw_')) {
+    return embedded(p, at, false) && !suspendedFloor(block, at) && !facade(bot, block, at)
+  }
   return ore.test(n) || plants.test(n) || foliage(block) || gathered.test(n)
 }
 
