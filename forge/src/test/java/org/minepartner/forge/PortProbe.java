@@ -86,13 +86,20 @@ public final class PortProbe {
                             var op = str(step, "op");
                             var proof = switch (op) {
                                 case "enter" -> obj("op", op, "inside", List.of(2, 64, -1), "player", str(step, "player"));
+                                case "exit" -> obj("op", op, "outside", List.of(7, 64, -1), "player", str(step, "player"));
+                                case "organize" -> obj("op", op, "free", 26, "gained", 12);
                                 case "bedspawn" -> obj("op", op, "confirmed", true, "head", List.of(5, 64, -1));
                                 default -> null;
                             };
                             // A fast action can report success before the acceptance frame arrives.
                             link.send(obj("event", "result", "data", obj("id", str(a, "id"), "ok", true,
                                     "index", steps.size() - 1, "proof", proof, "bot", name,
-                                    "detail", name + (op.equals("bedspawn") ? " 已设置重生点" : " 已进屋"))));
+                                    "detail", name + switch (op) {
+                                        case "bedspawn" -> " 已设置重生点";
+                                        case "exit" -> " 已到室外";
+                                        case "organize" -> " 已整理背包，腾出 12 格，剩余空位 26 格";
+                                        default -> " 已进屋";
+                                    })));
                             link.send(obj("id", id, "result", obj("accepted", str(a, "id"))));
                         }
                         case "stop", "close" -> link.send(obj("id", id, "result", true));

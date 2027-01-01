@@ -12,6 +12,7 @@ const protectedDoor = /(?:^|_)(?:door|trapdoor|fence_gate)$/
 const isOpen = props => props?.open === true || props?.open === 'true'
 const keyOf = p => p.x + ',' + p.y + ',' + p.z
 const alongX = facing => facing === 'east' || facing === 'west'
+const liveRoutes = new WeakMap()
 const dangerNames = {
   magma_block: '岩浆块', lava: '熔岩', cactus: '仙人掌', fire: '火焰', soul_fire: '灵魂火',
   campfire: '营火', soul_campfire: '灵魂营火', sweet_berry_bush: '甜浆果丛', powder_snow: '细雪', wither_rose: '凋灵玫瑰'
@@ -93,7 +94,7 @@ class SafeMovements extends Movements {
     const dx = to.x - from.x, dz = to.z - from.z
     const floor = Math.min(from.y, to.y) - 1
     const top = Math.max(from.y, to.y) + 1
-    const straight = Math.abs(dx) + Math.abs(dz) === 1 && to.y === from.y
+    const straight = Math.abs(dx) + Math.abs(dz) === 1 && Math.abs(to.y - from.y) <= 1
     const start = at(from.x, from.y, from.z)
     if (entrance.test(start?.name) && (!straight || alongX(start.getProperties().facing) !== !!dx)) return false
     const safeColumn = (x, z, end) => {
@@ -112,7 +113,8 @@ class SafeMovements extends Movements {
           if (props.half === 'upper') return false
           if (props.half === 'lower') {
             const head = at(x, y + 1, z)
-            if (head?.name !== b.name || head.getProperties().half !== 'upper') return false
+            if (head?.name !== b.name || head.getProperties().half !== 'upper' ||
+              head.getProperties().facing !== props.facing || isOpen(head.getProperties()) !== isOpen(props)) return false
           }
           to.passage = new Vec3(x, y, z)
           if (!isOpen(props)) to.cost += 0.35
@@ -153,6 +155,13 @@ class SafeMovements extends Movements {
 // view of the bot, so an explicit dig/placement never changes route privileges.
 function travelPlugin (bot) {
   const edits = {
+    setControlState (name, pressed) {
+      // Mineflayer sends an entity_action packet synchronously. Veto sprint
+      // before that call, so the route watcher never has to undo a start
+      // every tick while hungry, braking or crossing a doorway.
+      if (name === 'sprint' && pressed) pressed = safeSprint(bot, liveRoutes.get(bot))
+      bot.setControlState(name, pressed)
+    },
     async dig (block, ...args) {
       const pf = bot.pathfinder
       const live = bot.blockAt(block.position, false)
@@ -208,6 +217,31 @@ function doorHit (bot, block) {
   return { block, face, cursor, aim }
 }
 
+function safeSprint (bot, route) {
+  const e = bot.entity
+  if (!e || !route?.length) return false
+  if (bot.food <= 6 || bot.vehicle || bot.usingHeldItem || bot.controlState.sneak ||
+    e.isInWater || e.isInLava || e.isCollidedHorizontally || e.effects?.[bot.registry?.effectsByName?.Blindness?.id]) return false
+  if (route.slice(0, 2).some(step => step.passage || step.toBreak?.length || step.toPlace?.length)) return false
+  // Preserve jumps calculated by pathfinder physics. Stopping in mid-air can cause a short landing.
+  if (bot.controlState.jump || !e.onGround || route[0].parkour) return true
+  const p = e.position
+  const [a, b] = route
+  if (!b || Math.abs(a.y - p.y) > 0.3 || Math.abs(b.y - a.y) > 0.3) return false
+  const dx = b.x - a.x, dz = b.z - a.z
+  if ((a.x - p.x) * dx + (a.z - p.z) * dz <= 0 || Math.abs((a.x - p.x) * dz - (a.z - p.z) * dx) > 0.32) return false
+  for (const step of [a, b]) {
+    const q = new Vec3(step.x, step.y, step.z).floored()
+    const below = bot.blockAt(q.offset(0, -1, 0), false)
+    if (below?.boundingBox !== 'block' || DANGER.has(below.name) || /ice$|slime_block/.test(below.name)) return false
+    for (const sign of [-1, 1]) {
+      const side = bot.blockAt(q.offset(Math.sign(dz) * sign, -1, -Math.sign(dx) * sign), false)
+      if (side?.boundingBox !== 'block' || DANGER.has(side.name)) return false
+    }
+  }
+  return true
+}
+
 function watchRoute (bot, notice) {
   let route = [], pending = null, lastClick = null
   const recent = new Map()
@@ -217,9 +251,10 @@ function watchRoute (bot, notice) {
     recent.set(text, now)
     notice(text)
   }
-  function reset () { route = []; pending = null }
+  function reset () { route = []; pending = null; liveRoutes.delete(bot) }
   function update (result) {
     route = result.path // pathfinder shifts this array as waypoints are reached
+    liveRoutes.set(bot, route)
     for (const step of route) {
       if (step.passage) step.update(step.passage.offset(0.5, 0, 0.5))
     }
@@ -288,6 +323,8 @@ function watchRoute (bot, notice) {
     const next = route[0]
     if (next.passage) door(next.passage)
     else pending = null
+    if (!route.length) return
+    if (bot.controlState.sprint && !safeSprint(bot, route)) bot.setControlState('sprint', false)
     if (bot.pathfinder.isMining() || bot.pathfinder.isBuilding()) return
     const p = bot.entity.position, v = bot.entity.velocity
     if (!bot.controlState.forward || !v || bot.entity.isInLava) return
@@ -311,4 +348,4 @@ function watchRoute (bot, notice) {
   }
 }
 
-module.exports = { SafeMovements, travelPlugin, watchRoute }
+module.exports = { SafeMovements, travelPlugin, watchRoute, safeSprint }

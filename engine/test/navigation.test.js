@@ -6,10 +6,12 @@ const { EventEmitter } = require('node:events')
 const { Vec3 } = require('vec3')
 const { goals, pathfinder } = require('mineflayer-pathfinder')
 const Move = require('mineflayer-pathfinder/lib/move')
-const { SafeMovements, watchRoute } = require('../navigation')
+const { SafeMovements, watchRoute, safeSprint } = require('../navigation')
 const { DANGER, SENSITIVE } = require('../safety')
 const { Skills } = require('../skills')
-const { entry, separation, verifyBed, bedSpawn } = require('../shelter')
+const { enter, entry, separation, verifyBed, bedSpawn, findBed, exit, findExit, outside, feet } = require('../shelter')
+const { beginProduct, endProduct } = require('../products')
+const { terrainAt } = require('../terrain')
 const { doorway, frontDoor, chooseDoor } = require('../doors')
 const { viewpoints } = require('../exploration')
 const { builtByBot, canClear, canScaffold, recordPlacement, rememberConstruction, resource, watchConstruction } = require('../terrain')
@@ -48,6 +50,206 @@ function room (version = '1.20.1') {
   }
   return { moves, bot, put, start, plan, door }
 }
+
+function indoor () {
+  const r = room()
+  const { put, door, moves, bot } = r
+  bot.world = { raycast: () => null }
+  bot.waitForTicks = async () => {}
+  moves.canDig = moves.allow1by1towers = false
+  moves.scafoldingBlocks = []
+  for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) {
+    if (x || z) put(x, 67, z, 'bricks') // one skylight
+    if (Math.abs(x) === 3 || Math.abs(z) === 3) {
+      for (let y = 64; y <= 66; y++) put(x, y, z, 'stone_bricks')
+    }
+  }
+  put(0, 67, 0, 'bricks')
+  door('oak_door', 'east', false, 3, 1)
+  door('iron_door', 'west', false, -3, 0)
+  const job = {}
+  const skills = { bot, job, owner: { buildMoves: moves, job }, cfg: { max_range: 16 }, check () {}, wait: p => p }
+  return { ...r, skills }
+}
+
+test('inside follow crosses a threshold even for a close player and no direct view of the door', async () => {
+  const { bot, moves, put, plan, skills } = indoor()
+  const target = { position: new Vec3(4.5, 64, 0.5), isValid: true }
+  assert.equal(separation(bot, target), 'room')
+  put(0, 67, 0, 'air')
+  assert.equal(outside(terrainAt(bot), bot.entity.position.floored()), false)
+  for (let y = 64; y <= 66; y++) put(1, y, 0, 'stone_bricks')
+  const q = await findExit(skills, new Set())
+  assert.deepEqual(q, new Vec3(4, 64, 1))
+  const path = plan(q.x, q.z)
+  assert.equal(path.status, 'success')
+  assert.ok(path.path.some(n => n.passage?.equals(new Vec3(3, 64, 1))))
+  assert.ok(path.path.every(n => !n.toPlace.length && !n.toBreak.length))
+  moves.blockedDoors.set('3,64,1', Date.now() + 9000)
+  await assert.rejects(findExit(skills, new Set()), /安全出口/)
+})
+
+test('three-block skylight and high ceiling are not outdoor landings', async () => {
+  const { put, bot, skills } = indoor()
+  for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) put(x, 67, z, 'air')
+  const at = terrainAt(bot)
+  for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) {
+    assert.equal(outside(at, new Vec3(x, 64, z)), false)
+  }
+  assert.deepEqual(await findExit(skills, new Set()), new Vec3(4, 64, 1))
+  put(0, 76, 0, 'oak_planks')
+  assert.equal(outside(terrainAt(bot), new Vec3(0, 64, 0)), false)
+})
+
+test('exit retries another door, walks past the eaves and verifies arrival', async () => {
+  const { bot, put, door, moves, skills } = indoor()
+  door('birch_door', 'east', false, -3, 2)
+  for (let z = -3; z <= 3; z++) put(-4, 67, z, 'bricks')
+  let calls = 0
+  skills.walk = async goal => {
+    if (!calls++) {
+      moves.blockedDoors.set('3,64,1', Date.now() + 9000)
+      throw new Error('door protected')
+    }
+    assert.ok(goal.x < -4)
+    bot.entity.position = new Vec3(goal.x + 0.5, goal.y, goal.z + 0.5)
+  }
+  assert.equal(await exit(skills, {}), '已到室外')
+  assert.equal(calls, 2)
+  assert.deepEqual(skills.job.proof.outside, [-5, 64, 2])
+  assert.equal(await exit(skills, {}), '已到室外')
+  assert.equal(calls, 2)
+  const other = indoor().skills
+  other.walk = async () => {}
+  await assert.rejects(exit(other, {}), /未确认|安全出口/)
+  assert.equal(other.job.proof, undefined)
+})
+
+test('specific exit only accepts the chosen complete door, including the upper half', async () => {
+  const { bot, skills } = indoor()
+  const calls = []
+  skills.walk = async goal => {
+    calls.push([goal.x, goal.y, goal.z])
+    bot.entity.position = new Vec3(goal.x + 0.5, goal.y, goal.z + 0.5)
+  }
+  await assert.rejects(exit(skills, { pos: [-3, 65, 0] }), /徒手/)
+  await assert.rejects(exit(skills, { pos: [3, 65, 1], item: 'birch_door' }), /变化/)
+  await exit(skills, { pos: [3, 65, 1], item: 'oak_door' })
+  assert.deepEqual(calls, [[3, 64, 1], [4, 64, 1]])
+  assert.deepEqual(skills.job.proof, { op: 'exit', outside: [4, 64, 1] })
+  assert.equal(bot.pathfinder.movements, skills.owner.buildMoves)
+})
+
+test('enter searches for an accessible landing around corners, with a refused closer door', async () => {
+  const { bot, skills, moves, door, put } = indoor()
+  bot.entity.position = new Vec3(4.5, 64, 0.5)
+  moves.blockedDoors.set('3,64,1', Date.now() + 8000)
+  door('birch_door', 'south', false, 1, 3)
+  let calls = 0
+  skills.walk = async goal => {
+    calls++
+    const { result } = bot.pathfinder.getPathFromTo(moves, bot.entity.position, goal,
+      { optimizePath: false, tickTimeout: 1000, timeout: 3000 }).next().value
+    assert.equal(result.status, 'success')
+    assert.ok(result.path.some(n => n.passage?.equals(new Vec3(1, 64, 3))))
+    assert.ok(result.path.every(n => !n.toBreak.length && !n.toPlace.length))
+    bot.entity.position = new Vec3(goal.x + 0.5, goal.y, goal.z + 0.5)
+  }
+  put(1, 63, 2, 'dirt_path')
+  await enter(skills, {})
+  assert.deepEqual(skills.job.proof, { op: 'enter', inside: [1, 64, 2] })
+  assert.equal(calls, 1)
+  bot.entity.position.y -= 1 / 16
+  assert.deepEqual(feet(bot), new Vec3(1, 64, 2))
+  await enter(skills, {})
+  assert.equal(calls, 1)
+})
+
+test('an unseen bed prompts a search for an accessible indoor landing without claiming a spawn change', async () => {
+  const { bot, skills, moves, door } = indoor()
+  bot.game = { dimension: 'overworld' }
+  bot.entity.position = new Vec3(4.5, 64, 0.5)
+  bot.findBlocks = () => []
+  moves.blockedDoors.set('3,64,1', Date.now() + 8000)
+  door('birch_door', 'south', false, 1, 3)
+  skills.walk = async goal => { bot.entity.position = new Vec3(goal.x + 0.5, goal.y, goal.z + 0.5) }
+  skills.findVisible = async () => {
+    assert.deepEqual(feet(bot), new Vec3(1, 64, 2))
+    return 'visible from inside'
+  }
+  assert.equal(await findBed(skills, {}), 'visible from inside')
+  assert.equal(skills.job.proof, null)
+})
+
+test('pointed entry requires the actual threshold and verifies the chosen material', async () => {
+  const { bot, skills } = indoor()
+  bot.entity.position = new Vec3(4.5, 64, 1.5)
+  skills.walk = async () => {}
+  await assert.rejects(enter(skills, { pos: [3, 65, 1] }), /变化/)
+  assert.equal(skills.job.proof, undefined)
+  const calls = []
+  skills.walk = async ({ x, y, z }) => {
+    calls.push([x, y, z])
+    bot.entity.position = new Vec3(x + 0.5, y, z + 0.5)
+  }
+  await enter(skills, { pos: [3, 64, 1], item: 'oak_door' })
+  assert.deepEqual(calls, [[3, 64, 1], [2, 64, 1]])
+  assert.deepEqual(skills.job.proof.inside, [2, 64, 1])
+})
+
+test('organize respects tags, reservations, selected stack and equipment, then verifies the actual transfer', async () => {
+  const { bot } = room()
+  const slots = Array(46).fill(null)
+  const stack = (slot, count, extras = {}) => {
+    slots[slot] = { slot, type: 1, metadata: 0, name: 'oak_planks', stackSize: 64, count, ...extras }
+  }
+  bot.quickBarSlot = 1
+  bot.inventory = {
+    slots, inventoryStart: 9, inventoryEnd: 45, hotbarStart: 36,
+    items: () => slots.filter(Boolean),
+    emptySlotCount: () => slots.slice(9, 45).filter(i => !i).length
+  }
+  stack(37, 40)
+  stack(36, 10)
+  stack(9, 12)
+  stack(10, 1, { nbt: { value: 'tag' } })
+  stack(11, 1, { components: [{ type: 'custom_name' }] })
+  stack(45, 2)
+  const product = { product: 'delivery', item: 'oak_planks' }
+  beginProduct(bot, product)
+  stack(12, 1)
+  endProduct(bot, product)
+  bot.transfer = async ({ sourceStart: from, destStart: to, count }) => {
+    assert.equal(to, 37)
+    slots[to].count += count
+    slots[from].count -= count
+    if (slots[from].count === 0) slots[from] = null
+  }
+  const job = { until: Date.now() + 3000, controller: new AbortController() }
+  const skills = new Skills({ bot, job, cfg: {}, ready: true }, job)
+  await skills.perform({ op: 'organize' })
+  assert.deepEqual(job.proof, { op: 'organize', gained: 2, free: 32 })
+  assert.deepEqual([37, 10, 11, 12, 45].map(i => slots[i].count), [62, 1, 1, 1, 2])
+  stack(9, 2)
+  bot.transfer = async () => {}
+  await assert.rejects(skills.perform({ op: 'organize' }), /未确认/)
+})
+
+test('pathfinder sprint input slows for doors, hunger, work, cliffs and turns', () => {
+  const { bot, put } = room()
+  bot.food = 7
+  const straight = [new Vec3(1.5, 64, 0.5), new Vec3(2.5, 64, 0.5)]
+  assert.equal(safeSprint(bot, straight), true)
+  bot.food = 6
+  assert.equal(safeSprint(bot, straight), false)
+  bot.food = 20
+  assert.equal(safeSprint(bot, [straight[0], new Vec3(1.5, 64, 1.5)]), false)
+  for (const detail of [{ passage: true }, { toBreak: [1] }, { toPlace: [1] }]) {
+    assert.equal(safeSprint(bot, [straight[0], { ...straight[1], ...detail }]), false)
+  }
+  put(2, 63, 1, 'air')
+  assert.equal(safeSprint(bot, straight), false)
+})
 
 test('an entrance points into the sheltered side even if the door faces out', () => {
   for (const facing of ['east', 'west']) {

@@ -306,28 +306,29 @@ final class Station implements AutoCloseable {
             String result = answer instanceof JsonObject data && data.has("guide") ? str(data, "guide") : GSON.toJson(answer);
             return result.substring(0, Math.min(result.length(), 1200));
         }
-        require(Set.of("follow", "guard", "wave", "come", "seek", "obtain", "collect", "equip", "gear",
-                "pickup", "craft", "make", "eat", "jump", "look", "enter", "bedspawn").contains(op), "不支持的试用动作");
+        require(Set.of("follow", "guard", "wave", "come", "seek", "obtain", "collect", "prospect", "equip", "gear",
+                "pickup", "craft", "make", "eat", "jump", "look", "enter", "exit", "organize", "bedspawn").contains(op), "不支持的试用动作");
         JsonObject step = obj("op", op);
         if (Set.of("follow", "guard", "wave", "come", "look").contains(op)) {
             require(owner != null, "请从游戏内以服主身份操作");
             step.addProperty("player", owner.getGameProfile().getName());
             step.addProperty("uuid", Survey.uuid(owner));
-        } else if (op.equals("enter") || op.equals("bedspawn")) {
-            require(item.isEmpty() || (item.equals("target") && owner != null), "请使用 enter 或 bedspawn，可附加 target");
+        } else if (op.equals("enter") || op.equals("exit") || op.equals("bedspawn")) {
+            require(item.isEmpty() || (item.equals("target") && owner != null), "请使用 enter、exit 或 bedspawn，可附加 target");
             if (!item.isEmpty()) {
                 var target = pilot.survey.focus(owner);
                 step.add("pos", target.get("pos"));
                 step.addProperty("item", str(target, "name"));
             }
-        } else if (!Set.of("gear", "eat", "pickup", "jump").contains(op)) {
+        } else if (!Set.of("gear", "eat", "pickup", "jump", "organize").contains(op)) {
             String[] values = item.strip().split("\\s+");
             require(values.length <= 2 && Rules.valid(values[0]), "请提供物品或方块标识");
             step.addProperty("item", values[0]);
+            if (op.equals("prospect")) step.addProperty("tunnel", true);
             if (values.length == 2 && op.equals("equip")) {
                 step.addProperty("hand", values[1]);
             } else if (values.length == 2) {
-                require(Set.of("obtain", "collect", "craft", "make").contains(op)
+                require(Set.of("obtain", "collect", "craft", "make", "prospect").contains(op)
                         && values[1].matches("[1-9][0-9]{0,8}"), "无效数量");
                 step.addProperty("count", Integer.parseInt(values[1]));
             }

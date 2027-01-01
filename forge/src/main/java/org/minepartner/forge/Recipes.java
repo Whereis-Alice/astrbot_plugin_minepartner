@@ -6,6 +6,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.CraftingMenu;
+import net.minecraft.world.inventory.CraftingContainer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.*;
 import net.minecraftforge.common.crafting.IShapedRecipe;
@@ -183,7 +184,6 @@ final class Recipes {
         boolean useTable = plan.size == 3;
         require((useTable ? menu instanceof CraftingMenu : menu == p.inventoryMenu)
                 && menu.stillValid(p) && menu.getCarried().isEmpty(), "工作台不可用");
-        require(gear.inv.getFreeSlot() >= 0, "请留一个空背包格");
         int before = gear.count(expected);
         try {
             for (int i = 1; i <= plan.size * plan.size; i++) require(!menu.getSlot(i).hasItem(), "合成格已占用");
@@ -196,16 +196,26 @@ final class Recipes {
             }
             ItemStack out = menu.getSlot(0).getItem();
             require(matches(out, expected) && out.getCount() == plan.makes, "配方结果与预期不符");
-            int dest = menuIndex(menu, p, gear.inv.getFreeSlot());
+            var grid = (CraftingContainer)menu.getSlot(1).container;
+            var returns = new ArrayList<ItemStack>();
+            returns.add(out);
+            returns.addAll(p.serverLevel().getRecipeManager().getRemainingItemsFor(RecipeType.CRAFTING, grid, p.level()));
+            require(gear.fits(returns), "背包没有空间容纳成品和返还材料");
             menu.clicked(0, 0, ClickType.PICKUP, p);
             require(matches(menu.getCarried(), expected), "未确认合成");
-            menu.clicked(dest, 0, ClickType.PICKUP, p);
+            while (!menu.getCarried().isEmpty()) {
+                int dest = gear.storageSlot(menu.getCarried());
+                require(dest >= 0, "背包没有空间容纳成品和返还材料");
+                int held = menu.getCarried().getCount();
+                menu.clicked(menuIndex(menu, p, dest), 0, ClickType.PICKUP, p);
+                require(menu.getCarried().getCount() < held, "未确认合成");
+            }
         } finally {
             if (menu != p.inventoryMenu) p.closeContainer();
             else menu.removed(p);
         }
         int made = gear.count(expected) - before;
-        require(made > 0, "未确认合成");
+        require(made == plan.makes, "未确认合成");
         return made;
     }
 }

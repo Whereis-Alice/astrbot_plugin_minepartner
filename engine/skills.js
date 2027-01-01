@@ -1,7 +1,7 @@
 'use strict'
 
-const { removed, reserved, withdrawal } = require('./products')
-const { enter, findBed, bedSpawn, verifyBed, separated } = require('./shelter')
+const { identity, removed, reserved, withdrawal } = require('./products')
+const { enter, exit, findBed, bedSpawn, verifyBed, separated, separation, indoors, feet } = require('./shelter')
 
 const { inspect, findSeen, recall } = require('./perception')
 const { Vec3 } = require('vec3')
@@ -80,6 +80,46 @@ function watchDig (bot, pos) {
 }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 function tuple (v) { return [Math.floor(v.x), Math.floor(v.y), Math.floor(v.z)] }
+function mergePair (bot) {
+  const inv = bot.inventory
+  const stacks = inv.items().filter(i => i.slot >= inv.inventoryStart && i.slot < inv.inventoryEnd &&
+    i.count < i.stackSize && !reserved(bot, i))
+  const rank = item => item.slot === inv.hotbarStart + bot.quickBarSlot ? -1
+    : item.slot >= inv.hotbarStart ? item.slot - inv.hotbarStart : item.slot + 9
+  const byKind = new Map()
+  for (const item of stacks.sort((a, b) => rank(a) - rank(b))) {
+    const key = identity(item)
+    const dest = byKind.get(key)
+    if (dest) return { source: item, dest, key }
+    byKind.set(key, item)
+  }
+}
+
+async function organize (skills) {
+  const bot = skills.bot
+  const inventory = bot.inventory
+  const before = inventory.emptySlotCount()
+  for (let i = 0; i < 36; i++) {
+    skills.check()
+    ensure(!bot.currentWindow && !inventory.selectedItem && !bot.usingHeldItem, '正在使用物品或容器，稍后再整理')
+    const pair = mergePair(bot)
+    if (!pair) break
+    const { source, dest, key } = pair
+    const from = source.slot, to = dest.slot
+    const size = source.count, old = dest.count
+    const count = Math.min(size, dest.stackSize - old)
+    await skills.wait(bot.transfer({ window: inventory, itemType: source.type, metadata: source.metadata,
+      count, sourceStart: from, sourceEnd: from + 1, destStart: to, destEnd: to + 1 }))
+    const now = inventory.slots[to]
+    ensure(!bot.currentWindow && !inventory.selectedItem && now?.count === old + count &&
+      identity(now) === key && removed({ key, size, count }, inventory.slots[from]), '未确认背包整理结果')
+  }
+  const free = inventory.emptySlotCount()
+  ensure(free >= before, '未确认背包整理结果')
+  skills.job.proof = { op: 'organize', free, gained: free - before }
+  return '已整理背包，腾出 ' + (free - before) + ' 格，剩余空位 ' + free + ' 格'
+}
+
 function food (bot) {
   // Some 1.21 registries return foodPoints * 2 * saturation. Normalize
   // impossible values before evaluating hunger, saturation and wasted points.
@@ -154,6 +194,8 @@ function recipes (bot, item) {
 function survivalView (bot, cfg, at, resources) {
   const stock = inventory(bot)
   const view = { explore: viewpoints(bot, cfg).slice(0, 8).map(tuple), food: food(bot)?.name || null,
+    freeSlots: bot.inventory.emptySlotCount?.(), mergeable: !!mergePair(bot), indoors: indoors(at, feet(bot)),
+    safeFood: bot.inventory.items().filter(i => EDIBLE.includes(i.name) && !reserved(bot, i)).reduce((sum, i) => sum + i.count, 0),
     upgrades: upgrades(bot).map(({ item }) => item.name) }
   const gap = doorway(bot, cfg, undefined, 6)
   if (gap) view.doorway = tuple(gap.p)
@@ -307,7 +349,8 @@ class Skills {
   async walk (goal, ms = 36000) {
     this.check()
     const bot = this.bot
-    if (goal.isEnd(bot.entity.position.floored())) return
+    const arrived = () => goal.isEnd(bot.entity.position.floored()) || goal.isEnd(feet(bot))
+    if (arrived()) return
     let stuckCount = 0
     let lastPos = bot.entity.position.clone()
     let timer = null
@@ -331,7 +374,7 @@ class Skills {
     } finally {
       if (timer) clearInterval(timer)
     }
-    ensure(goal.isEnd(bot.entity.position.floored()), '无法抵达，可能有保护区、障碍或未加载的区块')
+    ensure(arrived(), '无法抵达，可能有保护区、障碍或未加载的区块')
   }
 
   async clearSoftObstacle (targetPos) {
@@ -929,7 +972,9 @@ class Skills {
       for (let attempt = 0; attempt < 4; attempt++) {
         const target = e.position.clone()
         checkPoint(b, this.cfg, tuple(target))
-        await this.walk(new G.GoalNear(...tuple(target), separated(b, e) ? 0 : attempt ? 1 : 2))
+        const crossing = separation(b, e)
+        if (crossing === 'room' && this.owner.buildMoves) b.pathfinder.setMovements(this.owner.buildMoves)
+        await this.walk(new G.GoalNear(...tuple(target), crossing ? 0 : attempt ? 1 : 2))
         e = entityOf(b, s.player, s.uuid, false)
         if (e.position.distanceTo(b.entity.position) <= 3 && visible(b, e) && !separated(b, e)) break
         if (attempt) this.owner.emit?.('notice', { id: this.job.id, text: '重新靠近 · 玩家已移动或被遮挡' })
@@ -938,7 +983,7 @@ class Skills {
     await this.wait(b.lookAt(e.position.offset(0, 1.3, 0), true))
     if (['come', 'give'].includes(s.op)) {
       ensure(e === entityOf(b, s.player, s.uuid), '接收人身份已变化')
-      ensure(e.position.distanceTo(b.entity.position) <= 3 && visible(b, e), '接收人走远或被遮挡')
+      ensure(e.position.distanceTo(b.entity.position) <= 3 && visible(b, e) && !separated(b, e), '接收人走远或被遮挡')
       this.owner.meet(s.player, s.uuid)
       if (s.op === 'come') return '已到 ' + s.player + ' 身边'
     }
@@ -1036,6 +1081,8 @@ class Skills {
       case 'tend': return this.tend()
       case 'command': runCommand(b, this.cfg, s.text, this.job.admin); return '指令已发送，执行结果以服务器为准'
       case 'enter': return enter(this, s, entityOf)
+      case 'exit': return exit(this, s, entityOf)
+      case 'organize': return organize(this)
       case 'bedspawn': return bedSpawn(this, s)
       case 'sleep': {
         const bed = await findBed(this, s)

@@ -12,11 +12,12 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 from minepartner.brain import compact, forge_hint
+from minepartner.dashboard import Dashboard
 from minepartner.diagnostics import engine_detail
 from minepartner.engine import Engine
 from minepartner.goals import unmet
 from minepartner.intent import home_order, local, local_plan, material, product_order, scope_edits, validate
-from minepartner.native import ACTION, ITEMS, parse_plan
+from minepartner.native import ACTION, GATHER, ITEMS, parse_plan
 from minepartner.rooms import Peer
 from minepartner.service import Service
 from minepartner.settings import Refused, Settings
@@ -29,6 +30,94 @@ def config(**changes) -> Settings:
 
 
 class ForgePlanningTest(unittest.TestCase):
+    def test_mining_orders_bind_the_players_own_request(self):
+        for phrase, item, count in (
+            ("往地下挖，找铁", "raw_iron", 1),
+            ("往下挖找八颗钻石", "diamond", 8),
+            ("帮我开条矿道找铜", "raw_copper", 1),
+            ("向地下挖一条阶梯，找12个金矿", "raw_gold", 12),
+            ("开一条矿道找煤", "coal", 1),
+        ):
+            expected = {"op": "prospect", "item": item, "count": count}
+            self.assertEqual(local(phrase), expected)
+            self.assertEqual(parse_plan(GATHER, f"prospect {item} {count}"), [expected])
+            plan = product_order(phrase, [{"op": "collect", "item": "iron_ore", "count": 8}])
+            self.assertEqual(plan, [expected])
+            checked = validate(plan, config(), {})
+            scope_edits(phrase, checked)
+            self.assertEqual(checked, [{**expected, "tunnel": True}])
+            for wrong in (
+                "去挖铁",
+                "如果往地下挖找铁呢",
+                "别往地下挖找铁",
+                "挖矿道找铁吗",
+                "开矿道找10个红石",
+            ):
+                with self.assertRaises(Refused):
+                    scope_edits(wrong, [expected.copy()])
+            for opts in ({"transport": "local"}, {"allow_dig": False}):
+                with self.assertRaises(Refused):
+                    validate([expected], config(**opts), {})
+        self.assertEqual(product_order("去挖铁", [{"op": "obtain", "item": "iron_ore"}]), [local("去挖铁")])
+        with self.assertRaises(Refused):
+            validate([{"op": "prospect", "item": "logs", "count": 1}], config(), {})
+
+    def test_prospect_requires_a_mined_block_and_the_actual_drop(self):
+        step = {"op": "prospect", "item": "raw_iron", "count": 2}
+        proof = {"op": "prospect", "item": "raw_iron", "steps": 4, "gained": 2, "mined": 1}
+        self.assertFalse(unmet(step, {"proof": proof}, ""))
+        for bad in (
+            {"op": "obtain"},
+            {"item": "iron_ore"},
+            {"mined": 0},
+            {"steps": -1},
+            {"gained": 1},
+            {"mined": True},
+        ):
+            self.assertTrue(unmet(step, {"proof": proof | bad}, "已采掘 raw_iron ×2"))
+        self.assertTrue(unmet(step, {}, "已采掘 raw_iron ×2"))
+
+    def test_exit_running_and_organizing_are_exact_orders(self):
+        for phrase in ("出屋", "走出去", "到外面去", "请你开门出去", "自己跑出房子", "从屋里出来"):
+            self.assertEqual(local(phrase), {"op": "exit"}, phrase)
+        for phrase in ("清理一下背包", "你把背包整理好", "整理下自己的背包", "收拾背包"):
+            self.assertEqual(local(phrase), {"op": "organize"}, phrase)
+        self.assertEqual(local("从我指的这扇门出去"), {"op": "exit", "pos": "target"})
+        self.assertEqual(local("跟我出门"), {"op": "follow", "player": "me"})
+        self.assertEqual(local("快跟上我"), {"op": "follow", "player": "me"})
+        self.assertEqual(local("跑过来"), {"op": "come", "player": "me"})
+        self.assertEqual(local("去挖铁"), {"op": "obtain", "item": "raw_iron", "count": 1, "fresh": True})
+        self.assertEqual(local("去挖八块铁矿石"), {"op": "collect", "item": "iron_ore", "count": 8})
+        self.assertEqual(
+            product_order("爱丽丝，清理一下背包", [{"op": "store", "item": "rotten_flesh"}]),
+            [{"op": "organize"}],
+        )
+        self.assertEqual(product_order("爱丽丝，走出去", [{"op": "enter"}]), [{"op": "exit"}])
+        self.assertEqual(parse_plan(ACTION, "exit target"), [{"op": "exit", "pos": "target"}])
+        self.assertEqual(parse_plan(ITEMS, "organize"), [{"op": "organize"}])
+        for phrase in ("先跟我出去，然后整理背包", "跟着我出屋后再整理一下背包"):
+            steps = local_plan(phrase)
+            self.assertEqual(steps, [{"op": "exit", "player": "me"}, {"op": "organize"}], phrase)
+        for phrase in ("别跟我出门", "你会不会出屋", "如果你走出去呢", "不要清理背包", "会整理背包吗"):
+            self.assertIsNone(local(phrase), phrase)
+            with self.assertRaises(Refused):
+                scope_edits(phrase, [{"op": "exit"}])
+        with self.assertRaises(Refused):
+            validate([{"op": "exit", "pos": "target", "player": "me"}], config(), {}, "Alex")
+
+    def test_exit_and_pack_require_observed_results(self):
+        step = {"op": "exit", "player": "Alex"}
+        proof = {"op": "exit", "outside": [1, 64, 2], "player": "Alex"}
+        self.assertFalse(unmet(step, {"proof": proof}, ""))
+        for change in ({"player": "other"}, {"op": "enter"}, {"outside": [1, True, 3]}, {"outside": None}):
+            self.assertTrue(unmet(step, {"proof": proof | change}, "已到室外"))
+        good = {"op": "organize", "free": 24, "gained": 18}
+        self.assertFalse(unmet(good, {"proof": good}, ""))
+        for change in ({"free": -1}, {"gained": 25}, {"free": 39}, {"free": False}):
+            self.assertTrue(unmet(good, {"proof": good | change}, "已整理背包"))
+        line = "已整理背包，腾出 12 格，剩余空位 26 格"
+        self.assertEqual(engine_detail(line, "未知"), line)
+
     def test_enter_bed_and_follow_are_distinct(self):
         for phrase in ("进屋", "走进屋里", "开门进去屋里", "请你进房间", "自己进去屋子里吧"):
             self.assertEqual(local(phrase), {"op": "enter"}, phrase)
@@ -257,6 +346,153 @@ class ForgePlanningTest(unittest.TestCase):
 
 
 class ForgeDecisionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_control_round_trip_and_non_orders(self):
+        panel = Dashboard(self.s, {})
+        for step in (
+            {"op": "enter"},
+            {"op": "exit"},
+            {"op": "organize"},
+            {"op": "prospect", "item": "raw_iron", "count": 1, "tunnel": True},
+        ):
+            action = step["op"] if step["op"] != "prospect" else "prospect raw_iron 1"
+            await panel.control({"op": "action", "revision": panel.revision, "action": action})
+            self.assertEqual(self.s.job.actions, [step])
+            self.s.job = None
+        self.s.engine.submit_action.reset_mock()
+        for i, text in enumerate(
+            (
+                "去挖铁吗",
+                "别去挖铁",
+                "帮我开条矿道找0个铁",
+                "prospect raw_iron 0",
+                "挖0颗钻石",
+                "如果往地下挖，找铁呢",
+            )
+        ):
+            self.assertFalse((await self.s.qq(self.peer, "Alice，" + text, f"no-action-{i}"))[0])
+        self.s.engine.submit_action.assert_not_awaited()
+
+    async def test_bound_qq_commands_resolve_live_player_or_pointed_door(self):
+        self.s.brain.think = AsyncMock()
+        for number, (phrase, plan) in enumerate(
+            (
+                ("跑过来", [{"op": "come", "player": "Alex", "uuid": "1" * 32}]),
+                ("跟我出屋", [{"op": "follow", "player": "Alex", "uuid": "1" * 32}]),
+                ("去挖铁", [{"op": "obtain", "item": "raw_iron", "count": 1, "fresh": True}]),
+                ("挖八块铁矿石", [{"op": "collect", "item": "iron_ore", "count": 8}]),
+                ("往地下挖，找铁", [{"op": "prospect", "item": "raw_iron", "count": 1, "tunnel": True}]),
+                (
+                    "先跟我出门，然后整理一下背包",
+                    [{"op": "exit", "player": "Alex", "uuid": "1" * 32}, {"op": "organize"}],
+                ),
+                ("从我指的这扇门出去", [{"op": "exit", "pos": [2, 64, 0], "item": "oak_door"}]),
+            )
+        ):
+            self.s.engine.rpc.return_value = {"name": "oak_door", "pos": [2, 64, 0]}
+            result = await self.s.qq(self.peer, "Alice，" + phrase, f"room-014-{number}")
+            self.assertTrue(result[0], phrase)
+            self.assertEqual(self.s.job.actions, plan)
+            self.s.job = None
+        self.s.brain.think.assert_not_called()
+
+    async def test_autonomy_uses_real_food_pack_and_axe_readiness(self):
+        state = dict(self.s.engine.state, hp=10, food=17, inventory={"rotten_flesh": 3})
+        view = state["observed"] = {"equipment": {}, "safeFood": 0, "freeSlots": 0, "mergeable": True}
+        self.assertEqual(self.s.routine(state, False), [{"op": "organize"}])
+        view.update(freeSlots=18, mergeable=False)
+        self.assertFalse(self.s.routine(state, False))
+        view.update(safeFood=1)
+        self.assertEqual(self.s.routine(state, True), [{"op": "eat"}])
+        view.update(safeFood=0, foodDrop=True)
+        self.assertEqual(self.s.routine(state, False), [{"op": "pickup"}])
+        view.update(foodDrop=False, ripeBerries=True)
+        self.assertFalse(self.s.routine(state, False))
+        self.s.cfg = config(allow_storage=True, allow_dig=True)
+        self.assertEqual(
+            self.s.routine(state, False), [{"op": "obtain", "item": "sweet_berries", "count": 1}]
+        )
+        self.assertFalse(self.s.routine(state, True))
+        view.update(ripeBerries=False, nextTool={"item": "stone_axe"})
+        state["inventory"].update(birch_log=49, cobbled_deepslate=6, stick=51)
+        self.assertEqual(self.s.routine(state, False), [{"op": "obtain", "item": "stone_axe", "count": 1}])
+        self.assertFalse(self.s.routine(state, True))
+
+    async def test_autonomy_explains_failed_mine_and_changes_viewpoint_until_new_resources(self):
+        self.s.auto_override = "survival"
+        self.s.brain.can_call = lambda: True
+        view = {"equipment": {}, "resources": [], "explore": [[8, 64, 0]], "safeFood": 0, "upgrades": False}
+        self.s.engine.rpc.return_value = view
+        plan = [{"op": "obtain", "item": "raw_iron", "count": 3}]
+        self.s.brain.think = AsyncMock(return_value=("", plan))
+        await self.s.autonomy_once()
+        self.assertEqual(self.s.job.actions, plan)
+        await self.s.on_engine("result", {"id": self.s.job.id, "ok": False, "detail": "附近没有看到指定方块"})
+        self.s.last_autonomy = 0
+        await self.s.autonomy_once()
+        self.assertEqual(self.s.job.actions, [{"op": "go", "pos": [8, 64, 0]}])
+        await self.s.on_engine("result", {"id": self.s.job.id, "ok": True, "detail": "已完成"})
+        self.s.last_autonomy = 0
+        view["resources"].append(["iron_ore", 3, 64, 0])
+        await self.s.autonomy_once()
+        self.assertEqual(self.s.job.actions, plan)
+
+    async def test_offline_planner_repositions_only_for_a_current_search_failure(self):
+        self.s.auto_override = "survival"
+        self.s.priority = "去挖铁"
+        self.s.brain.can_call = lambda: False
+        view = {"equipment": {}, "resources": [], "explore": [[8, 64, 0]], "freeSlots": 4}
+        self.s.engine.rpc.return_value = view
+        await self.s.autonomy_once()
+        self.assertEqual(self.s.job.actions, [{"op": "obtain", "item": "raw_iron", "count": 1}])
+        await self.s.on_engine("result", {"id": self.s.job.id, "ok": False, "detail": "附近没有看到指定方块"})
+        self.s.last_autonomy = 0
+        await self.s.autonomy_once()
+        self.assertEqual(self.s.job.actions, [{"op": "go", "pos": [8, 64, 0]}])
+        await self.s.on_engine("result", {"id": self.s.job.id, "ok": True, "detail": "已完成"})
+        self.s.last_autonomy = 0
+        self.s.experience.visits.clear()
+        self.s.engine.state["food"] = 7
+        await self.s.autonomy_once()
+        self.assertIsNone(self.s.job)
+
+    async def test_planner_defers_eating_without_food_and_keeps_food_preparation(self):
+        self.s.auto_override = "survival"
+        self.s.brain.can_call = lambda: True
+        self.s.engine.state.update(food=11, inventory={"stone_pickaxe": 1})
+        self.s.engine.rpc.return_value = {"equipment": {}, "safeFood": 0}
+        equip = {"op": "equip", "item": "stone_pickaxe"}
+        self.s.brain.think = AsyncMock(return_value=("", [equip, {"op": "eat"}]))
+        await self.s.autonomy_once()
+        self.assertEqual(self.s.job.actions, [equip])
+        await self.s.on_engine("result", {"id": self.s.job.id, "ok": True, "detail": "已完成"})
+        self.s.last_autonomy = 0
+        plan = [{"op": "obtain", "item": "bread", "count": 1}, {"op": "eat"}]
+        self.s.brain.think.return_value = ("", plan)
+        await self.s.autonomy_once()
+        self.assertEqual(self.s.job.actions, plan)
+
+    async def test_redundant_model_plans_do_not_consume_items_or_report_false_progress(self):
+        self.s.auto_override = "survival"
+        self.s.brain.can_call = lambda: True
+        self.s.engine.state["inventory"].update(birch_log=49, birch_planks=47, stick=51, rotten_flesh=3)
+        view = {"equipment": {}, "safeFood": 0, "upgrades": False, "mergeable": False}
+        self.s.engine.rpc.return_value = view
+        for step in (
+            {"op": "obtain", "item": "planks", "count": 1},
+            {"op": "make", "item": "stick", "count": 2},
+            {"op": "gear"},
+            {"op": "eat"},
+            {"op": "organize"},
+        ):
+            self.s.last_autonomy = 0
+            self.s.idle_scene = None
+            self.s.brain.think = AsyncMock(return_value=("", [step]))
+            await self.s.autonomy_once()
+            self.assertIsNone(self.s.job)
+            self.s.engine.submit_action.assert_not_awaited()
+        await self.s.handle(self.peer, "再帮我做两根木棍")
+        self.assertTrue(self.s.job.actions[0]["fresh"])
+
     async def asyncSetUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

@@ -14,6 +14,7 @@ import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraftforge.common.ToolActions;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
 import java.util.function.ToDoubleFunction;
@@ -63,6 +64,52 @@ final class Equipment {
     }
 
     ItemStack hold(String item) { return select(slot(item)); }
+
+    int freeSlots() { return (int)inv.items.stream().filter(ItemStack::isEmpty).count(); }
+
+    int limit(ItemStack stack) {
+        return stack.isStackable() ? Math.min(stack.getMaxStackSize(), inv.getMaxStackSize()) : 1;
+    }
+
+    private boolean same(ItemStack a, ItemStack b) {
+        return a.isStackable() && b.isStackable() && ItemStack.isSameItemSameTags(a, b);
+    }
+
+    private List<Packing.Move> packing() {
+        return Packing.merge(inv.items, inv.selected, ItemStack::getCount, this::limit, this::same);
+    }
+
+    boolean mergeable() { return !packing().isEmpty(); }
+
+    int compact() {
+        require(!player.isUsingItem() && player.containerMenu == player.inventoryMenu
+                && player.containerMenu.getCarried().isEmpty(), "正在使用物品或容器，稍后再整理");
+        int free = freeSlots();
+        var moves = packing();
+        for (var move : moves) {
+            var source = inv.getItem(move.from());
+            var dest = inv.getItem(move.to());
+            require(same(source, dest) && source.getCount() >= move.amount()
+                    && limit(dest) - dest.getCount() >= move.amount(), "材料已变化");
+            dest.grow(move.amount());
+            source.shrink(move.amount());
+            if (source.isEmpty()) inv.setItem(move.from(), ItemStack.EMPTY);
+        }
+        if (!moves.isEmpty()) {
+            inv.setChanged();
+            player.inventoryMenu.broadcastChanges();
+        }
+        return freeSlots() - free;
+    }
+
+    boolean fits(List<ItemStack> returns) {
+        return Packing.fits(inv.items, returns, ItemStack::getCount, this::limit, this::same);
+    }
+
+    int storageSlot(ItemStack item) {
+        int found = first(stack -> same(item, stack) && stack.getCount() < limit(stack));
+        return found >= 0 ? found : inv.getFreeSlot();
+    }
 
     // Move just one light, keeping the selected weapon/tool and any occupied offhand intact.
     String light(String name, boolean stow) {
@@ -135,6 +182,7 @@ final class Equipment {
         require(choice >= 0 || policy != Mining.Silk.REQUIRE, "采集原矿方块需要精准采集工具");
         require(choice >= 0 || !s.requiresCorrectToolForDrops(), policy == Mining.Silk.AVOID && hasTool(s)
                 ? "只有精准采集工具" : "缺少合适的采掘工具");
+        if (choice < 0 && inv.getFreeSlot() < 0) compact();
         if (choice < 0) choice = first(ItemStack::isEmpty);
         if (choice < 0) choice = first(stack -> !stack.isDamageableItem() && !areaTool(stack));
         if (choice < 0) choice = first(stack -> durable(stack) && !areaTool(stack));
@@ -196,21 +244,44 @@ final class Equipment {
         inv.setChanged();
     }
 
+    boolean hasAxe() {
+        return first(s -> !s.isEmpty() && s.canPerformAction(ToolActions.AXE_DIG) && !areaTool(s) && durable(s)) >= 0;
+    }
+
+    private boolean stoneTools() {
+        return count("cobblestone") + count("blackstone") + count("cobbled_deepslate") >= 3;
+    }
+
+    String axe() { return stoneTools() ? "stone_axe" : "wooden_axe"; }
+
     JsonObject nextTool() {
-        if (first(s -> s.canPerformAction(ToolActions.PICKAXE_DIG) && !areaTool(s) && durable(s)) < 0)
-            return obj("item", "wooden_pickaxe", "fresh", count("wooden_pickaxe") > 0);
-        if (count("wooden_pickaxe") > 0 && first(s -> s.canPerformAction(ToolActions.PICKAXE_DIG) &&
-                !s.is(Items.WOODEN_PICKAXE) && !areaTool(s) && durable(s)) < 0)
+        if (first(s -> s.canPerformAction(ToolActions.PICKAXE_DIG) && !areaTool(s) && durable(s)) < 0) {
+            String next = stoneTools() ? "stone_pickaxe" : "wooden_pickaxe";
+            return obj("item", next, "fresh", count(next) > 0);
+        }
+        if (!hasTool(net.minecraft.world.level.block.Blocks.IRON_ORE.defaultBlockState()))
             return obj("item", "stone_pickaxe", "fresh", count("stone_pickaxe") > 0);
+        if (!hasAxe() && count("logs") + count("planks") > 0)
+            return obj("item", axe(), "fresh", count(axe()) > 0);
         return null;
+    }
+
+    boolean safeFood(ItemStack s) {
+        var food = s.getFoodProperties(player);
+        return food != null && food.getNutrition() > 0 && food.getEffects().isEmpty() &&
+                !s.is(Items.CHORUS_FRUIT) && !s.is(Items.ROTTEN_FLESH) && !s.is(Items.SPIDER_EYE)
+                && !s.is(Items.PUFFERFISH) && !s.is(Items.SUSPICIOUS_STEW);
+    }
+
+    int foodCount() {
+        return inv.items.stream().filter(this::safeFood).mapToInt(ItemStack::getCount).sum();
     }
 
     boolean eat() {
         if (!player.canEat(false)) return false;
         int choice = best(s -> {
             var food = s.getFoodProperties(player);
-            if (food == null || !food.getEffects().isEmpty() || s.is(Items.CHORUS_FRUIT)
-                    || s.is(Items.ROTTEN_FLESH) || s.is(Items.SPIDER_EYE) || s.is(Items.PUFFERFISH)) return -1;
+            if (!safeFood(s)) return -1;
             return Math.min(20 - player.getFoodData().getFoodLevel(), food.getNutrition()) + food.getSaturationModifier();
         });
         if (choice < 0) return false;

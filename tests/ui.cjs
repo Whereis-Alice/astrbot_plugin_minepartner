@@ -728,6 +728,42 @@ async function run () {
     await page.evaluate(async () => { window.mock.state.state.home_protected = true; await refresh(true) })
     assert.match(await page.textContent('#runtime'), /家园保护范围内/)
     assert.match(await page.textContent('#runtime details'), /取消这里的保护/)
+    assert.match(await page.textContent('#runtime'), /需要 Forge 伙伴 0\.1\.4/)
+    assert.ok(await page.isDisabled('#quick [data-op="exit"]'))
+    assert.ok(await page.isEnabled('#quick [data-op="enter"]'))
+    await page.evaluate(async () => {
+      const data = window.mock.state
+      data.mod_version = '0.1.4'
+      data.forge_actions.push('exit', 'organize', 'prospect')
+      Object.assign(data.state, { sprinting: true, freeSlots: 0, indoors: true, dimension: '主世界' })
+      await refresh(true)
+    })
+    assert.doesNotMatch(await page.textContent('#runtime'), /需要 Forge 伙伴 0\.1\.4/)
+    assert.match(await page.textContent('#runtime details'), /自动疾跑/)
+    assert.match(await page.textContent('#runtime details'), /阶梯矿道/)
+    await nav('home')
+    assert.match(await page.textContent('#place'), /有屋顶 · 疾跑中/)
+    assert.match(await page.textContent('#hand'), /空位 0 格/)
+    for (const op of ['enter', 'exit', 'organize']) {
+      await page.click('#quick [data-op="' + op + '"]')
+      const payload = await page.evaluate(() => window.actions.at(-1))
+      assert.deepEqual([payload.op, payload.action], ['action', op])
+    }
+    await page.evaluate(async () => {
+      Object.assign(window.mock.state.state, {
+        sprinting: false, indoors: false, freeSlots: 18,
+        task: { op: 'prospect', progress: { done: 2, total: 8, y: -11, mined: 1, advanced: 15 } }
+      })
+      await refresh(true)
+    })
+    assert.doesNotMatch(await page.textContent('#place'), /有屋顶|疾跑中/)
+    assert.match(await page.textContent('#task'), /矿道推进 15 格 · 当前高度 -11 · 已开采 1 块矿石/)
+    for (const width of [1280, 390, 320]) {
+      await page.setViewportSize({ width, height: 930 })
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, 'prospect ' + width)
+      await shot('prospect' + width)
+    }
+    await nav('server')
     assert.ok(await page.isVisible('#runtime details p'))
     await page.evaluate(() => window.scrollTo(0, 0))
     for (const width of [1280, 840, 390, 320]) {

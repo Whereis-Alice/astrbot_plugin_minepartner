@@ -12,11 +12,12 @@ final class Rules {
             "go", "come", "follow", "guard", "face", "look", "wave", "jump", "dance", "wait",
             "seek", "revisit", "pickup", "collect", "dig", "place", "activate", "use", "equip",
             "gear", "eat", "attack", "clear", "retreat", "disengage", "sleep", "wake", "give",
-            "craft", "make", "obtain", "smelt", "door", "build", "design", "supply", "prepare", "enter", "bedspawn");
+            "craft", "make", "obtain", "smelt", "door", "build", "design", "supply", "prepare", "enter", "exit",
+            "organize", "bedspawn", "prospect");
     private static final Set<String> MANUAL = Set.of("give", "come", "follow", "guard", "look", "wave",
-            "disengage", "activate", "use", "dig", "bedspawn");
+            "disengage", "activate", "use", "dig", "bedspawn", "prospect");
     private static final Set<String> BUILD = Set.of("door", "place", "build", "design", "prepare", "supply");
-    private static final Set<String> DIG = Set.of("dig", "collect");
+    private static final Set<String> DIG = Set.of("dig", "collect", "prospect");
     final boolean dig, build, pathDig, pathBuild, interact, defend, eat;
     final int range, blocks, distance, retreatHp, memory;
 
@@ -39,8 +40,8 @@ final class Rules {
         String op = str(step, "op");
         require(ACTIONS.contains(op), "当前 Forge 伙伴不支持该动作");
         require(!autonomous || (!MANUAL.contains(op) && !yes(step, "ordered")), "自主任务不能代替玩家授权");
-        if (op.equals("enter") && step.has("player"))
-            require(!autonomous && !step.has("pos") && !str(step, "player").isBlank(), "请单独指定进屋目标");
+        if ((op.equals("enter") || op.equals("exit")) && step.has("player"))
+            require(!autonomous && !step.has("pos") && !str(step, "player").isBlank(), "请单独指定进出屋目标");
         require(dig || !DIG.contains(op), "已关闭采掘");
         require(build || !BUILD.contains(op), "已关闭建造");
         require(interact || !(op.equals("activate") || op.equals("use") || op.equals("smelt")), "已关闭物品交互");
@@ -51,6 +52,11 @@ final class Rules {
         if (Set.of("seek", "revisit", "collect", "use", "give", "equip", "craft", "make", "obtain", "smelt", "place").contains(op))
             require(step.has("item"), "无效的物品标识");
         if (op.equals("collect")) require(count <= blocks, "已达到本次方块预算");
+        if (op.equals("prospect")) {
+            require(yes(step, "tunnel") && !yes(step, "ordered") && !step.has("pos")
+                    && Excavation.LEVELS.containsKey(str(step, "item")), "开矿道需要玩家明确指定矿物");
+            require(count <= blocks, "已达到本次方块预算");
+        }
         require(!step.has("select") && !step.has("product"), "当前 Forge 伙伴不支持按批次或附魔交付");
         if (step.has("item")) require(valid(str(step, "item")), "无效的物品标识");
         if (step.has("hand")) require(op.equals("equip")

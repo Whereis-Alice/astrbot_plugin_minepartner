@@ -35,7 +35,7 @@ final class Survey {
     private boolean warmed;
     private long round;
     private static final Set<String> FACILITIES = Set.of("crafting_table", "furnace", "chest", "barrel",
-            "stone", "deepslate", "sand", "gravel", "clay", "dirt", "water", "lava", "obsidian");
+            "stone", "deepslate", "sand", "gravel", "clay", "dirt", "water", "lava", "obsidian", "sweet_berry_bush");
 
     Survey(Terrain world, ServerPlayer player, Rules rules) {
         this.world = world;
@@ -144,6 +144,15 @@ final class Survey {
 
     BlockPos nearest(String name) { return nearest(name, 16, p -> true); }
 
+    boolean ripe(BlockPos p) {
+        var block = world.state(p);
+        return block.is(net.minecraft.world.level.block.Blocks.SWEET_BERRY_BUSH)
+                && block.getValue(net.minecraft.world.level.block.SweetBerryBushBlock.AGE) >= 2
+                && world.allowed(p) && !world.protectedSite(p);
+    }
+
+    BlockPos berries() { return nearest("sweet_berry_bush", 16, this::ripe); }
+
     BlockPos recall(String key) {
         BlockPos nearest = null;
         double best = (double) rules.range * rules.range + 1;
@@ -200,12 +209,15 @@ final class Survey {
 
     List<BlockPos> explore() {
         List<BlockPos> points = new ArrayList<>();
-        for (Direction d : Terrain.SIDES) {
-            for (int i : new int[] { 0, 1, -1, 2, -2 }) {
-                BlockPos p = player.blockPosition().relative(d, Math.min(9, rules.range)).above(i);
-                if (!world.stand(p) || world.built(p) || world.sight(p.below()) == null) continue;
+        for (int angle = 0; angle < 12; angle++) {
+            double rad = Math.PI * angle / 6;
+            directions: for (int r : new int[]{12, 8, 5}) for (int i : new int[] { 0, 1, -1, 2, -2, 3, -3 }) {
+                BlockPos p = player.blockPosition().offset((int)Math.round(r * Math.cos(rad)), i,
+                        (int)Math.round(r * Math.sin(rad)));
+                if (p.distSqr(player.blockPosition()) > (double)rules.range * rules.range ||
+                        !world.walkable(p) || world.built(p) || world.sight(p.below()) == null) continue;
                 points.add(p);
-                break;
+                break directions;
             }
         }
         return points;
@@ -237,6 +249,12 @@ final class Survey {
                 "frontDoor", frontDoor(),
                 "explore", explore().stream().map(Survey::xyz).toList(), "remembered", memory(""),
                 "equipment", gear.snapshot(), "upgrades", gear.hasUpgrade(), "nextTool", gear.nextTool(),
+                "indoors", Shelter.indoors(world, world.feet(player)), "freeSlots", gear.freeSlots(),
+                "mergeable", gear.mergeable(), "safeFood", gear.foodCount(),
+                "ripeBerries", rules.interact && rules.dig && berries() != null,
+                "foodDrop", world.level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class,
+                        player.getBoundingBox().inflate(12), e -> e.isAlive() && player.hasLineOfSight(e)
+                        && gear.safeFood(e.getItem())).size() > 0,
                 "scanning", !warmed, "doorway", ownDoorway || doorway() != null, "ownDoorway", ownDoorway);
     }
 

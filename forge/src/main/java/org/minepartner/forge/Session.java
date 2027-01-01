@@ -12,7 +12,7 @@ import static org.minepartner.forge.Json.*;
 /** Single-use, ordered RPC stream shared by the outbound WebSocket and the paired PC. */
 abstract class Session implements AutoCloseable {
     static final int FRAME = 65536;
-    static final String VERSION = "0.1.3";
+    static final String VERSION = "0.1.4";
     private final ArrayBlockingQueue<JsonObject> inbox = new ArrayBlockingQueue<>(48);
     volatile boolean dead;
     volatile String reason = "";

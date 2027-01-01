@@ -51,6 +51,7 @@ class Engine:
         self.provision = False
         self.smart_work = False
         self.rooms_capable = False
+        self.mobility_capable = False
         self.relay_secret = ""
         self.pair: dict = {}
         self.forge_actions: tuple[str, ...] = ()
@@ -74,6 +75,11 @@ class Engine:
             and self.socket is not None
             and any(step.get("op") not in self.forge_actions for step in args.get("actions", []))
         ):
+            if any(
+                a.get("op") in {"exit", "organize", "prospect"} and a.get("op") not in self.forge_actions
+                for a in args.get("actions", [])
+            ):
+                raise Refused("请将 Forge 服务端伙伴更新至 0.1.4 或以上，原配对可沿用。整组未执行。")
             raise Refused("当前 Forge 伙伴版本不支持此动作，整组未执行。")
         if (
             self.cfg.transport == "forge"
@@ -88,6 +94,13 @@ class Engine:
             and any(step.get("op") in ("enter", "bedspawn") for step in args.get("actions", []))
         ):
             raise Refused("请将电脑连接器升级至 v1.8.0-beta.3 再使用进屋和设置重生点。")
+        if (
+            self.cfg.transport == "connector"
+            and self.socket is not None
+            and not self.mobility_capable
+            and any(step.get("op") in ("exit", "organize") for step in args.get("actions", []))
+        ):
+            raise Refused("请将原版电脑连接器升级至 v1.8.0-beta.4 再使用出屋和整理背包。")
         if (
             self.cfg.transport == "connector"
             and self.socket is not None
@@ -143,6 +156,8 @@ class Engine:
             "connector": self.socket is not None,
             "forge_actions": list(self.forge_actions),
             "mod_version": self.mod_version,
+            "rooms_capable": self.rooms_capable,
+            "mobility_capable": self.mobility_capable,
             "smart_work": self.cfg.transport == "local" or (self.socket is not None and self.smart_work),
             "provision": self.cfg.transport == "local" or (self.socket is not None and self.provision),
             "login": self.login,
@@ -550,6 +565,7 @@ class Engine:
         self.socket = None
         self.provision = self.smart_work = False
         self.rooms_capable = False
+        self.mobility_capable = False
         self.forge_actions = ()
         self.mod_version = ""
 
@@ -683,6 +699,7 @@ class Engine:
             self.provision = "obtain" in self.forge_actions if forge else hello.get("provision") == 1
             self.smart_work = hello.get("smart_work") == 1
             self.rooms_capable = hello.get("rooms") == 1
+            self.mobility_capable = hello.get("mobility") == 1
             if not forge and self.provision and not self.smart_work and self.on_event:
                 self.on_event("warning", "旧电脑连接器不支持物品核对和新版建筑识别，请更新至 v1.7.0 或以上")
             if not forge and not self.provision and self.on_event:

@@ -15,6 +15,7 @@ import socket
 import tempfile
 import unittest
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -825,6 +826,38 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_enter_house_without_coordinates(self):
         await self._room("closed", False)
+
+    async def test_exit_reopens_the_door_and_checks_the_outdoor_landing(self):
+        e = await self._house("closed")
+        await e.rpc("action", id="in", actions=[{"op": "enter"}])
+        arrived = await wait_for(lambda: self.result_for("in"), 15)
+        self.assertTrue(arrived["ok"], arrived)
+        await self._inject("door", "oak_door closed")
+        await asyncio.sleep(0.3)
+        await e.rpc("action", id="out", actions=[{"op": "exit"}])
+        result = await wait_for(lambda: self.result_for("out"), 15)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["proof"]["outside"], [9, 64, 5])
+        self.assertEqual(sum("clickDoor" in p for p in self.packets), 2)
+        self.assertFalse(any("attemptedDig" in p or "put" in p for p in self.packets))
+
+    async def test_sprinting_on_real_mineflayer_route_and_no_sprint_packet_when_hungry(self):
+        e = await self.laboratory("1.20.1", auto_eat=False)
+        await self._inject("route", "")
+        await e.rpc("action", id="run", actions=[{"op": "go", "pos": [1, 64, 5]}])
+        result = await wait_for(lambda: self.result_for("run"), 15)
+        self.assertTrue(result["ok"], result)
+        await wait_for(lambda: any(p.get("sprint") is False for p in self.packets), 3)
+        self.assertEqual([p["sprint"] for p in self.packets if "sprint" in p], [True, False])
+        points = [p["step"][0] for p in self.packets if "step" in p]
+        self.assertGreater(max(a - b for a, b in pairwise(points)), 0.25)
+        await self._inject("food", "6")
+        await asyncio.sleep(0.4)
+        index = len(self.packets)
+        await e.rpc("action", id="walk", actions=[{"op": "go", "pos": [13, 64, 5]}])
+        result = await wait_for(lambda: self.result_for("walk"), 15)
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(any(p.get("sprint") for p in self.packets[index:]))
 
     async def test_follow_into_open_door_inside_normal_range(self):
         await self._room("open", True)

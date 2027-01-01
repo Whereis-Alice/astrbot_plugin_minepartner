@@ -1,13 +1,11 @@
 package org.minepartner.forge;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.network.chat.Component;
 import net.minecraft.world.inventory.CraftingMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraftforge.common.ToolActions;
 import java.util.*;
 
 import static org.minepartner.forge.Catalog.*;
@@ -20,6 +18,8 @@ final class Provision {
             Map.entry("copper_ingot", "raw_copper"), Map.entry("glass", "sand"), Map.entry("stone", "cobblestone"),
             Map.entry("botania:elementium_ingot", "mythicbotany:raw_elementium"),
             Map.entry("cooked_beef", "beef"), Map.entry("cooked_chicken", "chicken"),
+            Map.entry("cooked_rabbit", "rabbit"), Map.entry("cooked_mutton", "mutton"),
+            Map.entry("cooked_cod", "cod"), Map.entry("cooked_salmon", "salmon"),
             Map.entry("cooked_porkchop", "porkchop"), Map.entry("baked_potato", "potato"));
     private final Fieldwork work;
     private final Equipment gear;
@@ -33,6 +33,7 @@ final class Provision {
     private String mode;
     private boolean bench;
     private BlockPos stationSite;
+    private BlockPos berry;
 
     Provision(Fieldwork work, Recipes recipes) {
         this.work = work;
@@ -65,6 +66,7 @@ final class Provision {
     }
 
     boolean provide(String item, int target, String mode, boolean bench) {
+        if (gear.inv.getFreeSlot() < 0 && gear.mergeable()) gear.compact();
         this.mode = mode;
         this.bench = bench || mode.equals("obtain");
         active.clear();
@@ -77,6 +79,7 @@ final class Provision {
         require(target > 0 && target <= 999999999, "无效数量");
         if (item.contains(":")) Catalog.item(item);
         boolean auto = mode.equals("obtain");
+        if (auto && item.equals("sweet_berries")) return gatherBerries();
         if (!mode.equals("craft") && !Rules.daisyInput(item).isEmpty()) {
             var direct = recipes.best(item);
             if (direct == null || !direct.missing().isEmpty()) return flower(item, target, auto);
@@ -141,6 +144,25 @@ final class Provision {
         return false;
     }
 
+    private boolean gatherBerries() {
+        require(work.rules.dig && work.rules.interact, "采摘浆果需要采集和交互权限");
+        if (berry == null) berry = survey.berries();
+        if (berry == null && !survey.warmed()) return false;
+        require(berry != null && survey.ripe(berry), "附近没有可采摘的成熟野生甜浆果");
+        if (!work.approach(berry, false)) return false;
+        require(survey.ripe(berry) && gear.fits(List.of(new ItemStack(net.minecraft.world.item.Items.SWEET_BERRIES, 3))),
+                "采摘浆果需要背包空间");
+        oldCount = gear.count("sweet_berries");
+        work.hands.activate(berry, true);
+        var after = work.world.state(berry);
+        require(after.is(Blocks.SWEET_BERRY_BUSH)
+                && after.getValue(net.minecraft.world.level.block.SweetBerryBushBlock.AGE) < 2, "未确认浆果采摘");
+        gathering = "sweet_berries";
+        work.awaitPickup(berry, gathering);
+        berry = null;
+        return false;
+    }
+
     boolean prepareGather(String source) {
         mode = "obtain";
         bench = true;
@@ -149,6 +171,22 @@ final class Provision {
     }
 
     private boolean prepareTool(String source, String desired) {
+        // Do not start an axe -> logs -> axe cycle, or spend the last wood on a
+        // bench we cannot place. Accept a few hand cuts to bootstrap a new life.
+        if ((source.equals("logs") || timber(source)) && !gear.hasAxe()
+                && (active.isEmpty() || (active.size() == 1 && active.contains(source))) && gear.freeSlots() > 0) {
+            boolean table = survey.nearest("crafting_table") != null;
+            int planks = (gear.count("stick") >= 2 ? 0 : 2) + (gear.axe().equals("wooden_axe") ? 3 : 0);
+            if (!table && gear.count("crafting_table") == 0) planks += 4;
+            if (gear.count("planks") + gear.count("logs") * 4 >= planks) {
+                if (!table) {
+                    if (!work.rules.build || Shelter.indoors(work.world, work.world.feet(work.player))) return true;
+                    try { stationSite = work.safeSite(); }
+                    catch (Refused unavailable) { return true; } // An optional axe should not stop a hand cut.
+                }
+                return ensure(gear.axe(), gear.count(gear.axe()) + 1);
+            }
+        }
         if (source.equals("stone") || source.equals("deepslate") || source.endsWith("_ore")) {
             var state = Block.byItem(Catalog.item(source)).defaultBlockState();
             if (gear.hasTool(state, desired)) return true;
@@ -208,7 +246,7 @@ final class Provision {
                 "没有对应的熔炉配方");
         BlockPos pos = station("furnace");
         if (pos == null || !work.approach(pos, false)) return false;
-        var attempt = new Smelting(work, pos, input, real);
+        var attempt = new Smelting(work, pos, input, result);
         int missing = attempt.load(recipe.getCookingTime());
         if (missing > 0) {
             require(auto, "缺少燃料");

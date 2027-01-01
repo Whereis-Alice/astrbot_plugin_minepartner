@@ -318,6 +318,22 @@ class PortTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+        for service, phrase, answer in (
+            (self.host, "走出去", "已到室外"),
+            (self.pc, "清理一下背包", "已整理背包，腾出 12 格，剩余空位 26 格"),
+        ):
+            service.send.reset_mock()
+            name = service.cfg.username
+            peer = Peer(
+                f'["unit","group","{name}"]', f"unit:GroupMessage:{name}", "aiocqhttp", "42", "玩家", False
+            )
+            consumed, _, _ = await service.qq(peer, name + "，" + phrase, "different-message")
+            self.assertTrue(consumed)
+            await self.wait(lambda service=service: service.send.await_count > 0)
+            self.assertIsNone(service.job)
+            service.send.assert_awaited_once_with(peer.umo, "[旅伴] " + name + " " + answer)
+            self.assertIn(answer, await service.receipts(peer))
+
     async def test_manual_dismiss_and_rejoin(self):
         await self.launch()
         for e in self.a, self.b:

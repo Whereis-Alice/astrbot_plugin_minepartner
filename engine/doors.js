@@ -261,4 +261,4 @@ async function install (skills, step) {
   return '装好了一扇 ' + item + '，已确认上下两半'
 }
 
-module.exports = { isDoor, pair, frontDoor, doorway, besideEntrance, chooseDoor, supplyDoor, install }
+module.exports = { isDoor, pair, frontDoor, frameAt, doorway, besideEntrance, chooseDoor, supplyDoor, install }

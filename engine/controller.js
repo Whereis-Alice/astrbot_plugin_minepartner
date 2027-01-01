@@ -1,7 +1,7 @@
 'use strict'
 
 const { reserved } = require('./products')
-const { separation } = require('./shelter')
+const { separation, indoors, feet } = require('./shelter')
 
 const { goals: G } = require('mineflayer-pathfinder')
 const { SafeMovements, watchRoute } = require('./navigation')
@@ -9,7 +9,7 @@ const { Vec3 } = require('vec3')
 const { DANGER, HOSTILE, HUNTABLE, SENSITIVE, ensure, findPlayer, readable, uuidOf, visible } = require('./safety')
 const { weaponFor, sameStack, effectsOf } = require('./equipment')
 const { resetSight, glance } = require('./perception')
-const { watchConstruction } = require('./terrain')
+const { terrainAt, watchConstruction } = require('./terrain')
 const { Skills, food, inventory, tuple } = require('./skills')
 const { beginProduct, endProduct } = require('./delivery')
 const { bowFor, hostile: isThreat, hurtBy, observeApproach, ordinaryArrow, shot, surrounded } = require('./combat')
@@ -125,6 +125,7 @@ class Controller {
     moves.allow1by1towers = this.cfg.allow_path_build ?? !!this.cfg.allow_build
     moves.allowParkour = true
     moves.canSwim = true
+    moves.allowSprinting = true
     moves.maxDropDown = 4
     if (!moves.allow1by1towers) moves.scafoldingBlocks = []
     if (moves.blocksCantBreak) {
@@ -158,13 +159,14 @@ class Controller {
     const near = this.threat(12)
     const companion = this.escort && findPlayer(b, this.escort.player)
     const together = companion && uuidOf(companion.uuid) === this.escort.uuid && companion.entity?.isValid &&
-      b.entity.position.distanceTo(companion.entity.position) <= 12 && visible(b, companion.entity)
+      b.entity.position.distanceTo(companion.entity.position) <= 12 && !separation(b, companion.entity) && visible(b, companion.entity)
     return {
       online: true, sleeping: !!b.isSleeping, riding: !!b.vehicle, name: b.username, version: b.version, mode: b.game.gameMode,
       pos: tuple(b.entity.position), dimension: b.game.dimension, hp: b.health, food: b.food,
+      sprinting: !!b.controlState?.sprint, indoors: !!b.blockAt && indoors(terrainAt(b), feet(b)),
       oxygen: b.oxygenLevel ?? 20, time: b.time?.isDay ? '白天' : '夜晚', rain: !!b.isRaining,
       players: players.slice(0, 36), player_count: players.length,
-      inventory: items, hand: b.heldItem?.name || '',
+      inventory: items, freeSlots: b.inventory.emptySlotCount?.(), hand: b.heldItem?.name || '',
       danger: near ? near.name : '', reflex: this.reflex, suspended: this.suspended,
       escort: this.escort && { mode: this.escort.mode, player: this.escort.player, uuid: this.escort.uuid, near: !!together, lost: !!this.escort.lost, searching: !!this.escort.searching },
       task: this.job && { id: this.job.id, op: this.job.actions[this.job.index]?.op, autonomous: this.job.autonomous, step: this.job.index + 1,
@@ -273,7 +275,7 @@ class Controller {
       ensure(!this.suspended && !this.job && !this.reflex && !this.defending && !this.bot.isSleeping && !this.bot.vehicle,
         '自主计划已过期')
       ensure(!args.admin && !args.actions.some(a => ['command', 'follow', 'guard', 'stop', 'stay', 'disengage', 'give', 'take', 'store', 'come', 'ride', 'bedspawn'].includes(a.op)), '自主计划不能代替玩家授权')
-      ensure(!args.actions.some(a => a.op === 'enter' && a.player), '自主任务不能代替玩家授权')
+      ensure(!args.actions.some(a => ['enter', 'exit'].includes(a.op) && a.player), '自主任务不能代替玩家授权')
       const escort = this.escort?.mode === 'nearby' ? null : this.escort
       ensure((args.escort || null) === (escort?.player || null), '同行状态已改变')
       if (escort) {
@@ -286,7 +288,7 @@ class Controller {
     const first = args.actions[0].op
     if (first === 'stop' || first === 'stay') { this.stop(first === 'stop'); return { stopped: true } }
     ensure(!this.eating && Date.now() >= this.escapeUntil, '正在避险或进食，稍后再试')
-    this.cancel('被新任务接替', !autonomous && (args.handover === true || ['follow', 'guard', 'go', 'come', 'sleep', 'enter', 'bedspawn', 'ride', 'retreat', 'revisit', 'seek'].includes(first)))
+    this.cancel('被新任务接替', !autonomous && (args.handover === true || ['follow', 'guard', 'go', 'come', 'sleep', 'enter', 'exit', 'bedspawn', 'ride', 'retreat', 'revisit', 'seek'].includes(first)))
     this.suspended = false
     const job = { id: args.id, autonomous, admin: args.admin === true, actions: args.actions, index: 0,
       progress: null, controller: new AbortController(), until: Date.now() + 900000 }
@@ -307,7 +309,7 @@ class Controller {
         job.until = Date.now() + 900000
         job.progress = null
         job.proof = null
-        if (this.buildMoves && ['build', 'design', 'place', 'door', 'enter', 'bedspawn', 'sleep'].includes(job.actions[i].op)) {
+        if (this.buildMoves && ['build', 'design', 'place', 'door', 'enter', 'exit', 'bedspawn', 'sleep'].includes(job.actions[i].op)) {
           this.bot.pathfinder.setMovements(this.buildMoves)
         }
         const step = job.actions[i]

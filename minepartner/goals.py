@@ -46,6 +46,8 @@ ONCE = {
     "sleep",
     "tend",
     "enter",
+    "exit",
+    "organize",
     "bedspawn",
 }
 # Match workshop.treeLogs. Bamboo, nether planks and stripped logs are separate items.
@@ -284,7 +286,7 @@ def prerequisite(new: list[dict], step: dict) -> dict | None:
 def unmet(step: dict, data: dict, text: str) -> str:
     """Validate the last action independently of the human-readable message."""
     op = step["op"]
-    if op not in ("give", "supply", "obtain", "enter", "bedspawn"):
+    if op not in ("give", "supply", "obtain", "enter", "exit", "organize", "bedspawn", "prospect"):
         return ""
     supplied = "proof" in data
     proof = data.get("proof")
@@ -292,14 +294,29 @@ def unmet(step: dict, data: dict, text: str) -> str:
         proof = {}
     if op == "bedspawn":
         return "" if proof.get("confirmed") is True else "未收到重生点确认，可能已设置或被服务器拒绝"
-    if op == "enter":
-        at = proof.get("inside")
+    if op == "prospect":
+        valid = (
+            proof.get("item") == step["item"]
+            and type(proof.get("gained")) is int
+            and proof["gained"] >= step["count"]
+            and type(proof.get("steps")) is int
+            and proof["steps"] >= 0
+            and type(proof.get("mined")) is int
+            and proof["mined"] > 0
+        )
+        return "" if valid else "未确认本次采矿产物入包"
+    if op == "organize":
+        free, gained = proof.get("free"), proof.get("gained")
+        valid = type(free) is int and type(gained) is int and 0 <= gained <= free <= 36
+        return "" if valid else "未确认背包整理结果"
+    if op in ("enter", "exit"):
+        at = proof.get("outside" if op == "exit" else "inside")
         if step.get("player") and str(proof.get("player", "")).lower() != str(step["player"]).lower():
-            return "未确认已跟随指定玩家进屋"
+            return "未确认已跟随指定玩家出屋" if op == "exit" else "未确认已跟随指定玩家进屋"
         return (
             ""
             if isinstance(at, list) and len(at) == 3 and all(type(v) is int for v in at)
-            else "未确认已进入屋内"
+            else ("未确认已到达室外" if op == "exit" else "未确认已进入屋内")
         )
     old = text.split("；")[-1]
     if op == "give":
@@ -623,7 +640,7 @@ class Goals:
                 raise Refused("待办按目标自动选址。指定位置的操作请直接下达。")
             step = validate([raw], s.cfg, s.engine.state, link.player if link else "")[0]
             if step["op"] in ("give", "come", "follow", "guard") or (
-                step["op"] == "enter" and "player" in step
+                step["op"] in ("enter", "exit") and "player" in step
             ):
                 if not link or step.get("player", "").lower() != link.player.lower():
                     raise Refused("延后交付、会合与护卫仅支持自己绑定的角色。")

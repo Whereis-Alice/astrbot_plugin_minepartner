@@ -25,7 +25,7 @@ PLUGIN = """__init__.py main.py metadata.yaml requirements.txt _conf_schema.json
     .astrbot-plugin/i18n/zh-CN.json .astrbot-plugin/i18n/en-US.json
     minepartner/__init__.py minepartner/brain.py minepartner/companion.py minepartner/dashboard.py minepartner/engine.py minepartner/forge_link.py
     minepartner/diagnostics.py minepartner/intent.py minepartner/native.py minepartner/rooms.py minepartner/service.py minepartner/settings.py
-    minepartner/goals.py minepartner/history.py minepartner/usage.py minepartner/visitors.py minepartner/worldtree.py
+    minepartner/goals.py minepartner/history.py minepartner/usage.py minepartner/visitors.py minepartner/worldtree.py minepartner/survival.py
     pages/station/index.html pages/station/style.css pages/station/app.js pages/station/report.js pages/station/goals.js pages/station/history.js pages/station/icon.png
     pages/station/scout.png pages/station/valley.png
     docs/deployment.md docs/commands.md docs/architecture.md docs/connector.md docs/forge.md docs/forge-connector.md""".split()
@@ -129,7 +129,7 @@ def fabric(out: Path) -> Path:
 def forge(out: Path) -> list[Path]:
     """Check the production mapping and package only our own source and bytecode."""
     base = ROOT / "forge"
-    name = "minepartner-forge-1.20.1-0.1.3"
+    name = "minepartner-forge-1.20.1-0.1.4"
     jar = base / "build/libs" / f"{name}.jar"
     with zipfile.ZipFile(jar) as z:
         if z.testzip() or json.loads(z.read("blueprints.json")) != json.loads(
@@ -138,7 +138,7 @@ def forge(out: Path) -> list[Path]:
             raise ValueError("Rebuild Forge with the current blueprints")
         if z.read("LICENSE").decode().splitlines() != (ROOT / "LICENSE").read_text("utf-8").splitlines():
             raise ValueError("Rebuild Forge with the current license")
-        if b'\nversion="0.1.3"' not in z.read("META-INF/mods.toml").replace(b"\r\n", b"\n"):
+        if b'\nversion="0.1.4"' not in z.read("META-INF/mods.toml").replace(b"\r\n", b"\n"):
             raise ValueError("unexpected Forge metadata")
         for entry in z.namelist():
             if entry.endswith("/") or entry in {

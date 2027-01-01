@@ -4,7 +4,7 @@ license="AGPL-3.0-or-later"
 
 [[mods]]
 modId="minepartner"
-version="0.1.3"
+version="0.1.4"
 displayName="MinePartner · 方块旅伴"
 displayTest="IGNORE_ALL_VERSION"
 description='''Server-side survival companion for MinePartner. No client installation required.'''

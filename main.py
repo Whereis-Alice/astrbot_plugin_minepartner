@@ -219,7 +219,7 @@ class MinePartner(Star):
         """Minecraft 移动、表情或跨工具组合。例 come -> give bread 2 -> follow。每步都需对应工具授权。
 
         Args:
-            action(string): follow/come/look/wave [玩家]，go/face x y z、return 地标、seek 方块ID/logs/bed/door 自动寻找并走近、revisit 方块、wait 秒、jump/sleep/wake/ride/dismount/dance/stay/stop。忙完再做用 queue obtain stone_pickaxe 1 -> obtain torch 16。插队 queue next 目标，queue pause/resume/skip/clear，queue top/drop 编号。
+            action(string): follow/come/look/wave [玩家]，go/face x y z、return 地标、seek 方块ID/logs/bed/door 自动寻找并走近、revisit 方块、enter/exit [target] 进出屋、enter me 或 exit me 等两人都到达后再继续、bedspawn [target] 设重生点、wait 秒、jump/sleep/wake/ride/dismount/dance/stay/stop。忙完再做用 queue obtain stone_pickaxe 1 -> obtain torch 16。插队 queue next 目标，queue pause/resume/skip/clear，queue top/drop 编号。
         """
         return await self._tool(event, ACTION, action)
 
@@ -246,7 +246,7 @@ class MinePartner(Star):
         """Minecraft 采掘与农作。
 
         Args:
-            action(string): collect 方块ID 数量，泛指木材用 collect logs 3。tend 收割补种。明确拆旅伴正前方的门用 dig front_door，其他拆除用 dig x y z 或 dig target 拆玩家指的一块。指定范围用 dig x1 y1 z1 x2 y2 z2 [方块ID]。
+            action(string): collect 方块ID 数量，泛指木材用 collect logs 3。Forge 仅在玩家要求开矿道时用 prospect raw_iron 1。tend 收割补种。明确拆旅伴正前方的门用 dig front_door，其他拆除用 dig x y z 或 dig target 拆玩家指的一块。指定范围用 dig x1 y1 z1 x2 y2 z2 [方块ID]。
         """
         return await self._tool(event, GATHER, action)
 
@@ -255,7 +255,7 @@ class MinePartner(Star):
         """Minecraft 装备、分享与生活。
 
         Args:
-            action(string): equip 物品ID、gear 按附魔和耐久升级护甲盾牌、give 物品ID 数量 [玩家]、pickup/eat/fish。
+            action(string): equip 物品ID、gear 按附魔和耐久升级护甲盾牌、give 物品ID 数量 [玩家]、organize 合并背包同类堆叠（不扔不存）、pickup/eat/fish。
         """
         return await self._tool(event, ITEMS, action)
 

@@ -46,6 +46,7 @@ final class Hands {
     }
 
     boolean allowsBreak(BlockPos p) { return authorized != null && authorized.equals(p); }
+    boolean busy() { return mining != null; }
 
     Hands(Survey survey, Equipment gear, Consumer<String> notice) {
         this.survey = survey;
@@ -131,7 +132,9 @@ final class Hands {
             started = p.tickCount;
             side = hit.getDirection();
             mining = pos.immutable();
-            if (!tool.isEmpty()) notice.accept("采掘工具 " + id(initial) + " · " + tool);
+            String used = p.getMainHandItem().getDestroySpeed(initial) > 1 || initial.requiresCorrectToolForDrops()
+                    ? tool : "徒手";
+            notice.accept("采掘工具 " + id(initial) + " · " + used);
             p.swing(InteractionHand.MAIN_HAND);
             action(Action.START_DESTROY_BLOCK, pos, side);
             if (world.state(pos).isAir()) return mined();
@@ -214,15 +217,22 @@ final class Hands {
         BlockHitResult hit = world.sight(at);
         require(hit != null, "目标被遮挡");
         look(hit.getLocation());
+        InteractionHand hand = InteractionHand.MAIN_HAND;
         if (emptyHand && !p.getMainHandItem().isEmpty()) {
+            if (gear.inv.getFreeSlot() < 0 && gear.mergeable()) gear.compact();
             int slot = gear.inv.getFreeSlot();
-            if (slot < 0) slot = gear.first(s -> s.getItem() instanceof net.minecraft.world.item.SwordItem
-                    && !id(s).contains(":"));
-            require(slot >= 0, "请留一个空背包格");
-            gear.select(slot);
+            if (slot < 0 && p.getOffhandItem().isEmpty()) hand = InteractionHand.OFF_HAND;
+            else {
+                    if (slot < 0) slot = gear.first(s -> !id(s).contains(":") &&
+                            (s.getItem() instanceof net.minecraft.world.item.SwordItem
+                                    || s.getItem() instanceof net.minecraft.world.item.PickaxeItem
+                                    || (s.getItem().getClass() == net.minecraft.world.item.Item.class && !s.isEdible())));
+                require(slot >= 0, "请留一个空背包格");
+                gear.select(slot);
+            }
         }
-        var res = p.gameMode.useItemOn(p, world.level, p.getMainHandItem(), InteractionHand.MAIN_HAND, hit);
+        var res = p.gameMode.useItemOn(p, world.level, p.getItemInHand(hand), hand, hit);
         require(res.consumesAction(), "目标未接受交互");
-        p.swing(InteractionHand.MAIN_HAND);
+        p.swing(hand);
     }
 }

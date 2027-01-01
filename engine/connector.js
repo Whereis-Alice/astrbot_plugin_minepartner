@@ -47,7 +47,7 @@ function serve (config, home) {
     }
     function send (data) { if (ws.readyState === 1) ws.send(JSON.stringify(data)) }
     ws.addEventListener('open', () => {
-      send({ token: config.token, protocol: 1, terrain: 1, provision: 1, smart_work: 1, rooms: 1 })
+      send({ token: config.token, protocol: 1, terrain: 1, provision: 1, smart_work: 1, rooms: 1, mobility: 1 })
       timer = setInterval(() => {
         if (Date.now() - last > 35000) { stop(); ws.close() } else send({ heartbeat: Date.now() })
       }, 10000)

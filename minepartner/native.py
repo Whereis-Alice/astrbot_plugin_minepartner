@@ -71,6 +71,7 @@ DOMAINS = {
         "sleep",
         "bedspawn",
         "enter",
+        "exit",
         "wake",
         "ride",
         "dismount",
@@ -79,19 +80,19 @@ DOMAINS = {
         "face",
     },
     COMBAT: {"guard", "attack", "clear", "hunt", "retreat", "disengage"},
-    ITEMS: {"pickup", "gear", "give", "equip", "eat", "fish"},
+    ITEMS: {"organize", "pickup", "gear", "give", "equip", "eat", "fish"},
     INTERACT: {"store", "take", "smelt", "activate", "interact", "use", "contents"},
-    GATHER: {"collect", "dig", "tend"},
+    GATHER: {"collect", "prospect", "dig", "tend"},
     BUILD: {"prepare", "supply", "build", "design", "place", "door"},
     CRAFT: {"craft", "make", "obtain"},
 }
 BY_OP = {op: tool for tool, ops in DOMAINS.items() for op in ops}
 HELP = {
-    ACTION: "follow/come/look/wave [玩家]，go/face x y z，return 地标，seek 方块/矿物/logs/bed/door 自动搜索并靠近，revisit 方块，enter [target] 进屋，enter me 等一起进屋再执行下一步，bedspawn [target] 右键床设重生点，wait 秒数，jump/dance/sleep/wake/ride/dismount/stay/stop。跨类用 -> 串联。queue 目标 -> 目标 加入待办，queue next 目标 插到当前之后，queue pause/resume/skip/clear，queue drop/top 编号。",
+    ACTION: "follow/come/look/wave [玩家]，go/face x y z，return 地标，seek 方块/矿物/logs/bed/door 自动搜索并靠近，revisit 方块，enter/exit [target] 进屋或出屋，enter me 或 exit me 等一起进出屋再执行下一步，赶路和追赶自动疾跑，bedspawn [target] 右键床设重生点，wait 秒数，jump/dance/sleep/wake/ride/dismount/stay/stop。跨类用 -> 串联。queue 目标 -> 目标 加入待办，queue next 目标 插到当前之后，queue pause/resume/skip/clear，queue drop/top 编号。",
     COMBAT: "guard [玩家] 守在身边，attack [敌怪ID] 限范围追击，clear 数量 [敌怪ID]，hunt 猎物ID [数量] 可选 pig/cow/sheep/chicken/rabbit/mooshroom/hoglin，disengage 脱战跟随，retreat 后撤。attack 和 clear 仅对敌怪。",
     CRAFT: "obtain 物品 数量 备齐目标总数，自动找资源、做工具、放工作台、烧炼并取成品，可加 new 表示额外做。make 物品 数量 仅用背包补中间材料，craft 物品 数量 直接做。planks 指普通木板。允许放工作台时可用 make wooden_pickaxe 1 bench。",
-    GATHER: "collect 方块 数量，泛指木头请用 collect logs 3，只采带相应树冠的树干。dig front_door 拆旅伴正前方的一扇门，dig target 拆玩家指着的一块，dig x y z，dig x1 y1 z1 x2 y2 z2 [方块] 拆指定区域，tend 收割并补种（还需建造）。",
-    ITEMS: "give 物品 数量 [玩家]，equip 物品，gear 补齐护甲和盾，eat 吃饭，pickup 捡起，fish 钓鱼。",
+    GATHER: "collect 方块 数量，泛指木头请用 collect logs 3，只采带相应树冠的树干。Forge 明确要求开矿道时用 prospect raw_iron 1。dig front_door 拆旅伴正前方的一扇门，dig target 拆玩家指着的一块，dig x y z，dig x1 y1 z1 x2 y2 z2 [方块] 拆指定区域，tend 收割并补种（还需建造）。",
+    ITEMS: "organize 整理背包合并同类，不丢弃、不转存。give 物品 数量 [玩家]，equip 物品，gear 补齐护甲和盾，eat 吃饭，pickup 捡起，fish 钓鱼。",
     INTERACT: "contents 查看附近箱子，store/take/smelt 物品 数量，use 物品，activate x y z，interact 与附近村民等互动。",
     BUILD: "door [门ID] 自己找门洞、备料和装门，无需坐标。prepare 用现有材料，supply 自行采集合成补齐整张图，build 建筑名 [x y z]，place 方块 x y z，resume，自定义 design JSON。内置 cabin/bridge/tower/wall/camp/pavilion。",
     QUERY: "tasks 查待办和进度，receipts 查本人最近任务结果，status/inventory/equipment/players/nearby/scan/focus/marks/chat/threats，block x y z，find/recall 方块，search 英文名片段，recipe 物品，needs 物品 数量，preview/supplies/site 建筑名。",
@@ -103,7 +104,7 @@ HELP = {
 
 def requires(steps: list[dict]) -> set[str]:
     names = {BY_OP[step["op"]] for step in steps}
-    if any(x["op"] in {"prepare", "supply", "door"} for x in steps):
+    if any(x["op"] in {"prepare", "supply", "door", "prospect"} for x in steps):
         names.add(CRAFT)
     if any(x["op"] == "tend" or x.get("bench") is True for x in steps):
         names.add(BUILD)
@@ -114,7 +115,7 @@ def additional(s: Service, steps: list[dict]) -> set[str]:
     names = requires(steps)
     if s.cfg.allow_dig and any(x["op"] in ("obtain", "supply", "door") for x in steps):
         names.add(GATHER)
-    if any(x["op"] in ("obtain", "supply") for x in steps):
+    if any(x["op"] in ("obtain", "supply", "prospect") for x in steps):
         if s.cfg.allow_build:
             names.add(BUILD)
         if s.cfg.allow_storage:
@@ -197,6 +198,8 @@ def instructions(s: Service, peer: Peer, text: str, names: set[str]) -> str:
         result += "离线时明确要求上号后帮忙，仅调用一次 minepartner_session 的 connect，原话里的目标会一起登记并在本次上线后执行。只要求排队用 minepartner_action 的 queue，离线记录为暂停，不自动上号。"
     if GATHER in names:
         result += "找资源先 scan，看可采候选。只有玩家本轮明确要拆除时才用 dig 指定位置，指着且点名时用 dig target 方块ID。"
+        if s.cfg.transport == "forge":
+            result += "普通挖铁用 obtain raw_iron 1 new，只有明确要求向下挖找矿或开矿道才用 minepartner_gather 的 prospect raw_iron 1。"
     if ACTION in names:
         result += "玩家让你去找工作台、床、矿石或树木时，直接用 seek crafting_table/bed/iron_ore/logs，自动换位置寻找并靠近。需要采集就直接 collect。战斗和挖掘都会根据目标自动选装备，不用先手动换。"
         result += "用户要求忙完再做、排队、列为目标或保留当前任务时，用 minepartner_action 的 queue obtain stone_pickaxe 1 -> obtain torch 16。插队 queue next，进度查 tasks。单次动作会接替当前任务，排队不会打断。管理待办只按本轮明确要求。"

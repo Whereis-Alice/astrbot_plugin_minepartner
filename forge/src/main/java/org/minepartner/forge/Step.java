@@ -31,6 +31,8 @@ final class Step {
     private final Provision provision;
     private BlockPos destination;
     private Shelter.Entry entrance;
+    private BlockPos threshold, landing;
+    private boolean crossed;
     private List<BlockPos> area;
     private int done, cursor;
     private int initial;
@@ -38,6 +40,7 @@ final class Step {
     private boolean engaged;
     private String door, pickupItem;
     private Blueprint build;
+    private Prospecting prospect;
     private LivingEntity monster;
     private ItemEntity drop;
     Delivery delivery;
@@ -62,6 +65,7 @@ final class Step {
         int before = item.isEmpty() ? 0 : gear.count(item);
         goal = (op.equals("obtain") && !yes(args, "fresh")) ? count : Math.addExact(before, count);
         if (op.equals("give")) delivery = new Delivery(work, args);
+        if (op.equals("prospect")) prospect = new Prospecting(work, provision, item, count);
         if (op.equals("design") || op.equals("build") || op.equals("supply") || op.equals("prepare"))
             build = new Blueprint(work, args);
     }
@@ -75,6 +79,8 @@ final class Step {
             if (build.origin() != null) data.add("origin", GSON.toJsonTree(build.origin()));
             data.addProperty("wood", build.wood);
             if (op.equals("build") || op.equals("design")) data.add("progress", build.progress());
+        } else if (prospect != null) {
+            data.add("progress", prospect.progress());
         } else if (op.equals("obtain")) {
             data.add("progress", obj("done", Math.min(goal, gear.count(item)), "total", goal));
         } else if (count > 1 || area != null) {
@@ -103,8 +109,11 @@ final class Step {
                 hands.look(target.getEyePosition());
                 if (op.equals("come")) {
                     var crossing = Shelter.separation(work.world, p, target);
-                    return work.nav.go(target.blockPosition(), crossing == Shelter.Separation.NONE ? 2.1 : 0,
-                            crossing != Shelter.Separation.ROOM);
+                    if (crossing != Shelter.Separation.NONE) {
+                        work.nav.toward(target, crossing);
+                        return false;
+                    }
+                    return work.nav.go(work.world.feet(target), 2.1, true);
                 }
                 if (op.equals("wave")) p.swing(InteractionHand.MAIN_HAND);
                 if (op.equals("guard") || op.equals("follow")) {
@@ -129,13 +138,20 @@ final class Step {
                 return age > 40;
             }
             case "seek", "revisit": {
-                var at = work.search(item, false, op.equals("revisit"));
+                var at = work.seek(item, op.equals("revisit"));
                 if (at == null) return false;
                 hands.look(Vec3.atCenterOf(at));
                 detail = "找到了 " + id(work.world.state(at)) + "，我在旁边";
                 return true;
             }
             case "gear": gear.upgradeAll(); detail = "已核对护具和盾牌"; return true;
+            case "organize": {
+                int gained = gear.compact();
+                int free = gear.freeSlots();
+                detail = "已整理背包，腾出 " + gained + " 格，剩余空位 " + free + " 格";
+                proof = obj("op", "organize", "gained", gained, "free", free);
+                return true;
+            }
             case "equip": {
                 if (args.has("hand")) detail = gear.light(item, str(args, "hand").equals("stow"));
                 else { gear.hold(item); detail = "已手持 " + item; }
@@ -151,27 +167,19 @@ final class Step {
                 require(p.getFoodData().getFoodLevel() > initial, "未确认进食");
                 return true;
             }
+            case "exit": return args.has("player") ? together(age, true) : exit();
             case "enter": {
-                if (args.has("player")) {
-                    var target = survey.target(args);
-                    require(target.isAlive() && !target.isSpectator(), "目标玩家不可用");
-                    require(age < 1800, "还没能一起进屋，后续动作未执行");
-                    boolean separated = Shelter.separated(work.world, p, target);
-                    boolean together = !separated && p.distanceToSqr(target) <= 9;
-                    if (together && Shelter.indoors(work.world, p.blockPosition())
-                            && Shelter.indoors(work.world, target.blockPosition())) {
-                        detail = "已跟着你进屋";
-                        proof = obj("op", "enter", "inside", xyz(p.blockPosition()), "player", str(args, "player"));
-                        return true;
-                    }
-                    if (together) work.nav.clear();
-                    else work.nav.go(target.blockPosition(), separated ? 0 : 2, false);
-                    return false;
+                if (args.has("player")) return together(age, false);
+                if (destination == null) {
+                    if (!work.nav.inside()) return false;
+                    var at = work.world.feet(p);
+                    require(Shelter.insideLanding(work.world, at), "未确认已进入屋内");
+                    detail = "已进屋";
+                    proof = obj("op", "enter", "inside", xyz(at));
+                    return true;
                 }
                 if (entrance == null) {
-                    if (destination == null && !survey.warmed() && age < 80 && age % 10 != 0) return false;
-                    entrance = destination != null ? Shelter.entrance(survey, destination, item, true) : Shelter.find(survey);
-                    if (entrance == null && destination == null && !survey.warmed() && age < 80) return false;
+                    entrance = Shelter.entrance(survey, destination, item, true);
                     require(entrance != null, "附近没有能确认通向室内的入口");
                     if (entrance.already()) {
                         detail = "已经在屋内";
@@ -180,10 +188,14 @@ final class Step {
                     }
                 }
                 require(id(work.world.state(entrance.door())).equals(entrance.material()), "入口已变化，请重新指向门");
-                require(work.world.stand(entrance.inside()) && Shelter.covered(work.world, entrance.inside()),
+                require(work.world.walkable(entrance.inside()) && Shelter.covered(work.world, entrance.inside()),
                         "屋内没有可安全站立的位置");
+                if (!crossed) {
+                    if (!work.nav.go(entrance.door(), 0, false)) return false;
+                    crossed = true;
+                }
                 if (!work.nav.go(entrance.inside(), 0, false)) return false;
-                require(p.blockPosition().equals(entrance.inside()), "未确认已进入屋内");
+                require(work.world.feet(p).equals(entrance.inside()), "未确认已进入屋内");
                 detail = "已进屋";
                 proof = obj("op", "enter", "inside", xyz(entrance.inside()));
                 return true;
@@ -241,6 +253,12 @@ final class Step {
                 if (work.gather(item, ordered, ordered ? "" : Mining.rawDrop(item))) done++;
                 return false;
             }
+            case "prospect": {
+                if (!prospect.tick()) return false;
+                proof = prospect.proof();
+                detail = "已采掘 " + item + " ×" + prospect.gained();
+                return true;
+            }
             case "dig": return dig();
             case "place": {
                 if (destination == null && item.endsWith("_door")) return door();
@@ -284,9 +302,62 @@ final class Step {
         }
     }
 
+    private boolean together(int age, boolean out) {
+        var target = survey.target(args);
+        require(target.isAlive() && !target.isSpectator(), "目标玩家不可用");
+        require(age < 1800, out ? "还没能一起出屋，后续动作未执行" : "还没能一起进屋，后续动作未执行");
+        var world = work.world;
+        var here = world.feet(p);
+        var there = world.feet(target);
+        var crossing = Shelter.separation(world, p, target);
+        if (crossing != Shelter.Separation.NONE) work.nav.toward(target, Shelter.Separation.ROOM);
+        else if (p.distanceToSqr(target) > 9) work.nav.go(there, 2, false);
+        else {
+            work.nav.clear();
+            if (out ? Shelter.outside(world, here) && Shelter.outside(world, there)
+                    : Shelter.indoors(world, here) && Shelter.indoors(world, there)) {
+                detail = out ? "已跟着你出屋" : "已跟着你进屋";
+                proof = obj("op", op, out ? "outside" : "inside", xyz(here), "player", str(args, "player"));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean exit() {
+        var world = work.world;
+        var here = world.feet(p);
+        if (destination != null) {
+            var base = Shelter.pointedDoor(survey, destination, item);
+            if (threshold == null) {
+                var axis = world.state(base).getValue(DoorBlock.FACING);
+                double side = p.position().subtract(Vec3.atCenterOf(base)).dot(Vec3.atLowerCornerOf(axis.getNormal()));
+                require(Math.abs(side) >= .10, "请站到门的一侧再指定出口");
+                landing = Shelter.landing(world, base.relative(side > 0 ? axis.getOpposite() : axis));
+                require(landing != null, "门外没有可安全站立的位置");
+                threshold = base;
+            }
+            if (!crossed) {
+                if (!work.nav.go(threshold, 0, false)) return false;
+                crossed = true;
+            }
+            if (landing != null) {
+                if (!work.nav.go(landing, 0, false)) return false;
+                landing = null;
+                work.nav.exclude(threshold);
+            }
+        }
+        if (!work.nav.outside()) return false;
+        require(Shelter.outside(world, here), "未确认已到达室外");
+        proof = obj("op", "exit", "outside", xyz(here));
+        detail = "已到室外";
+        return true;
+    }
+
     private boolean pickup() {
         if (drop == null) {
-            drop = work.nearestItem(e -> true);
+            drop = work.nearestItem(e -> !autonomous || p.getFoodData().getFoodLevel() >= 18
+                    || gear.foodCount() > 0 || gear.safeFood(e.getItem()));
             require(drop != null, "附近没有可拾取物品");
             initial = gear.count(id(drop.getItem()));
             pickupItem = id(drop.getItem());

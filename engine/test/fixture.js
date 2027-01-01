@@ -151,6 +151,9 @@ server.on('playerJoin', client => {
   let hotbar = 0
   client.on('held_item_slot', packet => { hotbar = packet.slotId })
   client.on('entity_action', packet => {
+    if (recordRoute && ['start_sprinting', 'stop_sprinting', 3, 4].includes(packet.actionId)) {
+      out({ sprint: packet.actionId === 'start_sprinting' || packet.actionId === 3, xSelf })
+    }
     if (packet.actionId === 'stop_sleeping' || packet.actionId === 2) {
       out({ woke: true })
       client.write('animation', { entityId: 7, animation: 2 })
@@ -273,6 +276,7 @@ input.on('line', line => {
   const { op, text } = JSON.parse(line)
   if (!peer) return
   if (op === 'route') { recordRoute = true; return }
+  if (op === 'food') return peer.write('update_health', { health: 20, food: Number(text), foodSaturation: 0 })
   if (op === 'alex') {
     return peer.write('entity_teleport', { entityId: 8, x: Number(text), y: 64, z: 5.5, yaw: 0, pitch: 0, onGround: true })
   }

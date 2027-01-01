@@ -50,6 +50,7 @@ from .intent import (
     local,
     local_plan,
     material,
+    mining_order,
     play_order,
     position,
     product_order,
@@ -60,6 +61,7 @@ from .intent import (
 )
 from .rooms import Journal, Link, Peer, Room, Rooms
 from .settings import NAME, Refused, Settings, clean, player_id
+from .survival import Experience, immediate, redundant, situation
 from .usage import Usage
 from .visitors import Visitors
 from .worldtree import LoreTurn
@@ -75,8 +77,9 @@ HELP = """方块旅伴 · /mp 帮助
 生存 /mp 自己去生存吧，先做石镐、/mp 智能同行、/mp 关闭自主
 拆除 /mp focus、/mp dig target、/mp dig 12 64 8 14 66 8 glass
 探索 /mp 找工作台、找铁矿、scan、find oak_log、recipe stick、go 12 64 8
+采矿 /mp 去挖铁、挖八块铁矿石。Forge 可用 /mp 往地下挖，找铁
 门 /mp 做门安好、把你前面这个门拆了、拆掉我指着的门
-屋内 /mp 进屋、跟我进屋、右键这张床设重生点、跟着我进屋然后找床设重生点
+同行 /mp 跑过来、快跟上我、进屋、走出去、跟我出门、整理背包、跟着我进屋然后找床设重生点
 制作 /mp collect oak_log 3、craft oak_planks 4、give bread 2、装备铁镐、整备
 备料 /mp 备齐一把铁镐、/mp 做一把石镐给我。缺材料会自己找，按背包核对
 待办 /mp 待办 备齐一把石镐，然后备齐16根火把。查看待办、暂停待办、继续待办、取消待办 2
@@ -105,6 +108,7 @@ class Job:
     goal_id: int = 0
     focus_revision: int = -1
     recoveries: int = 0
+    situation: str = field(default="", repr=False)
 
 
 @dataclass(repr=False)
@@ -180,6 +184,12 @@ def short_state(state: dict) -> str:
         current += f" {progress['done']}/{progress['total']}"
     if escort:
         current += " · " + escort["player"] + ("（暂时走散）" if escort.get("lost") else "")
+    if state.get("sprinting"):
+        current += " · 疾跑中"
+    if state.get("indoors"):
+        current += " · 有屋顶"
+    if type(state.get("freeSlots")) is int:
+        current += f" · 背包空位 {state['freeSlots']} 格"
     return (
         f"{state.get('name')} · {state.get('dimension')} {' '.join(map(str, state.get('pos', [])))}\n"
         f"生命 {state.get('hp')} · 饱食 {state.get('food')} · {state.get('time')} · {current}"
@@ -254,6 +264,7 @@ class Service:
         self.auto_paused = False
         self.player_plans = 0
         self.auto_results: deque[dict] = deque(maxlen=4)
+        self.experience = Experience()
         self.idle_scene: tuple | None = None
         self.routine_miss: tuple | None = None
         self.local_routines = self.idle_skips = 0
@@ -321,6 +332,13 @@ class Service:
             note = LABELS.get(task.get("op"), "执行")
         # Record a phase transition or visible progress, not every heartbeat.
         stamp = (job.id, task.get("step"), note, total, min(done, total) * 10 // total)
+        if (
+            task.get("op") == "prospect"
+            and type(progress.get("advanced")) is int
+            and type(progress.get("y")) is int
+        ):
+            stamp += (progress["advanced"] // 5,)
+            note += f" · 推进 {progress['advanced']} 格 · 高度 {progress['y']}"
         if stamp == self.progress_stamp:
             return
         self.progress_stamp = stamp
@@ -365,6 +383,7 @@ class Service:
         self.priority = ""
         self.focus_steps.clear()
         self.auto_review.clear()
+        self.experience.clear()
         self.auto_revision += 1
         self.idle_scene = self.routine_miss = None
         job = self.job
@@ -532,6 +551,8 @@ class Service:
         observed, stock = state.get("observed"), state.get("inventory") or {}
         if not isinstance(observed, dict) or not isinstance(observed.get("equipment"), dict):
             return []
+        if task := immediate(state, following, self.cfg.auto_eat, self.cfg.allow_storage):
+            return task
         if state.get("danger") or state.get("hp", 20) <= self.cfg.retreat_hp or state.get("food", 20) < 8:
             return []
         equipment = observed["equipment"]
@@ -552,6 +573,8 @@ class Service:
                 return [{"op": "gear"}]
         if following:
             return []
+        if observed.get("freeSlots") == 0 and not self.priority:
+            return []
         if self.priority:
             if not self.focus_steps:
                 return []
@@ -570,8 +593,15 @@ class Service:
             or (
                 item == "stone_pickaxe"
                 and (logs or stock.get("stick"))
-                and (visible.intersection({"stone", "deepslate"}) or stock.get("cobblestone", 0) >= 3)
+                and (
+                    visible.intersection({"stone", "deepslate"})
+                    or stock.get("cobblestone", 0)
+                    + stock.get("cobbled_deepslate", 0)
+                    + stock.get("blackstone", 0)
+                    >= 3
+                )
             )
+            or (item in ("wooden_axe", "stone_axe") and (logs or quantity(stock, "planks")))
             or (item == "iron_pickaxe" and stock.get("iron_ingot", 0) >= 3)
         )
         if item and (tool.get("ready") or (accessible and self.cfg.allow_build and self.cfg.allow_dig)):
@@ -595,6 +625,14 @@ class Service:
 
     def review_required(self, actions: list[dict]) -> bool:
         return bool(self.auto_review) and any(self.work_key(a) in self.auto_review for a in actions)
+
+    def auto_supported(self, action: dict) -> bool:
+        if self.cfg.transport == "forge":
+            supported = getattr(self.engine, "forge_actions", ())
+            return not supported or action["op"] in supported
+        if self.cfg.transport == "connector" and action["op"] in ("exit", "organize"):
+            return getattr(self.engine, "mobility_capable", False)
+        return True
 
     async def autonomy_once(self) -> None:
         cfg = self.cfg
@@ -657,8 +695,14 @@ class Service:
                 else {}
             ),
         )
+        facts = situation(state)
         raw = self.routine(state, following) if cfg.local_survival else []
-        if self.review_required(raw):
+        if raw and (self.review_required(raw) or not all(self.auto_supported(s) for s in raw)):
+            raw = []
+        retry_search = False
+        if raw and (reason := self.experience.why(facts, raw[0])):
+            prompt += "现场条件未变，先解决上次的阻碍或去新的观察点。" + reason
+            retry_search = raw[0]["op"] in ("seek", "obtain", "supply", "collect", "revisit")
             raw = []
         # A health tick or a wandering mob cannot supply a missing ingredient.
         # Keep the short retry key separate from the richer idle-scene snapshot.
@@ -677,9 +721,13 @@ class Service:
         if raw and self.routine_miss and self.routine_miss[0] == routine_key and self.routine_miss[1] > now:
             raw = []
         local_move = bool(raw)
-        if not raw:
-            if not self.brain.can_call():
+        if not raw and not self.brain.can_call():
+            if retry_search and self.priority and observed.get("freeSlots") != 0:
+                raw = self.experience.detour(state, facts, following)
+                local_move = bool(raw)
+            if not raw:
                 return
+        if not raw:
             if (
                 cfg.local_survival
                 and self.idle_scene
@@ -700,21 +748,91 @@ class Service:
             raise Refused("自主计划格式不正确。")
         actions = [a for a in raw if a.get("op") not in ("follow", "guard", "stay", "stop")]
         if not actions:
+            self.idle_scene = (scene, now + min(180, 3 * cfg.autonomy_interval))
             self.note("control", "自主计划只含跟随或暂停，保持当前同行状态")
             return
+        if any(
+            a.get("op")
+            in (
+                "give",
+                "store",
+                "take",
+                "disengage",
+                "come",
+                "ride",
+                "dig",
+                "command",
+                "bedspawn",
+                "activate",
+                "use",
+                "prospect",
+            )
+            or "player" in a
+            for a in actions
+        ):
+            raise Refused("自主模式不改动队友关系、共享物资或载具。")
+        survey = observed if isinstance(observed, dict) else {}
+        reason = ""
         checked = validate(actions, cfg, self.engine.state, admin=False)
+        if following and any(a["op"] in ("go", "enter", "exit", "revisit", "seek") for a in checked):
+            reason = "保持同行，优先跟上队友"
+        elif "explore" in survey and any(
+            a["op"] == "go" and a["pos"] not in survey["explore"] for a in checked
+        ):
+            reason = "观察点不在当前可选范围内"
+        if checked and not all(self.auto_supported(s) for s in checked):
+            reason = "当前引擎不支持所选动作"
+        if checked and not reason and not local_move:
+            # Sorting and equipping cannot put food in an empty pack. Keep
+            # prerequisite chains such as obtain bread -> eat intact.
+            if survey.get("safeFood") == 0:
+                for index, step in enumerate(checked):
+                    if step["op"] not in {"gear", "organize", "equip"}:
+                        if index and step["op"] == "eat":
+                            checked = checked[:index]
+                        break
+            while checked and (skip := redundant(checked[0], state)):
+                if len(checked) == 1 or checked[0]["op"] in ("collect", "craft", "make"):
+                    reason = skip
+                    break
+                checked.pop(0)
+            if not reason:
+                reason = next((why for s in checked if (why := self.experience.why(facts, s))), "")
+        if reason:
+            self.note("control", "自主决策已调整 · " + reason)
+            self.auto_results.append({"跳过": describe(checked), "原因": reason})
+            # Reposition only for a failed search, not because a model requested
+            # an unsupported operation or the pack can't hold anything else.
+            recover = checked and self.experience.why(facts, checked[0])
+            if (
+                cfg.local_survival
+                and recover
+                and survey.get("freeSlots") != 0
+                and checked[0]["op"] in ("seek", "go", "obtain", "collect", "revisit")
+            ):
+                checked = self.experience.detour(state, facts, following)
+                local_move = True
+            else:
+                checked = []
+            if not checked:
+                self.idle_scene = (scene, now + min(180, 3 * cfg.autonomy_interval))
+                return
+            checked = validate(checked, cfg, self.engine.state)
+        if not all(self.auto_supported(s) for s in checked):
+            return
         if cfg.transport == "forge":
             scope_sites(checked)
         if self.review_required(checked):
             self.idle_scene = (scene, now + min(180, 3 * cfg.autonomy_interval))
             self.note("task", "上次自主行动待核对，跳过重复计划 · " + describe(checked), level="warning")
             return
-        if any(a["op"] in ("give", "store", "take", "disengage", "come", "ride") for a in checked):
-            raise Refused("自主模式不改动队友关系、共享物资或载具。")
         async with self.jobs_lock:
             if not valid():
                 return
             job = Job(secrets.token_hex(6), peer, "自主决策", checked, self.ticket, False, True, True)
+            job.situation = facts if isinstance(observed, dict) and "equipment" in observed else ""
+            if checked[0]["op"] == "go" and state.get("pos"):
+                self.experience.visits.append(tuple(state["pos"]))
             if not following and self.focus_steps:
                 job.focus_revision = self.auto_revision
             if local_move:
@@ -1428,6 +1546,7 @@ class Service:
         self.recovery = None
         self.interrupt_jobs()
         self.goals.detach()
+        self.experience.clear()
         self.idle_scene = self.routine_miss = None
         self.checkpoint(state)
         # Keep only delivery identities, never the cancelled reply, prompt or plan.
@@ -1575,8 +1694,8 @@ class Service:
                             raise Refused("你指的不是木门。")
                         if step.pop("doorOnly", False) and not target["name"].endswith("_door"):
                             raise Refused("你指的不是门，请对准要拆的门。")
-                        if step["op"] == "enter" and not target["name"].endswith("_door"):
-                            raise Refused("你指的不是门，请指向入口。")
+                        if step["op"] in ("enter", "exit") and not target["name"].endswith("_door"):
+                            raise Refused("你指的不是门，请指向要通过的门。")
                         if step["op"] == "bedspawn" and not target["name"].endswith("_bed"):
                             raise Refused("你指的不是床，请指向床头或床尾。")
                         if step.get("item", target["name"]) != target["name"]:
@@ -2175,6 +2294,7 @@ class Service:
                         "战后恢复 · ",
                         "近战 ",
                         "采掘工具 ",
+                        "已合成 ",
                         "指定拆除 ",
                     )
                 )
@@ -2229,7 +2349,9 @@ class Service:
                 self.unconfirmed(job, "引擎未确认全部步骤", notify=not job.autonomous)
                 return
             ok, text, index = False, "引擎未确认全部步骤，请核对现场", len(job.actions) - 1
-        if ok and (job.goal_id or job.actions[index]["op"] in ("enter", "bedspawn")):
+        if ok and (
+            job.goal_id or job.actions[index]["op"] in ("enter", "exit", "organize", "bedspawn", "prospect")
+        ):
             if issue := unmet(job.actions[index], data, text):
                 if not job.goal_id:
                     self.unconfirmed(job, issue, notify=not job.autonomous)
@@ -2242,6 +2364,10 @@ class Service:
                 job.goal_id, ok, text, cancelled=bool(data.get("cancelled")), wood=wood
             )
         if job.autonomous:
+            if not ok and not data.get("cancelled"):
+                self.experience.failed(job.situation, job.actions[index], text)
+            elif ok:
+                self.routine_miss = None
             if ok and self.focus_steps and job.focus_revision == self.auto_revision:
                 target = self.focus_steps[0]
                 if target["op"] == "obtain":
@@ -2284,6 +2410,12 @@ class Service:
             detail = (
                 engine_detail(text, "" if ok else "引擎未提供可公开的原因") if step["op"] != "command" else ""
             )
+            if ok and step["op"] == "prospect":
+                proof = data["proof"]
+                detail = f"开矿道推进 {proof['steps']} 格，新增 {step['item']} ×{proof['gained']}"
+            if ok and step["op"] == "organize":
+                proof = data["proof"]
+                detail = f"已整理背包，腾出 {proof['gained']} 格，剩余空位 {proof['free']} 格"
             if detail:
                 summary += " · " + detail
         verified = ok and review is None
@@ -2910,7 +3042,10 @@ class Service:
                 is_stop(possible)
                 or possible in QUIET
                 or room_plan(possible)
-                or (self.cfg.transport == "forge" and (home_order(possible) or light_order(possible)))
+                or (
+                    self.cfg.transport == "forge"
+                    and (home_order(possible) or light_order(possible) or mining_order(possible))
+                )
             ):
                 with contextlib.suppress(Exception):
                     async with asyncio.timeout(0.7):
@@ -2921,7 +3056,10 @@ class Service:
             (
                 phrase in QUIET | {"聊起来", "继续聊天"}
                 or room_plan(phrase)
-                or (self.cfg.transport == "forge" and (home_order(phrase) or light_order(phrase)))
+                or (
+                    self.cfg.transport == "forge"
+                    and (home_order(phrase) or light_order(phrase) or mining_order(phrase))
+                )
             )
             and self.rooms.can_control(peer)
             and self.rooms.link(peer)

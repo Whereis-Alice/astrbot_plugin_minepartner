@@ -1,16 +1,16 @@
 # Forge 1.20.1 服务端伙伴试用指南
 
-适用版本为 Java 版 Minecraft 1.20.1 独立服、Forge 47.1.3 至 47.x、Java 17。示例模组版本为 0.1.3，配套插件为 v1.8.0-beta.3，编译基准为 Forge 47.4.6。整套模组的最低 Forge 版本还取决于其他 JAR。
+适用版本为 Java 版 Minecraft 1.20.1 独立服、Forge 47.1.3 至 47.x、Java 17。示例模组版本为 0.1.4，配套插件为 v1.8.0-beta.4，编译基准为 Forge 47.4.6。整套模组的最低 Forge 版本还取决于其他 JAR。
 
-**从 0.1.2 升级**　停服后将旧伙伴 JAR 移出 `mods/`，仅放入新版伙伴 JAR，保留所有配对文件和角色名。启动后可在游戏服控制台用 `minepartner status` 核对版本。替换 JAR 需要重启游戏服，`minepartner reload` 只重载配置。AstrBot 插件和电脑连接器无需重装。
+**从 0.1.2 或 0.1.3 升级**　先把 AstrBot 里的方块旅伴更新至 v1.8.0-beta.4。停服后将旧伙伴 JAR 移出 `mods/`，仅放入新版伙伴 JAR，保留所有配对文件和角色名。启动后可在游戏服控制台用 `minepartner status` 核对版本。替换 JAR 需要重启游戏服，`minepartner reload` 只重载配置。保留已有 Forge 电脑连接器。使用原版 Mineflayer 电脑连接器的其他档案需要同步更新原版连接器。
 
 ## 安装位置
 
 | 文件 | 放在哪里 | 用途 |
 | --- | --- | --- |
-| `minepartner-forge-1.20.1-0.1.3.jar` | 仅游戏服务端的 `mods/` | 在服内创建伙伴，保留普通生存机制 |
-| `astrbot_plugin_minepartner-v1.8.0-beta.3.zip` | AstrBot 插件管理页 | QQ、模型、待办、回执、日志和多服管理 |
-| `MinePartner-Forge-Connector-v1.8.0-beta.3.zip` | 选择电脑中转时解压在自己的电脑上 | 无需用户保持游戏客户端在线 |
+| `minepartner-forge-1.20.1-0.1.4.jar` | 仅游戏服务端的 `mods/` | 在服内创建伙伴，保留普通生存机制 |
+| `astrbot_plugin_minepartner-v1.8.0-beta.4.zip` | AstrBot 插件管理页 | QQ、模型、待办、回执、日志和多服管理 |
+| `MinePartner-Forge-Connector-v1.8.0-beta.4.zip` | 选择电脑中转时解压在自己的电脑上 | 无需用户保持游戏客户端在线 |
 | FTB Ultimine、FTB Library、Architectury API | 游戏服务端和玩家客户端，版本一致 | 玩家的按键连锁挖矿 |
 | Botania、Patchouli、Curios | 游戏服务端和玩家客户端，版本一致 | 植物魔法、手册和饰品系统 |
 | 神话植物学、LibX、植物魔法全能工具、精妙背包、精妙核心 | 游戏服务端和玩家客户端，版本一致 | 神话植物学需要 LibX，精妙背包需要精妙核心 |
@@ -35,6 +35,8 @@
 | `/minepartner spawn` | 角色进入玩家列表，普通生存模式，观察服内模型和服务端日志 |
 | `/minepartner test wave`、`/minepartner test follow` | 看向你、招手、跟随，试着走过木门并绕开墙体 |
 | `/minepartner test enter`、`/minepartner test enter target` | 自动找入口或按你准星指的门进屋 |
+| `/minepartner test exit`、`/minepartner test exit target` | 自己找出口，或从指定的门走到室外。观察门槛、拐角和屋檐下的路线 |
+| `/minepartner test organize` | 合并随身物品栏中可堆叠的同类物品，对照真实空位、装备和副手 |
 | `/minepartner test bedspawn`、`/minepartner test bedspawn target` | 让伙伴右键空床设置自己的重生点，后者只认准星指到的床 |
 | `/minepartner protect 16`、`/minepartner protection`、`/minepartner unprotect` | 服主站在需要保护的位置设置、查看或取消保护。服内试用无需连接 QQ |
 | `/minepartner test inventory`、`/minepartner test equipment` | 查看真实背包、主手、护具和已装备的 Curios 饰品 |
@@ -49,6 +51,7 @@
 | `/minepartner test obtain botania:livingrock 2` | 已放好的白雏菊、两个普通石头、合适镐子和自然空位可用于首次转化测试 |
 | `/minepartner test collect iron_ore 3` | 给合适的镐子，在露天矿脉旁验证按块计数，观察附近建筑、矿石和工具耐久 |
 | `/minepartner test obtain raw_iron 3` | 按背包内的粗铁总数补齐，已足量时直接停手 |
+| `/minepartner test prospect raw_iron 1` | 在主世界野外尝试开阶梯矿道，会改变地形。先在世界副本中验收，核对实际新增粗铁 |
 | `/minepartner stop` | 急停当前动作。下一次有效任务可恢复 |
 | `/minepartner dismiss` | 退出并保存角色。配对前先结束本服试用 |
 | `/minepartner reload` | 校验全部配置，仅更换或移除有变化的角色 |
@@ -101,10 +104,13 @@ config/minepartner-bots/
 
 选择「游戏服反向连接 WSS」。插件监听 AstrBot 主机 `127.0.0.1:28746/minepartner`，跨机器时通过有效 TLS 证书及支持 WebSocket 的反向代理对游戏服提供 `wss://你的域名/minepartner`。同机可用 `ws://127.0.0.1:28746/minepartner`。不要填写面板登录页。保存后填写入口，生成本服配对配置，单角色可保存在 `config/minepartner-forge.json`，多角色可分别存到上面的独立目录。服主执行 `minepartner reload`。游戏服可访问该入口时才适用此线路。
 
-## 进屋、找床与重生点
+## 进出屋、跟跑和用床
 
 | 对伙伴说 | 对应操作 | 怎样确认 |
 | --- | --- | --- |
+| 跑过来、快跟上我 | `come me`、`follow me` | 靠近后停下或持续同行。平坦直路会自动疾跑 |
+| 走出去、从我指的这扇门出去 | `exit`、`exit target` | 先过门，走出屋檐，核验室外落点。未指定门时也会考虑其他可达出口 |
+| 跟我出门，然后整理背包 | `exit me -> organize` | 等双方都在室外再合并，报告新腾出的格数和剩余空位 |
 | 进屋 | `enter` | 看门或门洞两侧的落脚点、屋顶和通道，走到室内才完成 |
 | 从我指的这扇门进去 | `enter target` | 准星锁定门，上下两半都可。目标变化时停下 |
 | 跟我进屋 | `follow me` | 持续跟随。隔门或隔墙时即使在通常跟随距离内，也会继续寻找过门路线 |
@@ -117,6 +123,26 @@ config/minepartner-bots/
 重生点属于伙伴自己。Forge 检查当前维度是否允许使用床，核对床的两半、占用、重生维度和实际重生位置。床被破坏或周围没有可重生空间仍会影响以后的重生。直接下令和待办都需要引擎确认，没收到确认时可以通过 `/mp 回执` 查看记录。
 
 入口判断依据附近已加载地形，复杂楼层、无顶庭院、长屋檐和模组机关可能无法识别。木门按需打开，Forge 也会尝试跳上高一格的门槛。关着的铁门需先用机关打开。进屋不会拆墙开洞。多伙伴时，`!mp @Nova，进屋` 和 `/mpmsg Nova，进屋` 都只交给 Nova。
+
+### 何时会跑
+
+赶路时根据接下来两步的方向、落脚面和周边危险决定是否疾跑。饱食度需大于 6，台阶、门槛、冰面、靠近断崖、转弯、进食和停靠时会减速。没有强行改坐标或移动速度。可在平地拉开二三十格后说「跑过来」，在「营地」观察「疾跑中」。普通跟随也适用。短距离、连接延迟和管理页的刷新间隔可能让短暂疾跑不易看见。
+
+「有屋顶」是头顶遮挡提示。出屋还要找到连续、能站稳的室外地面。窄天窗下的一块亮地不算出屋。四面封闭、需要红石机关或门外没有安全落点时，会报告未找到出口。可先打开机关或指着明确的门再叫伙伴出去。
+
+### 找矿、采矿和开矿道
+
+| 说法 | 目标 | 验收依据 |
+| --- | --- | --- |
+| 找铁矿 | `seek iron_ore` | 尝试换位置观察并走近目标 |
+| 去挖铁 | `obtain raw_iron 1 new` | 这次新增一块粗铁，已有库存不算 |
+| 挖八块铁矿石 | `collect iron_ore 8` | 实际挖掉八块普通或深层铁矿石 |
+| 备齐三块粗铁 | `obtain raw_iron 3` | 背包合计达到三块即可 |
+| 往地下挖，找铁 | `prospect raw_iron 1` | 开采到目标矿石，并核实新增的掉落物 |
+
+开矿道会改变地形，需要单独明确下令。可找铁、铜、金、煤、红石、青金石或钻石。先找可见矿，再尝试选取远离建筑的入口，按一格一步下降，给返程跳跃留出空间。接近目标高度后转为平挖。遇见其他矿脉会保留，并尝试换方向。会复查支撑、流体、落砂、地面上的生物、工具、背包、领地和家园。矿道与掉落物受世界生成、模组、装备、行动距离、时长与方块预算影响，不能保证挖到或自动返回。保留了来路也要注意落沙和新出现的危险。
+
+「整理背包」合并随身物品栏中能安全合堆的物品，保留装备、副手和手持物品。不会向外丢物品、打开私人箱子或改动精妙背包内的物资。已堆满或数据不同的物品不能合并，整理后可能仍需自行腾位。
 
 ## 新增模组的玩法
 
@@ -164,7 +190,7 @@ QQ 使用已绑定且可控制的会话，点名或唤醒伙伴后说上述短�
 | 服端报缺少依赖或版本过低 | 核对 Minecraft 1.20.1、Java 17 和 Forge 小版本。FTB Library 2001.2.13 要求 Forge 47.3 以上含 47.3。若整服为 47.1.3 至 47.2.x，可在两端用 2001.2.11 替换，不要同时放两个版本 |
 | 查不到精妙背包 | 确认本服已加载精妙背包与精妙核心，包在伙伴身上。新制背包可能未初始化。已链接、接口无法核验、容量超过 512 格的包会说明原因。Curios 只检查前 64 个穿戴位 |
 | 角色没有出现 | 先看 `minepartner status` 和 `logs/latest.log` 的 MinePartner 行。核对同名在线角色、白名单、封禁、人数、角色模式和服端强制客户端要求 |
-| 显示「伙伴需要普通玩家身份」 | 旧版伙伴拦截了 OP。停服换成 0.1.3 后重新启动，检查游戏服实际加载的版本。无需撤销 OP、修改游戏名或重新配对 |
+| 显示「伙伴需要普通玩家身份」 | 旧版伙伴拦截了 OP。停服换成 0.1.4 后重新启动，检查游戏服实际加载的版本。无需撤销 OP、修改游戏名或重新配对 |
 | 电脑提示未接通 | 先看卡在 AstrBot 通道还是游戏通道。前者检查 SSH 主机信任、回环监听和配对文件。后者检查游戏服控制台、伙伴版本、档案和游戏端口是否允许 TLS 透传 |
 | 用反向连接仍未接通 | 确认当前档案、WSS 地址、TLS、反代路径、WebSocket Upgrade、长连接超时、游戏服的出站访问权限以及配置是否完整，修改后执行 `minepartner reload` |
 | 已配对却没入服 | 先退出本地试用，再点「加入游戏」。若首次配置前已开启自动连接且按钮变灰，先在营地取消连接 |
@@ -173,6 +199,6 @@ QQ 使用已绑定且可控制的会话，点名或唤醒伙伴后说上述短�
 
 ## 离线检查和构建
 
-在项目根目录保留 `engine/blueprints.json` 与 `LICENSE`，进入 `forge/`，使用 JDK 17 和 Gradle 8.8 执行 `gradle clean build`。首次需要获取 ForgeGradle、Minecraft 映射与依赖。目标为 `build/libs/minepartner-forge-1.20.1-0.1.3.jar`，已配置 `reobfJar`。根目录可运行 `python tools/package.py --out dist --forge` 生成配套插件、模组和来源包。
+在项目根目录保留 `engine/blueprints.json` 与 `LICENSE`，进入 `forge/`，使用 JDK 17 和 Gradle 8.8 执行 `gradle clean build`。首次需要获取 ForgeGradle、Minecraft 映射与依赖。目标为 `build/libs/minepartner-forge-1.20.1-0.1.4.jar`，已配置 `reobfJar`。根目录可运行 `python tools/package.py --out dist --forge` 生成配套插件、模组和来源包。
 
 设置 `MINEPARTNER_MODS` 为实际 JAR 目录后执行 `python -m unittest discover -s tests -p "test_forge*.py"`。Java 回环测试还需要把构建后的 JAR、Gson 2.10、Netty 4.1.82.Final 组件和 `forge/build/classes/java/test` 放入 `MINEPARTNER_FORGE_CLASSPATH`。可用 `MINEPARTNER_FORGE_CONNECTOR` 指向解压的 Forge 电脑连接器，`MINEPARTNER_LONG_LINK=1` 验证空闲心跳。测试只使用离线文件或本机回环模拟，不能替代在目标服验证实际走路、掉落物、换肤和第三方行为。

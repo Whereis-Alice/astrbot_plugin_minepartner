@@ -63,6 +63,40 @@ final class Terrain {
 
     boolean stand(BlockPos pos) { return floor(pos.below()) && clear(pos) && clear(pos.above()); }
 
+    // Path nodes represent the air cell above the support, even on 15/16 paths
+    // and bottom slabs. Never use this looser test to justify placing a block.
+    boolean footing(BlockPos below) {
+        if (floor(below)) return true;
+        var s = state(below);
+        return !hazard(s) && (s.is(Blocks.DIRT_PATH) || s.is(Blocks.FARMLAND)
+                || s.is(BlockTags.SLABS) || s.is(BlockTags.STAIRS));
+    }
+
+    boolean feetClear(BlockPos pos) {
+        if (clear(pos)) return true;
+        var s = state(pos);
+        if (hazard(s)) return false;
+        double height = s.getCollisionShape(level, pos).max(Direction.Axis.Y);
+        return (s.is(BlockTags.WOOL_CARPETS) || s.is(Blocks.SNOW)) && height <= .1875;
+    }
+
+    boolean walkable(BlockPos pos) {
+        return feetClear(pos) && clear(pos.above()) && footing(pos.below());
+    }
+
+    BlockPos feet(net.minecraft.world.entity.Entity entity) {
+        BlockPos at = entity.blockPosition();
+        return !feetClear(at) && footing(at) && entity.getY() - at.getY() >= .49 ? at.above() : at;
+    }
+
+    double surface(BlockPos pos) {
+        var low = state(pos).getCollisionShape(level, pos);
+        if (!low.isEmpty() && feetClear(pos)) return pos.getY() + low.max(Direction.Axis.Y);
+        var ground = pos.below();
+        var shape = state(ground).getCollisionShape(level, ground);
+        return shape.isEmpty() ? pos.getY() : ground.getY() + shape.max(Direction.Axis.Y);
+    }
+
     boolean feature(BlockPos p) {
         BlockState s = state(p);
         if (s.isAir()) return false;

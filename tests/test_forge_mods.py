@@ -216,7 +216,7 @@ class ForgeModsTest(unittest.TestCase):
 
     def test_reobfuscated_jar(self):
         root = Path(__file__).resolve().parents[1]
-        path = root / "forge/build/libs/minepartner-forge-1.20.1-0.1.3.jar"
+        path = root / "forge/build/libs/minepartner-forge-1.20.1-0.1.4.jar"
         with zipfile.ZipFile(path) as jar:
             self.assertIsNone(jar.testzip())
             self.assertEqual(
@@ -226,8 +226,8 @@ class ForgeModsTest(unittest.TestCase):
             meta = tomllib.loads(jar.read("META-INF/mods.toml").decode())
             self.assertEqual(meta["mods"][0]["displayTest"], "IGNORE_ALL_VERSION")
             self.assertEqual(meta["mods"][0]["modId"], "minepartner")
-            self.assertEqual(meta["mods"][0]["version"], "0.1.3")
-            self.assertIn(b"0.1.3", jar.read("org/minepartner/forge/Session.class"))
+            self.assertEqual(meta["mods"][0]["version"], "0.1.4")
+            self.assertIn(b"0.1.4", jar.read("org/minepartner/forge/Session.class"))
             for name in jar.namelist():
                 if name.endswith("/") or name in {
                     "META-INF/MANIFEST.MF",

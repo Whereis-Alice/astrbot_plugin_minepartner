@@ -32,7 +32,7 @@ const replies = {
   visitor: '公屏点名只按访客聊天，关掉访客聊天后公屏不回复。想安排任务，请用 /msg 游戏名 跟着我。'
 }
 const options = { off: '关闭', follow: '跟随世界树设定和模型', context: '只用设定，保留模型分工', assist: '智能同行', survival: '自由生存', whitelist: '白名单', blacklist: '黑名单', quiet: '安静', natural: '自然', lively: '活跃', local: '本地引擎 · AstrBot 主机', connector: '内网连接器 · 电脑', forge: 'Forge 1.20.1 · 服务端伙伴', offline: '离线账号', microsoft: '微软正版账号', tiny: '极小', short: '较小', normal: '普通' }
-const labels = { enter: '进屋', bedspawn: '设置重生点', seek: '寻找目标', door: '安装门', hunt: '狩猎', nearby: '在身边', clear: '清理敌怪', retreat: '撤退', disengage: '脱战', revisit: '重访地点', contents: '查看箱子', store: '存入', take: '取出', smelt: '烧炼', jump: '跳跃', wait: '等待', face: '注视', pickup: '拾取', ride: '乘坐', dismount: '下车', wake: '起床', use: '使用物品', activate: '使用开关', interact: '交互', command: '发送指令', gear: '整备', equip: '装备', follow: '跟随', guard: '护卫', attack: '战斗', collect: '采集', place: '放置', go: '移动', build: '建造', design: '定制施工', give: '交付', craft: '合成', make: '连锁合成', prepare: '备料', eat: '进食', sleep: '睡眠', dig: '挖掘', come: '靠近', wave: '挥手', dance: '跳舞', fish: '钓鱼', look: '看向', tend: '农作' }
+const labels = { prospect: '开矿道找矿', exit: '出屋', organize: '整理背包', obtain: '备齐物品', enter: '进屋', bedspawn: '设置重生点', seek: '寻找目标', door: '安装门', hunt: '狩猎', nearby: '在身边', clear: '清理敌怪', retreat: '撤退', disengage: '脱战', revisit: '重访地点', contents: '查看箱子', store: '存入', take: '取出', smelt: '烧炼', jump: '跳跃', wait: '等待', face: '注视', pickup: '拾取', ride: '乘坐', dismount: '下车', wake: '起床', use: '使用物品', activate: '使用开关', interact: '交互', command: '发送指令', gear: '整备', equip: '装备', follow: '跟随', guard: '护卫', attack: '战斗', collect: '采集', place: '放置', go: '移动', build: '建造', design: '定制施工', give: '交付', craft: '合成', make: '连锁合成', prepare: '备料', eat: '进食', sleep: '睡眠', dig: '挖掘', come: '靠近', wave: '挥手', dance: '跳舞', fish: '钓鱼', look: '看向', tend: '农作' }
 const blueprints = { cabin: '林间小屋', pavilion: '观景亭', camp: '营地', bridge: '木桥', tower: '瞭望塔', wall: '城墙' }
 labels.obtain = '备齐物资'
 labels.supply = '自动备齐建材'
@@ -467,6 +467,9 @@ function renderRuntime () {
     if (state.connector) {
       const mods = state.state?.forge || {}
       root.append(line('可执行动作', String(state.forge_actions?.length || 0) + ' 项'))
+      if (!state.forge_actions?.includes('exit')) {
+        root.append(el('p', '出屋、疾跑、整理背包和开矿道需要 Forge 伙伴 0.1.4 或以上。停服替换伙伴 JAR，原配对和 Forge 电脑连接器可沿用。', 'forgeNote'))
+      }
       const home = state.state?.home_protected
       if (typeof home === 'boolean') {
         root.append(line('伙伴当前位置', home ? '家园保护范围内' : '范围外 · 自动识别建筑'))
@@ -490,6 +493,12 @@ function renderRuntime () {
         if (state.forge_actions?.includes('enter') && state.forge_actions.includes('bedspawn')) {
           details.append(el('p', '对我说「进屋」「跟着我进屋，然后找张床设重生点」。想指定床时，指着它说「用这张床设重生点」。'))
           details.append(el('p', '同服有多个伙伴时，游戏内私信用 /mpmsg ' + config.settings.username + ' 跟着我，公屏用 !mp @' + config.settings.username + ' 进屋。'))
+        }
+        if (state.forge_actions?.includes('exit')) {
+          details.append(el('p', '说「跑过来」「快跟上我」「从我指的这扇门出去」。走直路会自动疾跑，临近门槛会减速。整理背包只合并同类物品。'))
+        }
+        if (state.forge_actions?.includes('prospect')) {
+          details.append(el('p', '「去挖铁」会找矿收集粗铁。「往地下挖，找铁」才会开阶梯矿道，遇到危险或保护区域会换方向或停下。'))
         }
         if (mods.dynamiclights) details.append(el('p', '说「副手拿火把」可以腾出主手挖矿或战斗。「收起副手火把」会把火把放回背包。副手已有物品时会保留原物。'))
         if (mods.sophisticatedbackpacks) details.append(el('p', config.settings.allow_storage
@@ -548,6 +557,9 @@ function renderRuntime () {
       root.append(el('p', hint))
     } else if (state.smart_work === false) {
       hint = '请将电脑连接器更新至 v1.7.0 或以上，以启用物品核对和新版建筑识别。'
+      root.append(el('p', hint))
+    } else if (state.mobility_capable === false) {
+      hint = '出屋、疾跑和整理背包需要原版电脑连接器 v1.8.0-beta.4 或以上。'
       root.append(el('p', hint))
     } else root.append(line('自动备料与物品核对', '支持'))
   }
@@ -733,13 +745,29 @@ function render () {
   $('panic').disabled = !online && !state.thinking
   $('login').hidden = !state.login?.code
   $('login').querySelector('code').textContent = state.login?.code || ''
-  $('place').textContent = online ? [b.dimension, b.ping != null ? b.ping + ' ms' : ''].filter(Boolean).join(' · ') : '等待加入游戏'
+  $('place').textContent = online ? [b.dimension, b.indoors === true ? '有屋顶' : '', b.sprinting ? '疾跑中' : '', b.ping != null ? b.ping + ' ms' : ''].filter(Boolean).join(' · ') : '等待加入游戏'
   $('stats').replaceChildren(stat('生命值', 'heart', online ? Math.round(b.hp) + ' / 20' : '—'), stat('饱食度', 'food', online ? b.food + ' / 20' : '—'), stat('坐标 XYZ', 'pin', b.pos?.join('  ') || '—'))
   const task = b.reflex || (b.suspended ? '急停中' : labels[action.op] || action.op || (b.escort ? labels[b.escort.mode] + ' ' + b.escort.player + (b.escort.lost ? ' · 等待队友' : b.escort.searching ? ' · 返回最后见面处' : '') : state.thinking ? '规划中' : '待命'))
   $('task').replaceChildren(div('row between', el('b', online ? (action.autonomous ? '自主行动　' : '当前行动　') + task : '暂无进行中的行动'), el('small', action.progress ? action.progress.done + ' / ' + action.progress.total : b.danger ? '附近 · ' + b.danger : online ? '在线玩家 ' + (b.player_count ?? b.players?.length ?? 0) : '离线')))
   if (action.progress) $('task').append(progress(action.progress.done, action.progress.total, '任务进度'))
-  for (const item of document.querySelectorAll('#quick button,#action input,#action button')) item.disabled = !online
-  $('hand').textContent = b.hand ? '手持 · ' + b.hand : ''
+  if (action.op === 'prospect' && Number.isInteger(action.progress?.advanced)) {
+    const { advanced, y, mined } = action.progress
+    $('task').append(el('small', '矿道推进 ' + advanced + ' 格 · 当前高度 ' + y + ' · 已开采 ' + mined + ' 块矿石'))
+  }
+  for (const item of document.querySelectorAll('#action input,#action button')) item.disabled = !online
+  for (const item of document.querySelectorAll('#quick button')) {
+    const op = item.dataset.op
+    let hint = ''
+    if (online && cfg.transport === 'forge' && op !== 'stay' && !state.forge_actions?.includes(op)) {
+      hint = '当前伙伴未提供此动作，请在服务器页检查伙伴 JAR 版本。'
+    } else if (online && cfg.transport === 'connector' &&
+      ((op === 'enter' && !state.rooms_capable) || (['exit', 'organize'].includes(op) && !state.mobility_capable))) {
+      hint = '请更新原版电脑连接器至 v1.8.0-beta.4 或以上。'
+    }
+    item.disabled = !online || Boolean(hint)
+    item.title = hint
+  }
+  $('hand').textContent = [Number.isInteger(b.freeSlots) ? '空位 ' + b.freeSlots + ' 格' : '', b.hand ? '手持 · ' + b.hand : ''].filter(Boolean).join('　')
   const stacks = Object.entries(b.inventory || {}).map(([name, qty]) => div('chip', materials[name]?.[0] || name, el('b', '×' + qty)))
   $('inventory').replaceChildren(...(stacks.length ? stacks : [blank(online ? '背包是空的。' : '进入世界后可查看随身物品。')]))
   const joined = state.rooms.filter(r => r.enabled)
@@ -941,8 +969,10 @@ async function init () {
   $('addProfile').onclick = async () => {
     if (await discardDraft()) editProfile('', { host: '', port: 25565, version: '', legacy_chat: false, paper_channel: false })
   }
-  for (const [op, name] of Object.entries({ stay: '原地待命', eat: '吃饭', gear: '整备', pickup: '拾取', sleep: '睡觉', dance: '跳舞' })) {
-    $('quick').append(btn(name, () => control('action', { action: op })))
+  for (const [op, name] of Object.entries({ stay: '原地待命', eat: '吃饭', gear: '整备', pickup: '拾取', enter: '进屋', exit: '出屋', organize: '整理背包', sleep: '睡觉', dance: '跳舞' })) {
+    const button = btn(name, () => control('action', { action: op }))
+    button.dataset.op = op
+    $('quick').append(button)
   }
   $('action').onsubmit = async e => {
     e.preventDefault()

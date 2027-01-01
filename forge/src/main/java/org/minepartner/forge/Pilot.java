@@ -56,7 +56,8 @@ final class Pilot {
 
     static final class Escort {
         final String player, uuid, mode;
-        int missing;
+        int missing, retryAt, attempts;
+        BlockPos blockedAt;
         Escort(ServerPlayer other, String mode) {
             this.player = other.getGameProfile().getName();
             this.uuid = Survey.uuid(other);
@@ -159,7 +160,8 @@ final class Pilot {
         List<String> players = players();
         var companion = friend();
         JsonObject following = escort == null ? null : obj("mode", escort.mode, "player", escort.player,
-                "uuid", escort.uuid, "near", near(companion), "lost", escort.missing > 0, "searching", false);
+                "uuid", escort.uuid, "near", near(companion), "lost", escort.missing > 0,
+                "searching", escort.retryAt > player.tickCount);
         JsonObject task = null;
         if (job != null) {
             task = obj("id", job.id, "op", str(job.step(), "op"), "autonomous", job.autonomous,
@@ -171,8 +173,9 @@ final class Pilot {
                 "dimension", shortId(world.level.dimension().location()), "hp", player.getHealth(),
                 "food", player.getFoodData().getFoodLevel(), "oxygen", Math.max(0, player.getAirSupply() / 15),
                 "time", world.level.isDay() ? "白天" : "夜晚", "rain", world.level.isRaining(),
-                "sleeping", player.isSleeping(), "riding", player.isPassenger(),
-                "players", players, "player_count", players.size(), "inventory", gear.stock(),
+                "sleeping", player.isSleeping(), "riding", player.isPassenger(), "sprinting", player.isSprinting(),
+                "indoors", Shelter.indoors(world, world.feet(player)),
+                "players", players, "player_count", players.size(), "inventory", gear.stock(), "freeSlots", gear.freeSlots(),
                 "hand", id(player.getMainHandItem()), "suspended", suspended, "escort", following,
                 "reflex", reflex, "danger", danger == null || !danger.isAlive() ? "" : id(danger), "task", task,
                 "home_protected", world.history.atHome(player.blockPosition()), "forge", catalog.info);
@@ -201,7 +204,7 @@ final class Pilot {
         }
         require(!player.isSleeping() || op.equals("wake"), "角色正在睡觉");
         cancel("被新任务接替", !next.autonomous && (yes(args, "handover") ||
-                Set.of("go", "come", "follow", "guard", "sleep", "bedspawn", "enter", "seek", "revisit", "retreat").contains(op)));
+                Set.of("go", "come", "follow", "guard", "sleep", "bedspawn", "enter", "exit", "seek", "revisit", "retreat").contains(op)));
         job = next;
         suspended = false;
         state();
@@ -256,27 +259,49 @@ final class Pilot {
         if (other == null || !other.isAlive() || player.distanceToSqr(other) > (double)rules.range * rules.range) {
             nav.clear();
             if (escort.missing++ == 0) notice("跟随目标暂时不可见，原地等候");
-            if (escort.missing > (long)rules.memory * 20) {
+            if (rules.memory > 0 && escort.missing > (long)rules.memory * 20) {
                 escort = null;
                 notice("等待超时，结束跟随");
             }
             return;
         }
         escort.missing = 0;
+        var target = world.feet(other);
+        if (escort.retryAt > player.tickCount && target.equals(escort.blockedAt)) return;
         var crossing = Shelter.separation(world, player, other);
-        if (crossing != Shelter.Separation.NONE)
-            nav.go(other.blockPosition(), 0, crossing == Shelter.Separation.OBSTACLE);
-        else if (player.distanceToSqr(other) > Math.pow(rules.distance + 0.5, 2))
-            nav.go(other.blockPosition(), rules.distance, true);
-        else {
-            nav.clear();
+        try {
+            if (crossing != Shelter.Separation.NONE)
+                nav.toward(other, crossing);
+            else if (player.distanceToSqr(other) > Math.pow(rules.distance + 0.5, 2))
+                nav.go(target, rules.distance, true);
+            else {
+                nav.clear();
+                hands.abort();
+                hands.look(other.getEyePosition());
+            }
+            if (player.zza > 0 || near(other)) {
+                escort.attempts = 0;
+                escort.retryAt = 0;
+            }
+        } catch (Refused blocked) {
+            // Retain recently refused doors. Avoid starting a full route on every
+            // tick while the player is stationary behind a locked entrance.
             hands.abort();
-            hands.look(other.getEyePosition());
+            nav.retry();
+            escort.blockedAt = target.immutable();
+            escort.retryAt = player.tickCount + Math.min(100, 15 * ++escort.attempts);
+            if (escort.attempts == 1 || escort.attempts % 12 == 0)
+                notice(blocked.getMessage() + "，会继续尝试跟上");
         }
     }
 
     void tick() {
         nav.idle();
+        try { decide(); }
+        finally { nav.applyStride(); }
+    }
+
+    private void decide() {
         if (suspended || player.isRemoved() || !player.isAlive() || player.gameMode.getGameModeForPlayer() != GameType.SURVIVAL) return;
         survey.tick();
         ServerPlayer other = friend();
@@ -286,19 +311,27 @@ final class Pilot {
         if (danger != null && (danger.level() != player.level() || player.distanceToSqr(danger) > 100)) danger = null;
         boolean explicitFight = op.equals("attack") || op.equals("clear") || op.equals("retreat");
         reflex = "";
-        if (player.isUsingItem() && !op.equals("eat") && !op.equals("use")) { reflex = "进食"; return; }
         try {
             if (!explicitFight && (rules.defend || (escort != null && escort.mode.equals("guard")))
                     && danger != null && danger.isAlive() && player.hasLineOfSight(danger)) {
                 if (job != null) cancel("遇到危险，已中断任务并避险", false);
                 if (danger == null) return;
+                if (player.isUsingItem()) player.stopUsingItem();
                 hands.abort();
                 reflex = "自卫";
                 combat.defend(danger);
                 return;
             }
-            if (rules.eat && player.getFoodData().getFoodLevel() <= 14 && player.tickCount >= nextEat
-                    && job == null && !player.isUsingItem()) {
+            if (player.isUsingItem() && !op.equals("eat") && !op.equals("use")) { reflex = "进食"; return; }
+            boolean travelling = job != null && switch (op) {
+                case "go", "come", "enter", "exit", "seek", "revisit" -> player.onGround()
+                        && world.walkable(world.feet(player)) && !hands.busy();
+                default -> false;
+            };
+            if (rules.eat && (player.getFoodData().getFoodLevel() <= 14 ||
+                    (player.getHealth() < player.getMaxHealth() && player.getFoodData().getFoodLevel() < 18))
+                    && player.tickCount >= nextEat
+                    && (job == null || travelling) && !player.isUsingItem() && !hands.busy()) {
                 nextEat = player.tickCount + 60;
                 if (gear.eat()) { reflex = "进食"; return; }
             }

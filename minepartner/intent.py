@@ -12,6 +12,7 @@ from .settings import ITEM, NAME, Refused, Settings
 PLAYER = {"follow", "guard", "come", "give", "look", "wave"}
 ITEMS = {
     "obtain",
+    "prospect",
     "seek",
     "revisit",
     "collect",
@@ -25,7 +26,7 @@ ITEMS = {
     "place",
     "use",
 }
-COUNT = {"collect", "craft", "make", "obtain", "give", "smelt", "store", "take"}
+COUNT = {"collect", "prospect", "craft", "make", "obtain", "give", "smelt", "store", "take"}
 POINT = {"face", "go", "place", "dig", "activate", "build", "design"}
 SIMPLE = {
     "jump",
@@ -36,6 +37,8 @@ SIMPLE = {
     "sleep",
     "bedspawn",
     "enter",
+    "exit",
+    "organize",
     "attack",
     "retreat",
     "eat",
@@ -299,6 +302,7 @@ MATERIAL = {
     "箱子": "chest",
     "木棍": "stick",
     "小麦": "wheat",
+    "甜浆果": "sweet_berries",
     "苹果": "apple",
     "玻璃": "glass",
     "木镐": "wooden_pickaxe",
@@ -572,7 +576,7 @@ def _flatten_step(value: dict, index: int) -> dict:
         if not _OP_KEYS.intersection(step) and "name" not in step:
             raise Refused(f"第 {index} 步缺少动作名 op，整组未执行。")
         step.update(params)
-    if {"uuid", "admin", "actions", "autonomous", "handover", "ordered"}.intersection(step):
+    if {"uuid", "admin", "actions", "autonomous", "handover", "ordered", "tunnel"}.intersection(step):
         raise Refused(f"第 {index} 步含有内部控制字段，整组未执行。")
     return step
 
@@ -612,7 +616,7 @@ def model_actions(data: dict) -> list[dict]:
                 destination = "player"
             elif op in {"attack", "clear", "hunt"}:
                 destination = "mob"
-            elif op in POINT or op in ("enter", "bedspawn"):
+            elif op in POINT or op in ("enter", "exit", "bedspawn"):
                 destination = "pos"
             elif op in ITEMS:
                 destination = "item"
@@ -622,7 +626,7 @@ def model_actions(data: dict) -> list[dict]:
                 raise Refused(f"第 {index} 步的目标冲突，整组未执行。")
             step[destination] = step.pop("target")
         if (
-            (op in PLAYER or op == "enter")
+            (op in PLAYER or op in ("enter", "exit"))
             and "player" in step
             and (not isinstance(step["player"], str) or not step["player"].strip())
         ):
@@ -656,7 +660,7 @@ def _validate_step(
         raise Refused("切换自主模式需要单独提出。")
     if op in {"stop", "stay", "command"} and size > 1:
         raise Refused("停止、待命或管理指令需要单独执行。")
-    if op in ("collect", "dig", "tend") and not cfg.allow_dig:
+    if op in ("collect", "prospect", "dig", "tend") and not cfg.allow_dig:
         raise Refused("已关闭采掘。")
     if op in ("build", "design", "place", "tend", "prepare", "supply", "door") and not cfg.allow_build:
         raise Refused("已关闭建造。")
@@ -683,9 +687,9 @@ def _validate_step(
         if mob not in HOSTILES and not (cfg.transport == "forge" and ":" in mob):
             raise Refused("只能选择支持的敌怪。监守者请保持距离。")
         step["mob"] = mob
-    if op in PLAYER or (op == "enter" and "player" in a):
-        if op == "enter" and (a.get("pos") is not None or not a.get("player")):
-            raise Refused("请指定要跟进屋的玩家，或单独指向入口。")
+    if op in PLAYER or (op in ("enter", "exit") and "player" in a):
+        if op in ("enter", "exit") and (a.get("pos") is not None or not a.get("player")):
+            raise Refused("请指定要跟随的玩家，或单独指向门。")
         p = a.get("player") or "me"
         p = me if p in ("me", "我", "self") else p
         if not isinstance(p, str) or not NAME.fullmatch(p):
@@ -703,6 +707,11 @@ def _validate_step(
         step["hand"] = a["hand"]
     if op in COUNT:
         step["count"] = integer(a.get("count", 1), 1, 64 if op == "smelt" else 999999999)
+    if op == "prospect":
+        if cfg.transport != "forge":
+            raise Refused("开矿道需要 Forge 服务端伙伴。普通采矿可以用 collect。")
+        if step["item"] not in PROSPECT.values() or step["count"] > cfg.max_blocks:
+            raise Refused("请指定可开矿道寻找的矿物，数量不能超过本次方块预算。")
     if "select" in a:
         if (
             op not in ("give", "store", "take")
@@ -724,7 +733,7 @@ def _validate_step(
             step["item"] = name
         if a.get("pos") is not None:
             step["pos"] = position(a["pos"], cfg, state)
-    if op in ("enter", "bedspawn") and a.get("pos") is not None:
+    if op in ("enter", "exit", "bedspawn") and a.get("pos") is not None:
         if a["pos"] == "target":
             if not me:
                 raise Refused("请先绑定角色再指向床或门。")
@@ -997,20 +1006,25 @@ def _without_sleep(text: str) -> str:
 
 
 def check_work_request(text: str, steps: list[dict]) -> None:
+    if any(step["op"] == "prospect" for step in steps) and steps != [prospect_order(text)]:
+        raise Refused("开矿道需要明确指定下挖和目标矿物，如「往地下挖，找铁」。")
     room_text = text.strip().rstrip("。！!~～")
     if steps and all(a["op"] == "bedspawn" for a in steps):
         room_text = _without_sleep(room_text)
     if any(
-        step["op"] in {"enter", "bedspawn"}
-        or (step["op"] in {"follow", "sleep", "activate"} and re.search(r"进屋|进房|床|重生点|复活点", text))
+        step["op"] in {"enter", "exit", "bedspawn", "organize"}
+        or (
+            step["op"] in {"follow", "sleep", "activate"}
+            and re.search(r"进屋|进房|出屋|出门|出房|出去|出来|床|重生点|复活点", text)
+        )
         for step in steps
     ) and re.search(
-        r"如果|假如|怎么(?:进|设|改)|如何|能不能做到|会不会|能否|是否|(?:能|会|可以).{0,24}吗[？?]?$"
+        r"如果|假如|怎么(?:进|出|设|改|跑|整理)|如何|能不能做到|会不会|能否|是否|(?:能|会|可以).{0,24}吗[？?]?$"
         r"|(?:别|不要|不用|无需|不必|不需要|不许|先不|暂不|没叫你|没让你)(?:再|现在|马上|急着|去|跟着我|跟我|帮我|给我)*"
-        r"(?:动|进|走进|跟|点床|点这张床|右键|设|改|重置|重设|重新|碰床|睡|找床|用床|用这张床)",
+        r"(?:动|进|走进|走出|出|跑|快跑|整理|清理|收拾|跟|点床|点这张床|右键|设|改|重置|重设|重新|碰床|睡|找床|用床|用这张床)",
         room_text,
     ):
-        raise Refused("听起来是在询问或取消进屋、设重生点，暂不执行。")
+        raise Refused("听起来是在询问或取消操作，暂不执行。")
     installing = any(
         a["op"] == "door" or (a["op"] == "place" and a.get("item", "").endswith("_door")) for a in steps
     )
@@ -1095,6 +1109,9 @@ def scope_sites(steps: list[dict], sites: list[list[int]] | None = None) -> None
 def scope_edits(text: str, steps: list[dict]) -> None:
     """Derive work orders from the actual player's message, never from tool arguments."""
     check_work_request(text, steps)
+    if any(step["op"] == "prospect" for step in steps):
+        steps[0]["tunnel"] = True
+        return
     sites = [list(map(int, xyz)) for xyz in re.findall(_COORD, text)]
     species = {TIMBER[k] for k in _TIMBER_WORD.findall(text)}
     scope_transfers(text, steps)
@@ -1341,9 +1358,60 @@ def amount(token: str | None) -> int:
 _AMOUNT = r"(\d{1,9}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])?"
 _UNIT = r"(?:个|把|本|根|块|张|扇|支|份|颗|件|双|枚|锭|朵|片)?"
 
+PROSPECT = {
+    "铁": "raw_iron",
+    "铜": "raw_copper",
+    "金": "raw_gold",
+    "煤": "coal",
+    "煤炭": "coal",
+    "钻石": "diamond",
+    "红石": "redstone",
+    "青金石": "lapis_lazuli",
+}
+
+
+def prospect_order(text: str) -> dict | None:
+    """A mining tunnel changes the terrain. Bind the whole request, mineral and quantity."""
+    text = text.strip().rstrip("。！!~～").strip()
+    if _PASSIVE.search(text) or re.search(r"[吗么嘛？?]|不想|待办|之后再|等会", text):
+        return None
+    if m := re.fullmatch(r"prospect\s+([a-z_]+)(?:\s+(\d{1,9}))?", text):
+        if m[1] in PROSPECT.values() and (not m[2] or int(m[2]) > 0):
+            return {"op": "prospect", "item": m[1], "count": amount(m[2])}
+        return None
+    if m := re.fullmatch(
+        r"(?:请你?|麻烦你?)?(?:你|帮我|给我)?(?:自己|去)?"
+        r"(?:(?:往|向|朝)(?:地下|下方|下|地底)(?:斜着|斜|按阶梯)?挖(?:下去)?(?:一条)?(?:矿道|矿洞|阶梯)?"
+        r"|(?:开|挖|打)(?:一?条|一?个|一座)?(?:下行|阶梯|斜向下的?)?(?:矿道|矿洞))"
+        rf"[，,、\s]*(?:去|帮我|给我)?(?:找找|寻找|找|挖|采集|开采)?\s*{_AMOUNT}\s*{_UNIT}\s*"
+        r"(?:粗)?(铁|金|铜|煤炭?|钻石|红石|青金石)(?:矿石?|矿脉)?(?:吧)?",
+        text,
+    ):
+        if m[1] and m[1].isdecimal() and not int(m[1]):
+            return None
+        return {"op": "prospect", "item": PROSPECT[m[2]], "count": amount(m[1])}
+    return None
+
+
+def mining_order(text: str) -> dict | None:
+    """Only a complete order addressed to this partner can bypass the planner."""
+    text = text.strip().rstrip("。！!~～").strip()
+    if order := prospect_order(text):
+        return order
+    if m := re.fullmatch(
+        rf"(?:请你?|麻烦你?)?(?:帮我|给我)?(?:去|自己去)?(?:挖|采集|开采)\s*{_AMOUNT}\s*{_UNIT}\s*"
+        r"(?:铁|金|铜|煤炭?|钻石|红石|青金石)(?:矿石?)?(?:吧)?",
+        text,
+    ):
+        if m[1] and m[1].isdecimal() and not int(m[1]):
+            return None
+        if (mineral := local(text)) and mineral["op"] in ("obtain", "collect"):
+            return mineral
+    return None
+
 
 def room_order(text: str) -> dict | None:
-    """Separate entering a house, continuous escort and using a bed without staying asleep."""
+    """Exact indoor/outdoor, escort, pack and bed requests; never a partial order."""
     original = text
     text = _without_sleep(text)
     if _PASSIVE.search(text) or text.endswith(("？", "?", "吗", "么")):
@@ -1352,6 +1420,34 @@ def room_order(text: str) -> dict | None:
         return None
     body = re.sub(r"^(?:请|麻烦)?(?:让)?(?:你)?(?:帮我|给我)?(?:先|赶紧)?", "", text)
     body = re.sub(r"(?:一下)?(?:吧|啦|哦)?$", "", body)
+    if re.fullmatch(
+        r"(?:把)?(?:你(?:自己)?的|自己的)?背包(?:里(?:的东西)?)?(?:清理|整理|收拾|合并)(?:好|下)?"
+        r"|(?:清理|整理|收拾|合并)(?:一下|下|好)?(?:你(?:自己)?的|自己的)?背包(?:里(?:的东西)?)?",
+        body,
+    ):
+        return {"op": "organize"}
+    if re.fullmatch(
+        r"(?:快点?|赶紧|用冲刺|用疾跑)?(?:跑|冲)(?:过来|回来|来我这(?:里|儿)?|到我(?:这边|身边))", body
+    ):
+        return {"op": "come", "player": "me"}
+    if re.fullmatch(
+        r"(?:快点?|赶紧|跑步|跑起来|跑着|加速|疾跑|冲刺)(?:跟上|跟紧|追上|跟着|跟)(?:我)?(?:跑|走)?", body
+    ):
+        return {"op": "follow", "player": "me"}
+    out = (
+        r"(?:自己|快点?|赶紧|先)?(?:开门|从门口|从屋里|从房间里|从房子里)?"
+        r"(?:(?:走|跑|冲)?出(?:屋子?|房子|房间|门|去|来|室内)(?:去|来)?"
+        r"|(?:走到|跑到|到|去)(?:屋外|室外|外面)(?:去|来)?|离开(?:屋子?|房间|房子))"
+    )
+    if re.fullmatch(r"(?:跟(?:随|着)?我|和我一起|一起)(?:一起)?[，, ]*" + out, body):
+        return {"op": "follow", "player": "me"}
+    if re.fullmatch(out, body):
+        return {"op": "exit"}
+    if re.fullmatch(
+        r"(?:从|走|打开|通过)?(?:我(?:正|正在)?(?:指|看)(?:着|向)?的这?|这)(?:个|道|扇)?门(?:走|跑)?出(?:去|来|屋|门)",
+        body,
+    ):
+        return {"op": "exit", "pos": "target"}
     room = r"(?:进|走进|走到|回到|回|进入|去|到)(?:去|来|到)?(?:我(?:的)?|这(?:间|座|个|栋))?(?:屋子?|房子|房间|家|室内|门)(?:中|里|里面|内)?(?:来|去)?"
     if re.fullmatch(r"(?:去)?(?:找(?:一张|张|个)?床|上床|床上)?睡觉", body):
         return {"op": "sleep"}
@@ -1405,7 +1501,7 @@ def local(text: str) -> dict | None:
     text = text.strip().rstrip("。！!~～").strip()
     if not text:
         return None
-    home = room_order(text)
+    home = room_order(text) or prospect_order(text)
     if home:
         return home
     extra = bool(
@@ -1440,7 +1536,7 @@ def local(text: str) -> dict | None:
         rf"(?:挖|采集|开采)\s*{_AMOUNT}\s*{_UNIT}\s*([\u4e00-\u9fff]+?)(?:吧)?",
         text,
     ):
-        key = MATERIAL.get(m[2], "")
+        key = {"铁": "raw_iron", "铜": "raw_copper", "金": "raw_gold"}.get(m[2], MATERIAL.get(m[2], ""))
         if key.endswith("_ore"):
             return {"op": "collect", "item": key, "count": amount(m[1])}
         if key in {
@@ -1449,6 +1545,7 @@ def local(text: str) -> dict | None:
             "raw_copper",
             "mythicbotany:raw_elementium",
             "botania:dragonstone",
+            "sweet_berries",
             "coal",
             "diamond",
             "lapis_lazuli",
@@ -1708,11 +1805,11 @@ def local(text: str) -> dict | None:
         return {"op": op, "item": material(args[0])}
     if op in PLAYER - {"give"} and len(args) <= 1:
         return {"op": op, "player": args[0] if args else "me"}
-    if op in {"activate", "bedspawn", "enter"} and args == ["target"]:
+    if op in {"activate", "bedspawn", "enter", "exit"} and args == ["target"]:
         return {"op": op, "pos": "target"}
-    if op == "enter" and len(args) == 1 and NAME.fullmatch(args[0]):
+    if op in ("enter", "exit") and len(args) == 1 and NAME.fullmatch(args[0]):
         return {"op": op, "player": args[0]}
-    if op in {"go", "face", "dig", "activate", "bedspawn", "enter"} and len(args) == 3:
+    if op in {"go", "face", "dig", "activate", "bedspawn", "enter", "exit"} and len(args) == 3:
         return {"op": op, "pos": args}
     if op == "place" and len(args) == 4:
         return {"op": op, "item": args[0], "pos": args[1:]}
@@ -1770,6 +1867,11 @@ def local_plan(text: str) -> list[dict] | None:
         r"\1然后",
         body,
     )
+    body = re.sub(
+        r"(出(?:屋子?|房子|房间|门|去|来))(?:之后|以后|后)[，, ]*(?:再)?(?=.)",
+        r"\1然后",
+        body,
+    )
     parts = re.split(r"->|→|然后再?|接着|最后|再", body)
     if len(parts) < 2:
         return None
@@ -1779,8 +1881,11 @@ def local_plan(text: str) -> list[dict] | None:
         phrase = part.strip(" ，,、")
         step = local(phrase)
         if index < len(parts) - 1 and step and step["op"] == "follow" and room_order(phrase):
-            # A normal follow starts immediately. A subsequent errand must wait for both to get inside.
-            step = {"op": "enter", "player": step["player"]}
+            # Wait for both players to cross the threshold before a subsequent errand.
+            if re.search(r"出|外面|室外", phrase):
+                step = {"op": "exit", "player": step["player"]}
+            elif re.search(r"屋|门|房|家|室内", phrase):
+                step = {"op": "enter", "player": step["player"]}
         if not step:
             return None
         if step["op"] in QUERIES | {"command", "stop", "stay"}:
@@ -1791,7 +1896,9 @@ def local_plan(text: str) -> list[dict] | None:
 
 def room_plan(text: str) -> list[dict] | None:
     """Only consume complete room requests, keeping general conversation with the persona."""
-    if not re.search(r"屋|房间|房子|进门|室内|床|重生|复活点|出生点", text):
+    if not re.search(
+        r"屋|房间|房子|进门|室内|室外|床|重生|复活点|出生点|出门|出去|出来|外面|背包|跑|跟上", text
+    ):
         return None
     phrase = text.strip().rstrip("。！!~～")
     if step := room_order(phrase):
@@ -1804,8 +1911,10 @@ def room_plan(text: str) -> list[dict] | None:
         return None
     if (
         steps
-        and any(a["op"] in {"enter", "bedspawn"} for a in steps)
-        and all(a["op"] in {"enter", "bedspawn", "sleep", "follow"} for a in steps)
+        and any(a["op"] in {"enter", "exit", "bedspawn", "organize"} for a in steps)
+        and all(
+            a["op"] in {"enter", "exit", "bedspawn", "sleep", "follow", "come", "organize"} for a in steps
+        )
     ):
         return steps
     return None
@@ -1813,13 +1922,31 @@ def room_plan(text: str) -> list[dict] | None:
 
 def product_order(text: str, proposed: list[dict]) -> list[dict]:
     """Keep the player's explicit target and sequence if the planner shortens a request."""
+    if proposed and all(
+        isinstance(a, dict) and a.get("op") in {"obtain", "seek", "collect", "prospect"} for a in proposed
+    ):
+        if order := mining_order(text):
+            return [order]
     if (
         proposed
-        and re.search(r"屋|房间|房子|门|床|重生|复活点|出生点", text)
+        and re.search(r"屋|房间|房子|门|床|重生|复活点|出生点|出去|出来|外面|室外|背包|跑|跟上", text)
         and not _PASSIVE.search(text)
         and all(
             isinstance(a, dict)
-            and a.get("op") in {"enter", "follow", "come", "bedspawn", "sleep", "activate", "seek"}
+            and a.get("op")
+            in {
+                "enter",
+                "exit",
+                "follow",
+                "come",
+                "bedspawn",
+                "sleep",
+                "activate",
+                "seek",
+                "go",
+                "organize",
+                "store",
+            }
             for a in proposed
         )
     ):

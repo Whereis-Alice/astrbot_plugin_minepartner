@@ -25,7 +25,8 @@ final class Fieldwork {
     private final Mining vein = new Mining();
     private String wanted = "";
     private BlockPos selected, walkTo;
-    private Shelter.Entry bedEntrance;
+    private boolean entering;
+    private boolean leaving, wentOut;
     private final List<BlockPos> visited = new ArrayList<>();
     private long startedScan = -1;
     private BlockPos pickup;
@@ -50,7 +51,8 @@ final class Fieldwork {
     private void resetTarget() {
         wanted = "";
         selected = walkTo = pickup = null;
-        bedEntrance = null;
+        entering = false;
+        leaving = wentOut = false;
         visited.clear();
         startedScan = -1;
     }
@@ -62,48 +64,65 @@ final class Fieldwork {
         return false;
     }
 
-    BlockPos search(String key, boolean harvest, boolean revisit) {
-        return search(key, harvest, revisit, false);
+    enum Search {
+        SEEK, REVISIT, BED, GATHER, EXACT_DROP, ORDERED;
+
+        boolean variants(String key) {
+            return (this == SEEK || this == GATHER) && Mining.accepts(key, "deepslate_" + key);
+        }
+    }
+
+    BlockPos seek(String key, boolean revisit) {
+        return search(key, revisit ? Search.REVISIT : Search.SEEK);
     }
 
     BlockPos findBed() {
-        return search("bed", false, false, false, true);
+        return search("bed", Search.BED);
     }
 
     private boolean suitable(BlockPos pos) {
         return world.harvest(pos, false) && world.safeToBreak(pos) && world.allowed(pos);
     }
 
-    private BlockPos search(String key, boolean harvest, boolean revisit, boolean ordered) {
-        return search(key, harvest, revisit, ordered, false);
-    }
-
-    private BlockPos search(String key, boolean harvest, boolean revisit, boolean ordered, boolean forSleep) {
+    private BlockPos search(String key, Search mode) {
         require(Rules.valid(key), "无效的物品标识");
+        boolean harvest = mode == Search.GATHER || mode == Search.EXACT_DROP;
+        boolean forSleep = mode == Search.BED;
+        boolean family = mode.variants(key);
         if (!wanted.equals(key)) {
             resetTarget();
             wanted = key;
-            if (harvest && !ordered) {
+            if (harvest) {
                 var next = vein.next(key, Navigation.point(player.blockPosition()), point -> {
                     BlockPos candidate = Navigation.pos(point);
                     return world.within(candidate) && world.state(candidate).is(Tags.Blocks.ORES)
-                            && Mining.accepts(key, id(world.state(candidate))) && world.sight(candidate) != null
+                            && (family ? Mining.accepts(key, id(world.state(candidate))) : key.equals(id(world.state(candidate))))
+                            && world.sight(candidate) != null
                             && suitable(candidate);
                 });
                 if (next != null) selected = Navigation.pos(next);
             }
         }
         if (selected == null) {
-            if (revisit) {
+            if (mode == Search.REVISIT) {
                 selected = survey.recall(key);
                 require(selected != null, "没有对应的地点记忆");
             } else {
-                if (bedEntrance != null) {
-                    require(id(world.state(bedEntrance.door())).equals(bedEntrance.material()), "入口已变化，请重新指向门");
-                    require(world.stand(bedEntrance.inside()) && Shelter.covered(world, bedEntrance.inside()),
-                            "屋内没有可安全站立的位置");
-                    if (!nav.go(bedEntrance.inside(), 0, false)) return null;
-                    bedEntrance = null;
+                if (leaving) {
+                    if (!nav.outside()) return null;
+                    leaving = false;
+                    wentOut = true;
+                    startedScan = survey.round();
+                }
+                if (entering) {
+                    // A bed behind a corner may be invisible from every outdoor
+                    // viewpoint. Try a reachable indoor landing once, then scan.
+                    try {
+                        if (!nav.inside()) return null;
+                    } catch (Refused noEntrance) {
+                        nav.clear();
+                    }
+                    entering = false;
                     startedScan = survey.round();
                 }
                 if (walkTo != null) {
@@ -113,29 +132,37 @@ final class Fieldwork {
                 }
                 if (startedScan < 0) startedScan = survey.warmed() ? survey.round() - 1 : survey.round();
                 if (startedScan == survey.round() && player.tickCount % 8 != 0) return null;
-                if (ordered) {
+                if (mode == Search.ORDERED) {
                     // A counted demolition stays local. It cannot turn into exploration across a village.
                     selected = survey.nearest(key, 6, pos -> world.within(pos) && world.safeToBreak(pos));
                     require(selected != null, "指定位置没有看到对应方块，可以指着它再叫我拆");
                 } else {
-                    Predicate<BlockPos> test = pos -> forSleep ? Shelter.availableBed(world, pos) : !harvest || suitable(pos);
+                    Predicate<BlockPos> test = pos -> forSleep ? Shelter.availableBed(world, pos)
+                            : !(harvest || key.equals("logs")) || suitable(pos);
                     selected = survey.nearest(key, 16, test);
                     if (forSleep && selected == null && survey.nearest(key) != null)
                         throw fail("附近看见的床已被占用、不完整或不允许使用");
-                    if (selected == null && harvest && Mining.accepts(key, "deepslate_" + key))
-                        selected = survey.nearest("deepslate_" + key, 16, test);
+                    if (family) {
+                        var deep = survey.nearest("deepslate_" + key, 16, test);
+                        if (deep != null && (selected == null ||
+                                deep.distSqr(player.blockPosition()) < selected.distSqr(player.blockPosition())))
+                            selected = deep;
+                    }
                 }
                 if (selected == null) {
                     if (survey.round() == startedScan) return null;
-                    if (forSleep && visited.isEmpty() && !Shelter.indoors(world, player.blockPosition())) {
-                        var nearby = Shelter.find(survey);
-                        if (nearby != null && !nearby.already()) {
-                            visited.add(player.blockPosition());
-                            bedEntrance = nearby;
-                            return null;
-                        }
+                    if ((harvest || key.equals("logs") || key.endsWith("_ore"))
+                            && !wentOut && Shelter.indoors(world, world.feet(player))
+                            && (key.equals("logs") || timber(key) || Rules.mystical(key) || survey.nearest("door") != null)) {
+                        leaving = true;
+                        return null;
                     }
-                    require(visited.size() < 3, "附近没有看到指定方块");
+                    if (forSleep && visited.isEmpty() && !Shelter.indoors(world, world.feet(player))) {
+                        visited.add(player.blockPosition());
+                        entering = true;
+                        return null;
+                    }
+                    require(visited.size() < 5, "附近没有看到指定方块");
                     var options = survey.explore().stream().filter(q -> visited.stream().noneMatch(v -> q.distSqr(v) < 25)).toList();
                     require(!options.isEmpty(), "附近没有看到指定方块");
                     visited.add(player.blockPosition());
@@ -150,7 +177,7 @@ final class Fieldwork {
             return null;
         }
         var block = world.state(selected);
-        require(matches(block, key) || (harvest && Mining.accepts(key, id(block))), "目标方块已变化");
+        require(matches(block, key) || (family && Mining.accepts(key, id(block))), "目标方块已变化");
         if (world.sight(selected) == null) {
             if (!approach(selected, false)) return null;
         }
@@ -159,7 +186,7 @@ final class Fieldwork {
 
     boolean gather(String key, boolean order, String drop) {
         require(rules.dig, "已关闭采掘");
-        BlockPos target = search(key, !order, false, order);
+        BlockPos target = search(key, order ? Search.ORDERED : key.equals(drop) ? Search.EXACT_DROP : Search.GATHER);
         if (target == null) return false;
         require(!target.equals(player.blockPosition().below()), "不会挖脚下的支撑块");
         var block = world.state(target);
@@ -192,6 +219,12 @@ final class Fieldwork {
             BlockPos ground = entity.blockPosition();
             if (world.stand(ground)) nav.go(ground, 0, false);
             else if (world.stand(ground.below())) nav.go(ground.below(), 0, false);
+            else if (world.state(ground).is(net.minecraft.world.level.block.Blocks.SWEET_BERRY_BUSH)) {
+                // Reach from the side. Don't path onto the thorns to pick up fruit.
+                var spot = java.util.Arrays.stream(Terrain.SIDES).map(ground::relative)
+                        .filter(world::walkable).min(Comparator.comparingDouble(q -> q.distSqr(player.blockPosition())));
+                if (spot.isPresent()) nav.go(spot.get(), 0, false);
+            }
         }
         return true;
     }

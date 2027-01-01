@@ -21,6 +21,7 @@ final class Smelting {
     private final BlockPos pos;
     private final String input;
     private final String output;
+    private final ItemStack expected;
     private final int started;
     private FurnaceMenu menu;
     private int held;
@@ -30,11 +31,12 @@ final class Smelting {
     private ItemStack placed;
     private ItemStack queued;
 
-    Smelting(Fieldwork work, BlockPos pos, String input, String output) {
+    Smelting(Fieldwork work, BlockPos pos, String input, ItemStack output) {
         this.work = work;
         this.pos = pos;
         this.input = input;
-        this.output = output;
+        this.output = id(output);
+        this.expected = output.copy();
         started = work.player.tickCount;
     }
 
@@ -51,7 +53,8 @@ final class Smelting {
         require(furnace instanceof AbstractFurnaceBlockEntity, "熔炉已变化");
         int remaining = furnace.saveWithoutMetadata().getInt("BurnTime");
         int source = gear.slot(input);
-        require(source >= 0 && gear.inv.getFreeSlot() >= 0, "缺少原料或背包空格");
+        require(source >= 0 && (gear.inv.getItem(source).getCount() == 1 ||
+                gear.fits(List.of(expected))), "缺少原料或背包空格");
         List<FuelPlan.Stack> available = new ArrayList<>();
         for (var name : List.of("coal", "charcoal", "planks", "logs", "stick")) {
             for (int i = 0; i < gear.inv.items.size(); i++) {
@@ -107,7 +110,7 @@ final class Smelting {
         require(p.containerMenu == menu && menu.stillValid(p), "熔炉交互已中断");
         if (menu.getSlot(2).hasItem()) {
             var result = menu.getSlot(2).getItem();
-            require(matches(result, output) && result.getCount() == 1 && !menu.getSlot(0).hasItem(),
+            require(ItemStack.matches(result, expected) && !menu.getSlot(0).hasItem(),
                     "熔炉产物已变化，保留现场");
             menu.clicked(2, 0, ClickType.QUICK_MOVE, p);
             p.closeContainer();
