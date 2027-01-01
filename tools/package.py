@@ -129,7 +129,7 @@ def fabric(out: Path) -> Path:
 def forge(out: Path) -> list[Path]:
     """Check the production mapping and package only our own source and bytecode."""
     base = ROOT / "forge"
-    name = "minepartner-forge-1.20.1-0.1.2"
+    name = "minepartner-forge-1.20.1-0.1.3"
     jar = base / "build/libs" / f"{name}.jar"
     with zipfile.ZipFile(jar) as z:
         if z.testzip() or json.loads(z.read("blueprints.json")) != json.loads(
@@ -138,7 +138,7 @@ def forge(out: Path) -> list[Path]:
             raise ValueError("Rebuild Forge with the current blueprints")
         if z.read("LICENSE").decode().splitlines() != (ROOT / "LICENSE").read_text("utf-8").splitlines():
             raise ValueError("Rebuild Forge with the current license")
-        if b'\nversion="0.1.2"' not in z.read("META-INF/mods.toml").replace(b"\r\n", b"\n"):
+        if b'\nversion="0.1.3"' not in z.read("META-INF/mods.toml").replace(b"\r\n", b"\n"):
             raise ValueError("unexpected Forge metadata")
         for entry in z.namelist():
             if entry.endswith("/") or entry in {

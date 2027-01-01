@@ -268,7 +268,7 @@ final class Station implements AutoCloseable {
                 p = actor.player();
                 deadTicks = 0;
             }
-            if (p.gameMode.getGameModeForPlayer() != GameType.SURVIVAL || server.getPlayerList().isOp(p.getGameProfile())) {
+            if (p.gameMode.getGameModeForPlayer() != GameType.SURVIVAL) {
                 dismiss();
                 return;
             }

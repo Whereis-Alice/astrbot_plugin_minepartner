@@ -74,7 +74,7 @@ final class Actor implements AutoCloseable {
         var profile = new GameProfile(config.uuid(), config.username());
         require(list.getPlayer(profile.getId()) == null && list.getPlayerByName(profile.getName()) == null,
                 "同名角色已在线");
-        require(!list.isOp(profile), "伙伴需要普通玩家身份");
+        // Let the server apply its login policy, including any permissions it gives operators.
         require(list.canPlayerLogin(LOCAL, profile) == null, "服务器拒绝连接，请检查白名单、封禁和人数");
         Actor actor = new Actor(server);
         try {

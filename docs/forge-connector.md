@@ -2,7 +2,7 @@
 
 用在 AstrBot 与游戏服之间网络不稳、电脑连两边较稳定的场景。由电脑发起两条出站连接。电脑无需公网地址，玩家客户端退出后仍能让伙伴独立在线。电脑待机、断网或退出连接器会中断中转。
 
-需要 Node.js 22 或更高版本，无需 npm 安装。SSH 线路还需要 OpenSSH 客户端和可免交互使用的 SSH 身份。配套 Minecraft Java 1.20.1 独立服、Forge 伙伴 0.1.2 和 AstrBot 插件 v1.8.0-beta.3。普通原版服务器请用 MinePartner-Connector。
+需要 Node.js 22 或更高版本，无需 npm 安装。SSH 线路还需要 OpenSSH 客户端和可免交互使用的 SSH 身份。配套 Minecraft Java 1.20.1 独立服、Forge 伙伴 0.1.3 和 AstrBot 插件 v1.8.0-beta.3。已有 0.1.2 配对可以直接沿用。普通原版服务器请用 MinePartner-Connector。
 
 ## 连接前准备
 

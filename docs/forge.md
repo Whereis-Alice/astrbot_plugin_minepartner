@@ -1,12 +1,14 @@
 # Forge 1.20.1 服务端伙伴试用指南
 
-适用版本为 Java 版 Minecraft 1.20.1 独立服、Forge 47.1.3 至 47.x、Java 17。示例模组版本为 0.1.2，配套插件为 v1.8.0-beta.3，编译基准为 Forge 47.4.6。整套模组的最低 Forge 版本还取决于其他 JAR。
+适用版本为 Java 版 Minecraft 1.20.1 独立服、Forge 47.1.3 至 47.x、Java 17。示例模组版本为 0.1.3，配套插件为 v1.8.0-beta.3，编译基准为 Forge 47.4.6。整套模组的最低 Forge 版本还取决于其他 JAR。
+
+**从 0.1.2 升级**　停服后将旧伙伴 JAR 移出 `mods/`，仅放入新版伙伴 JAR，保留所有配对文件和角色名。启动后可在游戏服控制台用 `minepartner status` 核对版本。替换 JAR 需要重启游戏服，`minepartner reload` 只重载配置。AstrBot 插件和电脑连接器无需重装。
 
 ## 安装位置
 
 | 文件 | 放在哪里 | 用途 |
 | --- | --- | --- |
-| `minepartner-forge-1.20.1-0.1.2.jar` | 仅游戏服务端的 `mods/` | 在服内创建伙伴，保留普通生存机制 |
+| `minepartner-forge-1.20.1-0.1.3.jar` | 仅游戏服务端的 `mods/` | 在服内创建伙伴，保留普通生存机制 |
 | `astrbot_plugin_minepartner-v1.8.0-beta.3.zip` | AstrBot 插件管理页 | QQ、模型、待办、回执、日志和多服管理 |
 | `MinePartner-Forge-Connector-v1.8.0-beta.3.zip` | 选择电脑中转时解压在自己的电脑上 | 无需用户保持游戏客户端在线 |
 | FTB Ultimine、FTB Library、Architectury API | 游戏服务端和玩家客户端，版本一致 | 玩家的按键连锁挖矿 |
@@ -51,7 +53,11 @@
 | `/minepartner dismiss` | 退出并保存角色。配对前先结束本服试用 |
 | `/minepartner reload` | 校验全部配置，仅更换或移除有变化的角色 |
 
-伙伴占用玩家名额，会加载周边区块、参与睡眠人数统计，也可能被其他模组或数据包的 `@a` 选中。不要给伙伴 OP。原服务器的白名单、人数上限、封禁、领地与出生点保护仍然有效。若原服有玩家角色名叫 Alice，请换一个独立游戏名。
+伙伴占用玩家名额，会加载周边区块、参与睡眠人数统计，也可能被其他模组或数据包的 `@a` 选中。若原服有玩家角色名叫 Alice，请换一个独立游戏名。
+
+**OP 与游戏模式分开处理。** 从 0.1.3 起，伙伴可以保留服主授予的 OP。伙伴模组不会授予或撤销 OP，也不会因为在线调整 OP 而让角色下线。本服试用、电脑中转、本机直连和反向连接都使用同一套入服流程。游戏服按角色实际权限判断白名单、封禁、人数和区域保护。原版出生点保护对 OP 的豁免也由游戏服决定。伙伴对建筑和家园的自动识别照常生效。
+
+伙伴仍按生存模式运行。入服时已有的创造模式会按原有逻辑切到生存，在线切换到非生存模式会结束本次游戏连接。游戏角色的 OP 身份不会改变 QQ 会话权限或开放任意服务器指令。
 
 ## 接入 AstrBot 和 QQ
 
@@ -157,7 +163,8 @@ QQ 使用已绑定且可控制的会话，点名或唤醒伙伴后说上述短�
 | --- | --- |
 | 服端报缺少依赖或版本过低 | 核对 Minecraft 1.20.1、Java 17 和 Forge 小版本。FTB Library 2001.2.13 要求 Forge 47.3 以上含 47.3。若整服为 47.1.3 至 47.2.x，可在两端用 2001.2.11 替换，不要同时放两个版本 |
 | 查不到精妙背包 | 确认本服已加载精妙背包与精妙核心，包在伙伴身上。新制背包可能未初始化。已链接、接口无法核验、容量超过 512 格的包会说明原因。Curios 只检查前 64 个穿戴位 |
-| 角色没有出现 | 先看 `minepartner status` 和 `logs/latest.log` 的 MinePartner 行。核对同名在线角色、白名单、人数、OP、角色模式和服端强制客户端要求 |
+| 角色没有出现 | 先看 `minepartner status` 和 `logs/latest.log` 的 MinePartner 行。核对同名在线角色、白名单、封禁、人数、角色模式和服端强制客户端要求 |
+| 显示「伙伴需要普通玩家身份」 | 旧版伙伴拦截了 OP。停服换成 0.1.3 后重新启动，检查游戏服实际加载的版本。无需撤销 OP、修改游戏名或重新配对 |
 | 电脑提示未接通 | 先看卡在 AstrBot 通道还是游戏通道。前者检查 SSH 主机信任、回环监听和配对文件。后者检查游戏服控制台、伙伴版本、档案和游戏端口是否允许 TLS 透传 |
 | 用反向连接仍未接通 | 确认当前档案、WSS 地址、TLS、反代路径、WebSocket Upgrade、长连接超时、游戏服的出站访问权限以及配置是否完整，修改后执行 `minepartner reload` |
 | 已配对却没入服 | 先退出本地试用，再点「加入游戏」。若首次配置前已开启自动连接且按钮变灰，先在营地取消连接 |
@@ -166,6 +173,6 @@ QQ 使用已绑定且可控制的会话，点名或唤醒伙伴后说上述短�
 
 ## 离线检查和构建
 
-在项目根目录保留 `engine/blueprints.json` 与 `LICENSE`，进入 `forge/`，使用 JDK 17 和 Gradle 8.8 执行 `gradle clean build`。首次需要获取 ForgeGradle、Minecraft 映射与依赖。目标为 `build/libs/minepartner-forge-1.20.1-0.1.2.jar`，已配置 `reobfJar`。根目录可运行 `python tools/package.py --out dist --forge` 生成配套插件、模组和来源包。
+在项目根目录保留 `engine/blueprints.json` 与 `LICENSE`，进入 `forge/`，使用 JDK 17 和 Gradle 8.8 执行 `gradle clean build`。首次需要获取 ForgeGradle、Minecraft 映射与依赖。目标为 `build/libs/minepartner-forge-1.20.1-0.1.3.jar`，已配置 `reobfJar`。根目录可运行 `python tools/package.py --out dist --forge` 生成配套插件、模组和来源包。
 
 设置 `MINEPARTNER_MODS` 为实际 JAR 目录后执行 `python -m unittest discover -s tests -p "test_forge*.py"`。Java 回环测试还需要把构建后的 JAR、Gson 2.10、Netty 4.1.82.Final 组件和 `forge/build/classes/java/test` 放入 `MINEPARTNER_FORGE_CLASSPATH`。可用 `MINEPARTNER_FORGE_CONNECTOR` 指向解压的 Forge 电脑连接器，`MINEPARTNER_LONG_LINK=1` 验证空闲心跳。测试只使用离线文件或本机回环模拟，不能替代在目标服验证实际走路、掉落物、换肤和第三方行为。
