@@ -5,12 +5,21 @@
     "default": "local",
     "options": [
       "local",
-      "connector"
+      "connector",
+      "forge"
     ],
-    "hint": "local 在 AstrBot 主机运行，connector 由游戏所在局域网的电脑主动连接。"
+    "hint": "原版可用本地引擎或电脑连接器。装了 Forge 1.20.1 伙伴的服务器请选择 forge，再选择接入线路。"
+  },
+  "forge_route": {
+    "description": "Forge 接入线路",
+    "type": "string",
+    "default": "reverse",
+    "options": ["host", "pc", "reverse"],
+    "labels": ["AstrBot 本机直连游戏服", "电脑中转 · 适合跨境丢包", "游戏服反向连接 WSS"],
+    "hint": "本机直连和电脑中转共用一份游戏服配对文件，要求伙伴 0.1.2+。旧版 WSS 使用反向连接。"
   },
   "relay_port": {
-    "description": "内网连接器回环端口",
+    "description": "连接器与 Forge 回环端口",
     "type": "int",
     "default": 28746,
     "slider": {
@@ -55,7 +64,7 @@
       "offline",
       "microsoft"
     ],
-    "hint": "仅在明确允许离线登录的服务器选择 offline。正版服请使用独立微软游戏账号。"
+    "hint": "Forge 伙伴选择 offline 作为服内独立角色标识，无需微软账号。原版引擎按服务器要求选择。"
   },
   "username": {
     "description": "游戏名或正版账号标记",

@@ -17,17 +17,18 @@ NAME = "astrbot_plugin_minepartner"
 VERSION = json.loads((ROOT / "engine/package.json").read_text("utf-8"))["version"]
 SPIGOT_HASH = "a6e6a32e882ec3861be5ef307c5289e3926c0a25489d66da880e98a83e139592"
 ENGINE = """package.json package-lock.json blueprints.js blueprints.json combat.js controller.js
-    delivery.js doors.js equipment.js exploration.js index.js java-only.js navigation.js perception.js products.js provision.js safety.js senses.js skills.js terrain.js workshop.js""".split()
+    delivery.js doors.js equipment.js exploration.js index.js java-only.js navigation.js perception.js products.js provision.js safety.js senses.js skills.js shelter.js terrain.js workshop.js""".split()
 CONNECTOR = "connector.example.json connector.js pair.js start-connector.cmd start-connector.sh".split()
+FORGE_CONNECTOR = "forge-connector.js forge-ssh.example.json start-forge.cmd start-forge.sh".split()
 PLUGIN = """__init__.py main.py metadata.yaml requirements.txt _conf_schema.json logo.png
     README.md LICENSE CHANGELOG.md assets/scout-classic.png
     .astrbot-plugin/i18n/zh-CN.json .astrbot-plugin/i18n/en-US.json
-    minepartner/__init__.py minepartner/brain.py minepartner/companion.py minepartner/dashboard.py minepartner/engine.py
+    minepartner/__init__.py minepartner/brain.py minepartner/companion.py minepartner/dashboard.py minepartner/engine.py minepartner/forge_link.py
     minepartner/diagnostics.py minepartner/intent.py minepartner/native.py minepartner/rooms.py minepartner/service.py minepartner/settings.py
     minepartner/goals.py minepartner/history.py minepartner/usage.py minepartner/visitors.py minepartner/worldtree.py
     pages/station/index.html pages/station/style.css pages/station/app.js pages/station/report.js pages/station/goals.js pages/station/history.js pages/station/icon.png
     pages/station/scout.png pages/station/valley.png
-    docs/deployment.md docs/commands.md docs/architecture.md docs/connector.md""".split()
+    docs/deployment.md docs/commands.md docs/architecture.md docs/connector.md docs/forge.md docs/forge-connector.md""".split()
 
 
 def digest(path: Path) -> str:
@@ -125,10 +126,69 @@ def fabric(out: Path) -> Path:
     return shutil.copyfile(jar, out)
 
 
+def forge(out: Path) -> list[Path]:
+    """Check the production mapping and package only our own source and bytecode."""
+    base = ROOT / "forge"
+    name = "minepartner-forge-1.20.1-0.1.2"
+    jar = base / "build/libs" / f"{name}.jar"
+    with zipfile.ZipFile(jar) as z:
+        if z.testzip() or json.loads(z.read("blueprints.json")) != json.loads(
+            (ROOT / "engine/blueprints.json").read_bytes()
+        ):
+            raise ValueError("Rebuild Forge with the current blueprints")
+        if z.read("LICENSE").decode().splitlines() != (ROOT / "LICENSE").read_text("utf-8").splitlines():
+            raise ValueError("Rebuild Forge with the current license")
+        if b'\nversion="0.1.2"' not in z.read("META-INF/mods.toml").replace(b"\r\n", b"\n"):
+            raise ValueError("unexpected Forge metadata")
+        for entry in z.namelist():
+            if entry.endswith("/") or entry in {
+                "META-INF/MANIFEST.MF",
+                "META-INF/mods.toml",
+                "LICENSE",
+                "pack.mcmeta",
+                "blueprints.json",
+            }:
+                continue
+            if not re.fullmatch(r"org/minepartner/forge/[\w$]+\.class", entry):
+                raise ValueError(f"unexpected Forge entry {entry}")
+            data = z.read(entry)
+            if int.from_bytes(data[6:8], "big") != 61 or b"net/minecraft/client/" in data:
+                raise ValueError("expected dedicated-server Java 17 bytecode")
+        sink = z.read("org/minepartner/forge/Actor$Sink.class")
+        if b"handleAcceptTeleportPacket" in sink or not re.search(rb"m_\d+_", sink):
+            raise ValueError("expected production Forge mappings")
+    files = [
+        "LICENSE",
+        "engine/blueprints.json",
+        "docs/forge.md",
+        "docs/forge-connector.md",
+        "forge/build.gradle",
+        "forge/gradle.properties",
+        "forge/settings.gradle",
+        "forge/src/main/resources/META-INF/mods.toml",
+        "forge/src/main/resources/pack.mcmeta",
+    ]
+    for target in ("main", "test"):
+        folder = base / f"src/{target}/java/org/minepartner/forge"
+        files.extend(path.relative_to(ROOT).as_posix() for path in folder.glob("*.java"))
+    sources = entries({f"{name}/{file}": ROOT / file for file in files})
+    pc = {item: ROOT / "engine" / item for item in FORGE_CONNECTOR}
+    pc.update({"README.md": ROOT / "docs/forge-connector.md", "LICENSE": ROOT / "LICENSE"})
+    prefix = "MinePartner-Forge-Connector"
+    return [
+        archive(out / f"{prefix}-v{VERSION}.zip", entries({f"{prefix}/{k}": v for k, v in pc.items()})),
+        shutil.copyfile(jar, out / jar.name),
+        archive(out / f"{name}-sources.zip", sources),
+        shutil.copyfile(ROOT / "docs/forge.md", out / "Forge-1.20.1.md"),
+        shutil.copyfile(ROOT / "docs/forge-connector.md", out / "forge-connector.md"),
+    ]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--spigot-api", type=Path, help="include both compiled bridges in this release")
+    parser.add_argument("--forge", action="store_true", help="include the Forge 1.20.1 companion and source")
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -154,6 +214,8 @@ def main() -> None:
         ),
         shutil.copyfile(ROOT / "assets/scout-classic.png", out / "MinePartner-Scout-Classic.png"),
     ]
+    if args.forge:
+        archives += forge(out)
     if args.spigot_api:
         archives += [
             paper(out / f"MinePartner-Paper-v{VERSION}.jar", args.spigot_api.resolve()),

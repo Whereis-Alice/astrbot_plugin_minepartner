@@ -1,5 +1,7 @@
 # MinePartner 内网连接器
 
+此包适用于原版协议。选择 Forge 1.20.1 服务端伙伴时，电脑中转请用单独的 `MinePartner-Forge-Connector` 包，参阅 [Forge 电脑中转](https://github.com/Whereis-Alice/astrbot_plugin_minepartner/blob/main/docs/forge-connector.md)。原版 `connector.json` 与 Forge 配对文件独立。
+
 让游戏引擎在能访问 Minecraft 的电脑上运行。电脑主动连接 AstrBot，移动、护卫、施工都在电脑上计算。只需一个本地引擎或一个内网连接器。公网可直达的游戏服可以直接选「本地引擎」，无需本包。
 
 ## 首次配对

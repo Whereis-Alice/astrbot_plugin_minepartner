@@ -19,8 +19,9 @@ class PairingTest(unittest.IsolatedAsyncioTestCase):
     async def test_pair(self):
         with tempfile.TemporaryDirectory() as name:
             path = Path(name)
+            connector = Path(os.environ.get("MINEPARTNER_TEST_CONNECTOR", ROOT))
             for filename in ("pair.js", "connector.js", "safety.js"):
-                shutil.copyfile(ROOT / filename, path / filename)
+                shutil.copyfile(connector / filename, path / filename)
             key = secrets.token_urlsafe(32)
             proc = await asyncio.create_subprocess_exec(
                 "node", "pair.js", cwd=path, stdin=-1, stdout=-1, stderr=-1

@@ -172,10 +172,12 @@
       <article class="card"><h2><i data-icon="server"></i><span id="serverHeading">连接与账号</span></h2><form id="serverForm" class="fields"></form></article>
       <aside class="stack">
         <article class="card"><h2><i data-icon="box"></i>引擎环境</h2><div id="runtime"></div></article>
-        <article class="card"><h2><i data-icon="compass"></i>如何选择</h2><p><b>公网服</b>　选本地引擎。域名和端口单独填写，正版服请选择微软登录。</p><p><b>电脑或内网服</b>　选内网连接器，在电脑上运行配套程序，面板和连接器需填写相同目标。跨网络使用 WSS 或 SSH 隧道。</p><p><b>插件服与 Mod 服</b>　只要允许原版客户端加入，先直接连接。游戏动作不依赖聊天桥。</p></article>
-        <article class="card"><h2>怎么快速换服？</h2><p>新增档案或把现在的连接「另存到列表」。选择「设为当前」保存选择，需要上线时点「切换并加入」。已接入的 QQ 会话可以发 <code>/mp servers</code> 查名字，用 <code>/mp 切服 生存服</code> 换服。</p></article>
-        <article class="card"><h2>需要装聊天桥吗？</h2><p>通常不用。先试公屏和 <code>/tell</code> 私信。若服务端改写聊天导致身份丢失，或需要 <code>/mpchat</code> 和 <code>/mpwhisper</code>，请服主按服端类型选装 Paper / Spigot 或 Fabric 1.21.1 桥，再打开「启用可选聊天桥」。</p><p>配对仍需旅伴能发送私信。聊天桥无法替代服务端要求的客户端 Mod。</p></article>
       </aside>
+    </div>
+    <div id="serverGuides">
+        <article class="card"><h2><i data-icon="compass"></i>如何选择</h2><p><b>公网服</b>　选本地引擎。域名和端口单独填写，正版服请选择微软登录。</p><p><b>电脑或内网服</b>　选内网连接器，在电脑上运行配套程序，面板和连接器需填写相同目标。跨网络使用 WSS 或 SSH 隧道。</p><p><b>Forge 1.20.1</b>　可以在自己的独立服安装伙伴模组，再选「服务端伙伴」。游戏名可以自定。直连丢包时选「电脑中转」，保持 Forge 电脑连接器运行，玩家可以退出游戏。</p></article>
+        <article class="card"><h2>怎么快速换服？</h2><p>新增档案或把现在的连接「另存到列表」。选择「设为当前」保存选择，需要上线时点「切换并加入」。已接入的 QQ 会话可以发 <code>/mp servers</code> 查名字，用 <code>/mp 切服 生存服</code> 换服。</p></article>
+        <article class="card"><h2>需要装聊天桥吗？</h2><p>Forge 伙伴已内置公屏和 <code>/mpmsg 伙伴游戏名 消息</code> 私聊，无需安装其他桥。</p><p>使用本地或电脑引擎时，先试公屏和 <code>/tell</code> 私信。若服务端改写聊天导致身份丢失，或需要 <code>/mpchat</code> 和 <code>/mpwhisper</code>，请服主按服端类型选装 Paper / Spigot 或 Fabric 1.21.1 桥，再打开「启用可选聊天桥」。</p><p>配对仍需旅伴能发送私信。聊天桥无法替代服务端要求的客户端 Mod。</p></article>
     </div>
   </section>
   <section id="chat" hidden>
@@ -263,5 +265,5 @@
   <footer><span>方块旅伴　·　源码 <code>/mp source</code></span><span id="fresh"></span></footer>
 </main>
 <div id="toast" role="status" hidden></div>
-<dialog id="dialog"><h2 id="dialogTitle"></h2><p id="dialogText"></p><textarea aria-label="连接器密钥" id="secret" readonly hidden></textarea><div class="row"><button id="cancel">取消</button><button id="confirm" class="solid">确认</button></div></dialog>
+<dialog id="dialog"><h2 id="dialogTitle"></h2><p id="dialogText"></p><div id="pairFiles" hidden></div><textarea aria-label="连接器密钥" id="secret" readonly hidden></textarea><div class="row"><button id="cancel">取消</button><button id="confirm" class="solid">确认</button></div></dialog>
 </body></html>

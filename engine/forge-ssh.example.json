@@ -1,0 +1,7 @@
+{
+  "mode": "ssh",
+  "host": "astrbot.example.org",
+  "port": 22,
+  "user": "your_user",
+  "identity": ""
+}

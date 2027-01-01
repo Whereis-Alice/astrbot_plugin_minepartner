@@ -9,7 +9,9 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 NAME = re.compile(r"[A-Za-z0-9_]{1,16}")
-ITEM = re.compile(r"[a-z][a-z0-9_]{0,55}")
+ITEM = re.compile(
+    r"[a-z][a-z0-9_]{0,55}|[a-z0-9_][a-z0-9_.-]{0,47}:(?=.{1,96}\Z)[a-z0-9_][a-z0-9_.-]*(?:/[a-z0-9_][a-z0-9_.-]*)*"
+)
 UUID = re.compile(r"[0-9a-f]{32}")
 PLATFORMS = {"aiocqhttp", "qq_official", "qq_official_webhook"}
 
@@ -42,6 +44,7 @@ def valid_host(host: str) -> bool:
 @dataclass(frozen=True)
 class Settings:
     transport: str = "local"
+    forge_route: str = "reverse"
     relay_port: int = 28746
     paper_channel: bool = False
     host: str = "localhost"
@@ -120,8 +123,10 @@ class Settings:
                 val = val.strip()
             fields[k] = val
         cfg = cls(**fields)
-        if cfg.transport not in ("local", "connector"):
-            raise Refused("请选择本地引擎或远端连接器。")
+        if cfg.transport not in ("local", "connector", "forge"):
+            raise Refused("请选择本地引擎、电脑连接器或 Forge 伙伴。")
+        if cfg.forge_route not in ("reverse", "pc", "host"):
+            raise Refused("请选择 Forge 本机直连、电脑中转或服端反向连接。")
         if not valid_host(cfg.host):
             raise Refused("服务器地址请填域名或 IP，端口单独填写。")
         if not re.fullmatch(r"(?:\d{1,3}\.){1,3}\d{1,3}|", cfg.version):
@@ -156,7 +161,17 @@ class Settings:
         return cfg
 
     @property
+    def forge_host(self) -> bool:
+        return self.transport == "forge" and self.forge_route == "host"
+
+    @property
+    def game_link(self) -> bool:
+        return self.transport == "forge" and self.forge_route in ("host", "pc")
+
+    @property
     def login_error(self) -> str:
+        if self.transport == "forge" and (self.auth != "offline" or self.version not in ("", "1.20.1")):
+            return "Forge 伙伴使用独立服内角色，请选择 offline 并将版本设为 1.20.1 或留空。"
         if self.auth not in ("offline", "microsoft"):
             return "登录方式请选择 offline（离线）或 microsoft（微软正版）。"
         if not NAME.fullmatch(self.username):

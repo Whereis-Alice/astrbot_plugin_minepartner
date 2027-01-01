@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "minepartner_bridge",
-  "version": "1.7.1",
+  "version": "1.8.0-beta.3",
   "name": "MinePartner Bridge",
   "description": "Explicit player messages for the MinePartner companion on a dedicated Fabric server.",
   "authors": [

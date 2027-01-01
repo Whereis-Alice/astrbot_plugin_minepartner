@@ -1,6 +1,7 @@
 'use strict'
 
 const { removed, reserved, withdrawal } = require('./products')
+const { enter, findBed, bedSpawn, verifyBed, separated } = require('./shelter')
 
 const { inspect, findSeen, recall } = require('./perception')
 const { Vec3 } = require('vec3')
@@ -928,9 +929,9 @@ class Skills {
       for (let attempt = 0; attempt < 4; attempt++) {
         const target = e.position.clone()
         checkPoint(b, this.cfg, tuple(target))
-        await this.walk(new G.GoalNear(...tuple(target), attempt ? 1 : 2))
+        await this.walk(new G.GoalNear(...tuple(target), separated(b, e) ? 0 : attempt ? 1 : 2))
         e = entityOf(b, s.player, s.uuid, false)
-        if (e.position.distanceTo(b.entity.position) <= 3 && visible(b, e)) break
+        if (e.position.distanceTo(b.entity.position) <= 3 && visible(b, e) && !separated(b, e)) break
         if (attempt) this.owner.emit?.('notice', { id: this.job.id, text: '重新靠近 · 玩家已移动或被遮挡' })
       }
     }
@@ -1034,12 +1035,16 @@ class Skills {
       case 'take': case 'store': case 'smelt': return this.station(s)
       case 'tend': return this.tend()
       case 'command': runCommand(b, this.cfg, s.text, this.job.admin); return '指令已发送，执行结果以服务器为准'
+      case 'enter': return enter(this, s, entityOf)
+      case 'bedspawn': return bedSpawn(this, s)
       case 'sleep': {
-        ensure(['overworld', 'minecraft:overworld'].includes(b.game.dimension), '只在主世界使用床')
-        const bed = await this.findVisible(Object.keys(b.registry.blocksByName).filter(n => n.endsWith('_bed')), 24)
+        const bed = await findBed(this, s)
         ensure(bed, '附近没有床')
+        const head = verifyBed(b, bed)
+        await this.walk(new G.GoalNear(...tuple(head.position), 2))
         const target = await this.reach(bed)
         this.check()
+        ensure(verifyBed(b, target).position.equals(head.position), '床已变化，请重新指定')
         await this.wait(b.sleep(target))
         return '已尝试入睡'
       }

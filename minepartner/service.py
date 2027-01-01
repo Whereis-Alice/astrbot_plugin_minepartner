@@ -45,12 +45,17 @@ from .intent import (
     TIMBER,
     autonomy_order,
     command,
+    home_order,
+    light_order,
     local,
     local_plan,
+    material,
     play_order,
     position,
     product_order,
+    room_plan,
     scope_edits,
+    scope_sites,
     validate,
 )
 from .rooms import Journal, Link, Peer, Room, Rooms
@@ -71,10 +76,12 @@ HELP = """方块旅伴 · /mp 帮助
 拆除 /mp focus、/mp dig target、/mp dig 12 64 8 14 66 8 glass
 探索 /mp 找工作台、找铁矿、scan、find oak_log、recipe stick、go 12 64 8
 门 /mp 做门安好、把你前面这个门拆了、拆掉我指着的门
+屋内 /mp 进屋、跟我进屋、右键这张床设重生点、跟着我进屋然后找床设重生点
 制作 /mp collect oak_log 3、craft oak_planks 4、give bread 2、装备铁镐、整备
 备料 /mp 备齐一把铁镐、/mp 做一把石镐给我。缺材料会自己找，按背包核对
 待办 /mp 待办 备齐一把石镐，然后备齐16根火把。查看待办、暂停待办、继续待办、取消待办 2
 建造 /mp 自己备料搭个营地、preview cabin、supplies cabin、prepare cabin、supply cabin、build cabin、mark 家、return 家
+Forge 家园 /mp 保护这里 16 格、查看这里的保护、取消这里的保护
 组合行动 /mp 先砍3根原木，然后合成8块木板，再跟着我
 自然聊天时可直接说「你还有吃的吗？有的话分我两块。」由当前人设按需调用工具。
 也可发 /mp plan 先去营地再搭个亭子。
@@ -330,7 +337,9 @@ class Service:
         self.note(
             "connection",
             "旅伴已就绪 · "
-            + ("内网连接器" if self.cfg.transport == "connector" else "本地引擎")
+            + {"forge": "Forge 服务端伙伴", "connector": "内网连接器", "local": "本地引擎"}[
+                self.cfg.transport
+            ]
             + " · 自主模式 "
             + self.autonomy_mode,
         )
@@ -549,7 +558,7 @@ class Service:
             step = self.focus_steps[0]
             if step["op"] == "build":
                 return [{**step, "op": "supply"}, step]
-            if step["op"] == "door" and not observed.get("doorway"):
+            if step["op"] == "door" and not observed.get("ownDoorway", observed.get("doorway")):
                 return []
             return [step]
         tool = observed.get("nextTool") or {}
@@ -566,7 +575,8 @@ class Service:
             or (item == "iron_pickaxe" and stock.get("iron_ingot", 0) >= 3)
         )
         if item and (tool.get("ready") or (accessible and self.cfg.allow_build and self.cfg.allow_dig)):
-            return [{"op": "obtain", "item": item, "count": 1}]
+            fresh = tool.get("fresh") is True and self.cfg.transport == "forge" and stock.get(item, 0) > 0
+            return [{"op": "obtain", "item": item, "count": 1, **({"fresh": True} if fresh else {})}]
         return []
 
     @staticmethod
@@ -628,11 +638,21 @@ class Service:
             dump(
                 {
                     k: state.get(k)
-                    for k in ("pos", "hp", "food", "time", "rain", "inventory", "danger", "hand")
+                    for k in (
+                        "pos",
+                        "hp",
+                        "food",
+                        "time",
+                        "rain",
+                        "inventory",
+                        "danger",
+                        "hand",
+                        "home_protected",
+                    )
                 }
             ),
             dump(
-                {k: observed.get(k) for k in ("resources", "entities", "equipment", "blocks")}
+                {k: observed.get(k) for k in ("resources", "entities", "equipment", "blocks", "ownDoorway")}
                 if isinstance(observed, dict)
                 else {}
             ),
@@ -683,6 +703,8 @@ class Service:
             self.note("control", "自主计划只含跟随或暂停，保持当前同行状态")
             return
         checked = validate(actions, cfg, self.engine.state, admin=False)
+        if cfg.transport == "forge":
+            scope_sites(checked)
         if self.review_required(checked):
             self.idle_scene = (scene, now + min(180, 3 * cfg.autonomy_interval))
             self.note("task", "上次自主行动待核对，跳过重复计划 · " + describe(checked), level="warning")
@@ -1039,6 +1061,16 @@ class Service:
         return await self.engine.rpc("query", op="site", name=step["name"], pos=step.get("pos"))
 
     async def query(self, peer: Peer, query: dict) -> str:
+        if self.cfg.transport != "forge" and (
+            query["op"] in {"mods", "backpacks"} or ":" in str(query.get("item", ""))
+        ):
+            raise Refused("模组查询需要 Forge 服务端伙伴。")
+        if query["op"] == "backpacks" and not self.cfg.allow_storage:
+            raise Refused("查看精妙背包需要在面板允许容器与物品交互。")
+        if self.cfg.transport != "forge" and query["op"] == "search":
+            query = {**query, "item": material(query["item"])}
+            if ":" in query["item"]:
+                raise Refused("模组查询需要 Forge 服务端伙伴。")
         simple = self.inspect(peer, query)
         if simple is not None:
             return simple
@@ -1093,6 +1125,10 @@ class Service:
             query = {**query, "pos": position(query["pos"], self.cfg, self.engine.state)}
         result = await self.engine.rpc("query", **query)
         finish(result)
+        if query["op"] == "mods":
+            return "服务端模组 · " + "、".join(result)
+        if self.cfg.transport == "forge" and isinstance(result, dict) and "guide" in result:
+            return clean(result["guide"], 900)
         if query["op"] == "recall":
             return "\n".join(map(location_report, result)) or "这次联机在当前维度还没有相关地点记录。"
         if query["op"] == "needs":
@@ -1125,7 +1161,11 @@ class Service:
             return f"{query['item']} · 可用背包制作 {stages}（{'需要工作台' if result['table'] else '可手工'}），仍缺 {missing}。"
         if op == "recipe":
             return "\n".join(
-                ("工作台 " if r["table"] else "手工 ")
+                (
+                    clean(r["station"], 80) + " "
+                    if r.get("station")
+                    else ("工作台 " if r["table"] else "手工 ")
+                )
                 + " + ".join(f"{k} ×{n}" for k, n in r["needs"])
                 + f" → {r['makes']}"
                 for r in result
@@ -1491,6 +1531,8 @@ class Service:
                 self.rooms.landmarks(peer.room),
             )
             scope_edits(text, checked)
+            if self.cfg.transport != "forge" and any(":" in step.get("item", "") for step in checked):
+                raise Refused("模组物品需要 Forge 服务端伙伴。")
             if goal_id and (product := self.goals.product(goal_id)):
                 checked[-1]["product"] = product
             for step in checked:
@@ -1533,6 +1575,10 @@ class Service:
                             raise Refused("你指的不是木门。")
                         if step.pop("doorOnly", False) and not target["name"].endswith("_door"):
                             raise Refused("你指的不是门，请对准要拆的门。")
+                        if step["op"] == "enter" and not target["name"].endswith("_door"):
+                            raise Refused("你指的不是门，请指向入口。")
+                        if step["op"] == "bedspawn" and not target["name"].endswith("_bed"):
+                            raise Refused("你指的不是床，请指向床头或床尾。")
                         if step.get("item", target["name"]) != target["name"]:
                             raise Refused("指向的方块和要拆的材料不一致。")
                         step.update(
@@ -1974,6 +2020,31 @@ class Service:
         if not game and head in ("say", "说"):
             await self.relay(peer, tail)
             return "已加入游戏消息队列。"
+        if self.cfg.transport == "forge" and (order := home_order(body)) is not None:
+            self.ensure_control(peer)
+            if self.engine.mod_version == "0.1.0":
+                raise Refused("家园保护需要 Forge 服务端伙伴 0.1.1 或更新版本。")
+            link = self.rooms.link(peer)
+            if not link or not self.engine.online:
+                raise Refused("请先绑定游戏角色，并和伙伴一起上线。")
+            mode, radius = order
+            session = self.engine.session
+
+            def current():
+                return (
+                    self.engine.session == session
+                    and self.rooms.active(peer.room) is room
+                    and self.rooms.link(peer) is link
+                    and self.rooms.can_control(peer)
+                )
+
+            result = await self.engine.rpc(
+                "home", mode=mode, radius=radius, player=link.player, uuid=link.uuid, _guard=current
+            )
+            if not current() or not isinstance(result, str) or not result:
+                raise Refused("没有确认家园保护状态，请站在原处说「查看这里的保护」。")
+            self.note("control", "已确认家园保护操作 · " + mode)
+            return clean(result, 96)
         if head in ("mark", "标记"):
             self.ensure_control(peer)
             if not MARK.fullmatch(tail) or not self.engine.online:
@@ -2158,9 +2229,13 @@ class Service:
                 self.unconfirmed(job, "引擎未确认全部步骤", notify=not job.autonomous)
                 return
             ok, text, index = False, "引擎未确认全部步骤，请核对现场", len(job.actions) - 1
-        if job.goal_id:
-            if ok and (issue := unmet(job.actions[-1], data, text)):
+        if ok and (job.goal_id or job.actions[index]["op"] in ("enter", "bedspawn")):
+            if issue := unmet(job.actions[index], data, text):
+                if not job.goal_id:
+                    self.unconfirmed(job, issue, notify=not job.autonomous)
+                    return
                 ok, text = False, issue
+        if job.goal_id:
             proof = data.get("proof")
             wood = proof.get("wood") if isinstance(proof, dict) else data.get("wood")
             goal_report = self.goals.finish(
@@ -2640,6 +2715,7 @@ class Service:
                     not chat_only
                     and (
                         phrase.startswith(("mark ", "unmark "))
+                        or (self.cfg.transport == "forge" and home_order(phrase))
                         or parse_queue(body)
                         or autonomy_order(body)
                         or local(body)
@@ -2790,6 +2866,8 @@ class Service:
                     re.IGNORECASE,
                 )
             )
+            if public_action and self.cfg.transport == "forge" and home_order(body):
+                public_action = False
             if public_action and body and room and self.rooms.can_control(peer) and not SECRET.search(body):
                 self.journal.remember(peer.room, "QQ", self.author(peer), body)
             self.note("chat", ("QQ 私聊" if peer.private else "QQ 群聊") + " · 收到 /mp 请求")
@@ -2824,18 +2902,27 @@ class Service:
         body = addressed(text, self.cfg.alias, self.display_name) or (text if wake else "")
         if wake and self.rooms.can_control(peer) and body == text:
             # The host may leave the spoken name in the text after an @mention.
-            # Only perform a local persona lookup for a potential emergency/mute.
+            # Resolve persona names only for exact local controls.
             pm = getattr(self.ctx, "persona_manager", None)
             names = [p["name"] for p in getattr(pm, "personas_v3", ()) if p.get("name")]
             possible = (addressed(text, *names) or "").rstrip("。！!~～")
-            if is_stop(possible) or possible in QUIET:
+            if (
+                is_stop(possible)
+                or possible in QUIET
+                or room_plan(possible)
+                or (self.cfg.transport == "forge" and (home_order(possible) or light_order(possible)))
+            ):
                 with contextlib.suppress(Exception):
                     async with asyncio.timeout(0.7):
                         name, _ = await self.brain.selected_persona(peer)
                         body = addressed(text, name) or body
         phrase = body.rstrip("。！!~～").strip()
         if (
-            phrase in QUIET | {"聊起来", "继续聊天"}
+            (
+                phrase in QUIET | {"聊起来", "继续聊天"}
+                or room_plan(phrase)
+                or (self.cfg.transport == "forge" and (home_order(phrase) or light_order(phrase)))
+            )
             and self.rooms.can_control(peer)
             and self.rooms.link(peer)
         ):

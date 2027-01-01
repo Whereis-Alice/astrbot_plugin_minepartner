@@ -1,6 +1,7 @@
 'use strict'
 
 const { reserved } = require('./products')
+const { separation } = require('./shelter')
 
 const { goals: G } = require('mineflayer-pathfinder')
 const { SafeMovements, watchRoute } = require('./navigation')
@@ -271,7 +272,8 @@ class Controller {
     if (autonomous) {
       ensure(!this.suspended && !this.job && !this.reflex && !this.defending && !this.bot.isSleeping && !this.bot.vehicle,
         '自主计划已过期')
-      ensure(!args.admin && !args.actions.some(a => ['command', 'follow', 'guard', 'stop', 'stay', 'disengage', 'give', 'take', 'store', 'come', 'ride'].includes(a.op)), '自主计划不能代替玩家授权')
+      ensure(!args.admin && !args.actions.some(a => ['command', 'follow', 'guard', 'stop', 'stay', 'disengage', 'give', 'take', 'store', 'come', 'ride', 'bedspawn'].includes(a.op)), '自主计划不能代替玩家授权')
+      ensure(!args.actions.some(a => a.op === 'enter' && a.player), '自主任务不能代替玩家授权')
       const escort = this.escort?.mode === 'nearby' ? null : this.escort
       ensure((args.escort || null) === (escort?.player || null), '同行状态已改变')
       if (escort) {
@@ -284,7 +286,7 @@ class Controller {
     const first = args.actions[0].op
     if (first === 'stop' || first === 'stay') { this.stop(first === 'stop'); return { stopped: true } }
     ensure(!this.eating && Date.now() >= this.escapeUntil, '正在避险或进食，稍后再试')
-    this.cancel('被新任务接替', !autonomous && (args.handover === true || ['follow', 'guard', 'go', 'come', 'sleep', 'ride', 'retreat', 'revisit', 'seek'].includes(first)))
+    this.cancel('被新任务接替', !autonomous && (args.handover === true || ['follow', 'guard', 'go', 'come', 'sleep', 'enter', 'bedspawn', 'ride', 'retreat', 'revisit', 'seek'].includes(first)))
     this.suspended = false
     const job = { id: args.id, autonomous, admin: args.admin === true, actions: args.actions, index: 0,
       progress: null, controller: new AbortController(), until: Date.now() + 900000 }
@@ -305,7 +307,7 @@ class Controller {
         job.until = Date.now() + 900000
         job.progress = null
         job.proof = null
-        if (this.buildMoves && ['build', 'design', 'place', 'door'].includes(job.actions[i].op)) {
+        if (this.buildMoves && ['build', 'design', 'place', 'door', 'enter', 'bedspawn', 'sleep'].includes(job.actions[i].op)) {
           this.bot.pathfinder.setMovements(this.buildMoves)
         }
         const step = job.actions[i]
@@ -683,16 +685,20 @@ class Controller {
     escort.searching = false
     if (reunited) this.cue('found', now)
     const distance = b.entity.position.distanceTo(target.position)
-    const range = this.cfg.follow_distance
-    if (distance > range + 1) {
+    const crossing = separation(b, target)
+    const range = crossing ? 0 : this.cfg.follow_distance
+    if (crossing || distance > range + 1) {
       if (!this.lastPosition || this.lastPosition.distanceTo(b.entity.position) > 0.7) {
         this.lastPosition = b.entity.position.clone()
         this.stillSince = now
       }
       const stuck = now - this.stillSince > 2800 && now - this.lastPath > 2600
-      if (target !== this.followEntity || !b.pathfinder.goal || stuck) {
+      if (target !== this.followEntity || !b.pathfinder.goal || stuck || this.crossing !== crossing) {
         // Replan instead of jumping blindly at a closed door or a hazardous ledge.
         if (stuck) this.stillSince = now
+        const moves = crossing === 'room' ? this.buildMoves : this.travelMoves
+        if (moves && b.pathfinder.movements !== moves) b.pathfinder.setMovements(moves)
+        this.crossing = crossing
         b.pathfinder.setGoal(new G.GoalFollow(target, range), true)
         this.followEntity = target
         this.lastPath = now

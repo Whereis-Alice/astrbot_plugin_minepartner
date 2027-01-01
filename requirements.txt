@@ -1,1 +1,2 @@
-# Python dependencies are provided by AstrBot. Node dependencies live in engine/package-lock.json.
+# Issue per-bot TLS identities for Forge. Other Python dependencies are provided by AstrBot.
+cryptography>=41

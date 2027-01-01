@@ -2,6 +2,12 @@
 :root{--bg:#f2f5f2;--panel:#fff;--fg:#153631;--muted:#5f746f;--line:#dce6df;--soft:#f2f7f4;--pale:#e1f4e9;--accent:#087357;--solid:#10765c;--warn:#98571a;--alert:#fff5df;--bad:#b64536;--pink:#fff1ed;--track:#e5eee8;color-scheme:light}
 :root[data-theme=dark]{--bg:#101e20;--panel:#192b2c;--fg:#ebf4ef;--muted:#a4bdb9;--line:#324746;--soft:#213638;--pale:#1d483d;--accent:#7ddab5;--solid:#147559;--warn:#ffd398;--alert:#3e3425;--bad:#ff9c88;--pink:#472e2b;--track:#304644;color-scheme:dark}
 [hidden]{display:none!important}
+#serverGuides{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:stretch;gap:16px;margin-top:18px}
+.forgeMods{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:8px;margin-block:16px}
+.forgeMods .line{display:block;border:0;background:var(--soft);border-radius:9px;padding:9px 12px!important}.forgeMods span{font-size:12px;color:var(--muted);display:block}.forgeMods strong{font-size:13px;font-variant-numeric:tabular-nums}
+@media(min-width:921px){#server.forgeProfile .settings{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}}
+@media(max-width:920px){#server .settings aside{display:block}#serverGuides{grid-template-columns:minmax(0,1fr)}}
+#runtime details{padding:10px 0;border-block:1px solid var(--line)}#runtime summary{cursor:pointer;color:var(--accent);font-weight:600}#runtime p,#runtime strong,#dialogTitle{overflow-wrap:anywhere}.forgeNote{padding:12px 14px;border-radius:10px;line-height:1.65;color:var(--accent);background:var(--soft)}.forgeAddress,.forgeHelp{display:block;margin-block:10px}.forgeAddress{font-size:14px;font-weight:600}.forgeAddress input{width:100%;margin-top:6px;font-weight:400}#secret{font:13px/1.55 monospace;overflow-wrap:anywhere;max-height:42vh}#runtime .line strong{text-align:right}
 body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.62 'Segoe UI','Microsoft YaHei','PingFang SC',sans-serif;overflow-wrap:anywhere}
 header{position:sticky;top:0;z-index:3;background:var(--panel);border-bottom:1px solid var(--line)}
 .bar,main{width:min(1160px,94%);margin:auto}.bar,.brand,nav,button,.heading,.row,.kicker,h2,.line,.stat{display:flex;align-items:center;gap:10px;min-width:0}
@@ -140,3 +146,5 @@ main{padding:26px 0 12px}h1,h2,h3,p,ol{margin:0}h1{font-size:26px;font-weight:75
 @media(max-width:420px){.historyControls{grid-template-columns:1fr 1fr}.historyControls input{grid-column:1/-1}.historyControls #historyReset{grid-column:1/-1;padding:2px}.historyStat{gap:3px}.historyStat span{font-size:11px}#historyStats:not(:empty){gap:4px}#historyForm #historyExtra{gap:8px}.historyHeader .actions{gap:6px}.historyHeader .actions button{padding:6px}.historyHeader .actions i{display:none}.historyList .heading h2{font-size:14px}}
 
 #supplyActions{margin:12px 0 6px}#supplyActions button{flex:auto}#queueBuild{margin-top:9px;width:100%;color:var(--accent);white-space:normal}#supplyActions+#construct{padding-top:12px;border-top:1px solid var(--line)}
+#pairFiles .fileItem{padding:12px 14px;background:var(--soft);border-radius:12px;margin:12px 0;overflow-wrap:anywhere}
+#pairFiles .fileItem p{margin:0 0 8px}#pairFiles a{color:var(--accent);font-weight:650}#pairFiles .row{justify-content:space-between;flex-wrap:wrap;gap:4px 12px}#pairFiles .link{padding:4px}

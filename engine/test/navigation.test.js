@@ -9,6 +9,7 @@ const Move = require('mineflayer-pathfinder/lib/move')
 const { SafeMovements, watchRoute } = require('../navigation')
 const { DANGER, SENSITIVE } = require('../safety')
 const { Skills } = require('../skills')
+const { entry, separation, verifyBed, bedSpawn } = require('../shelter')
 const { doorway, frontDoor, chooseDoor } = require('../doors')
 const { viewpoints } = require('../exploration')
 const { builtByBot, canClear, canScaffold, recordPlacement, rememberConstruction, resource, watchConstruction } = require('../terrain')
@@ -47,6 +48,68 @@ function room (version = '1.20.1') {
   }
   return { moves, bot, put, start, plan, door }
 }
+
+test('an entrance points into the sheltered side even if the door faces out', () => {
+  for (const facing of ['east', 'west']) {
+    const { bot, put, door } = room()
+    bot.world = { raycast: () => null }
+    const target = { isValid: true, position: new Vec3(3.5, 64, 0.5) }
+    const upper = new Vec3(1, 65, 0)
+    door('oak_door', facing, true)
+    // A canopy of leaves does not distinguish a house from a freestanding door.
+    put(2, 67, 0, 'oak_leaves')
+    assert.equal(entry(bot, bot.blockAt(upper), false), undefined)
+    for (let x = 2; x < 6; x++) put(x, 67, 0, 'oak_planks')
+    assert.deepEqual(entry(bot, bot.blockAt(upper), false).inside, new Vec3(2, 64, 0))
+    assert.equal(separation(bot, target), 'room')
+    bot.entity.position = new Vec3(2.5, 64, 0.5)
+    assert.equal(separation(bot, target), '')
+    assert.equal(entry(bot, bot.blockAt(upper), false).already, true)
+    door('iron_door', facing, false)
+    assert.equal(entry(bot, bot.blockAt(upper), true), undefined)
+    door('iron_door', facing, true)
+    assert.ok(entry(bot, bot.blockAt(upper), true))
+  }
+})
+
+test('an opaque wild obstruction and a room use different follow policies', () => {
+  const { bot, put } = room()
+  bot.world = { raycast: () => ({ position: new Vec3(1, 65, 0) }) }
+  const target = { isValid: true, position: new Vec3(3.5, 64, 0.5) }
+  assert.equal(separation(bot, target), 'obstacle')
+  put(3, 66, 0, 'bricks')
+  assert.equal(separation(bot, target), 'room')
+})
+
+test('bed interaction refuses explosive or unknown dimensions before moving or clicking', async () => {
+  const { bot } = room()
+  let uses = 0
+  bot.activateBlock = async () => { uses++ }
+  for (const dimension of ['the_nether', 'the_end', 'minecraft:the_nether', 'unknown', undefined]) {
+    bot.game.dimension = dimension
+    await assert.rejects(bedSpawn({ bot }, {}), /主世界/)
+    assert.throws(() => verifyBed(bot, null), /主世界/)
+  }
+  assert.equal(uses, 0)
+})
+
+test('bed check accepts the matching head or foot, rejects a change to either half', () => {
+  const { bot, put } = room()
+  bot.game.dimension = 'overworld'
+  bot._client = new EventEmitter()
+  bot.supportFeature = key => key === 'blockStateId'
+  require('mineflayer/lib/plugins/bed')(bot)
+  const foot = new Vec3(1, 64, 0), head = new Vec3(2, 64, 0)
+  put(1, 64, 0, 'red_bed', { part: 'foot', occupied: false, facing: 'east' })
+  assert.throws(() => verifyBed(bot, bot.blockAt(foot)), /完整/)
+  put(2, 64, 0, 'red_bed', { part: 'head', occupied: false, facing: 'east' })
+  for (const pos of [foot, head]) assert.deepEqual(verifyBed(bot, bot.blockAt(pos)).position, head)
+  assert.throws(() => verifyBed(bot, bot.blockAt(head), 'blue_bed'), /变化/)
+  put(2, 64, 0, 'red_bed', { part: 'head', occupied: true, facing: 'east' })
+  assert.throws(() => verifyBed(bot, bot.blockAt(foot)), /占用/)
+  put(2, 64, 0, 'red_bed', { part: 'head', occupied: false, facing: 'north' })
+  assert.throws(() => verifyBed(bot, bot.blockAt(foot)), /完整/)
+})
 
 test('evidence survives reconnect but never grants privileges or crosses servers, accounts or dimensions', t => {
   const fs = require('node:fs')

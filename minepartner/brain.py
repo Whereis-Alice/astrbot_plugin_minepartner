@@ -21,7 +21,7 @@ from .worldtree import LoreTurn, WorldTree
 ACTIONS = """只输出 JSON 对象，如 {"say":"我跟着你。","actions":[{"op":"follow","player":"me"}]}。每步必须用 op 表示动作名，参数与 op 平级，如 {"op":"collect","item":"logs","count":3}。闲聊、问候或不需要动作时 actions 必须为空。stay 是中断任务并暂停自主行动，stop 是急停，仅在玩家明确要求时使用。优先规划能根据现状完成的步骤。
 follow/guard/come/look/wave 的 player 用 me 指当前发言人或在线玩家名。go/dig/activate 需 pos:[x,y,z]。只在当前玩家明确要求拆除建筑时用 dig 拆指定方块，可选 item 限定材料；玩家给出两个角时可加 end:[x,y,z] 从上到下拆。玩家说拆我指的方块用 {"op":"dig","pos":"target"}，不要猜坐标。泛指采资源用 collect，不能拆房子凑材料。
 collect(采掘方块)/craft(直接合成)/make(用背包自动补中间材料)/give/store/take/smelt 用 item 英文ID 和 count 整数，give 加 player。泛指砍木头用 collect 的 logs，任意原木做木板用 craft 的 planks。equip/use 用 item，place 加 pos。优先使用附近工作台。玩家允许就地放置或自主生存需要时，make 可加 bench:true。
-build 用 name=cabin/bridge/camp/tower/wall/pavilion，pos 可选，不要猜位置。内置图纸默认根据现有材料和可采的树选择木材，玩家点名时才加 wood（如 spruce 或 birch）。需要自己采集材料再施工就先 supply，按同一 name 的整张图纸备齐，prepare 只用背包。return 用 name 地标。gear 会比较防护、附魔及耐久，按需升级护甲和盾。无参数有 gear/stop/stay/eat/sleep/wake/attack/pickup/ride/dismount/fish/tend/dance/interact。
+build 用 name=cabin/bridge/camp/tower/wall/pavilion，pos 可选，不要猜位置。内置图纸默认根据现有材料和可采的树选择木材，玩家点名时才加 wood（如 spruce 或 birch）。需要自己采集材料再施工就先 supply，按同一 name 的整张图纸备齐，prepare 只用背包。return 用 name 地标。gear 会比较防护、附魔及耐久，按需升级护甲和盾。进屋用 enter，持续跟进屋用 follow，有后续任务时先用 enter 加 player=me 等两人进屋再继续，右键床设置自己的重生点用 bedspawn，入睡用 sleep。enter 或 bedspawn 可自动找门或床，明确指向时加 pos=target。无参数有 gear/stop/stay/eat/sleep/wake/attack/pickup/ride/dismount/fish/tend/dance/interact。
 不要求玩家报坐标。找东西并走近用 seek，item 用方块ID或 logs/bed/door 等，例如 {"op":"seek","item":"crafting_table"}，能换位观察并复查记忆。collect 也会自行找资源。revisit 用 item 回到曾亲眼见过的方块附近核实。
 玩家要求做门安好用 {"op":"door"}，可选 item 指定 oak_door 等，会自己找门洞、准备材料并装好。要求拆你面前的门用 {"op":"dig","pos":"front_door"}，拆玩家指的门用 dig 的 target。攻击会根据敌人选近战武器，采掘会选合适工具，不必反复 equip。
 玩家想拿到工具或备料首选 {"op":"obtain","item":"iron_pickaxe","count":1}，按背包补齐，能砍树、制工具、挖矿、烧炼取出、使用或制作设施。额外制作加 fresh:true。只用现成材料才用 make。交给玩家另接 give，未明确要求时不转交。
@@ -31,7 +31,7 @@ attack 可加 mob 指定普通敌怪英文 ID，clear 用 count 清理附近敌�
 DESIGN = """可用 design 动作，字段 design={"palette":{"A":"oak_planks"},"layers":[["AAA","A.A","AAA"],["A.A","...","A.A"]]}。
 每层是从北到南等宽行，字符从西到东，层自下而上。A-Z 对应调色板方块，点为留空。按材料和方块预算定尺寸，保证有支撑、入口和可达的落脚点。"""
 GAME_WORDS = re.compile(
-    r"我的世界|minecraft|\bmc\b|游戏里|挖|砍树|拆|自己玩|生存|盖|建造|跟随|护卫|保护我|采集|合成|地标|背包|方块|队友|坐标|打怪|狩猎|打猎|造桥|一起玩|种田|装备|钓鱼|矿|营地|木头|木板|村民|房子|回来|回家|跟我|放置|搭建|传送|装门|安门|做门|门洞|工作台|找树|找床|\b(?:go|follow|guard|build)\b",
+    r"我的世界|minecraft|\bmc\b|游戏里|挖|砍树|拆|自己玩|生存|盖|建造|跟随|护卫|保护我|采集|合成|地标|背包|方块|队友|坐标|打怪|狩猎|打猎|造桥|一起玩|种田|装备|钓鱼|矿|营地|木头|木板|村民|房子|回来|回家|跟我|放置|搭建|传送|装门|安门|做门|门洞|工作台|找树|找床|进屋|进房间|点床|右键床|重生点|复活点|\b(?:go|follow|guard|build)\b",
     re.IGNORECASE,
 )
 BUILD_WORDS = re.compile(r"建筑|盖|建造|搭建|小屋|造个|房子|造一|灯塔|城堡|图纸|像素画|桥梁|雕塑|蓝图")
@@ -52,6 +52,20 @@ def template_costs() -> dict:
         )
         for name, t in templates.items()
     }
+
+
+def forge_hint(actions) -> str:
+    names = "、".join(op for op in actions if isinstance(op, str) and re.fullmatch(r"[a-z_]{1,32}", op))
+    return (
+        "\n当前是 Forge 1.20.1。只用此服务端声明的动作（地标 return 与停止由面板处理）："
+        + names
+        + "。保留完整的模组命名空间，例如 botania:white_mystical_flower。"
+        "拆除时把玩家点名的方块 ID 写入 item。自主建造不用猜坐标，只有 ownDoorway 为真时才自主补门。"
+        "明确要求副手照明时用 equip 加 item=torch 和 hand=offhand，收起时 hand=stow。照明效果取决于动态光源配置。"
+        "自主采集只选可采候选。collect iron_ore 8 表示按方块数沿可见矿脉采掘，obtain raw_iron 8 表示按背包数量补足粗铁。"
+        "花药台、魔力池和精灵凝聚板仅能查询和备料。已有白雏菊时可用 obtain botania:livingrock 或 botania:livingwood_log，"
+        "需要普通石头或原木、适当工具和空位。精妙背包只读，包内物资不能直接用于制作或交付。其他特殊机器请先核对。"
+    )
 
 
 def compact(state: dict, marks: dict) -> dict:
@@ -77,6 +91,28 @@ def compact(state: dict, marks: dict) -> dict:
     data["marks"] = {
         k: v["pos"] for k, v in list(marks.items())[:10] if v["dimension"] == state.get("dimension")
     }
+    if isinstance(state.get("forge"), dict):
+        if state.get("home_protected") is True:
+            data["家园保护"] = "当前位于保护范围内，自主采集和施工请到外面选址"
+        data["服务端已加载"] = [
+            key
+            for key in (
+                "botania",
+                "ysm",
+                "ftbultimine",
+                "dynamiclights",
+                "curios",
+                "voicechat",
+                "terralith",
+                "ending",
+                "aiotbotania",
+                "mythicbotany",
+                "libx",
+                "sophisticatedcore",
+                "sophisticatedbackpacks",
+            )
+            if state["forge"].get(key)
+        ]
     if state.get("observed"):
         data["附近可见样本"] = state["observed"]
     if state.get("task"):
@@ -428,6 +464,8 @@ class Brain:
                 if misses >= 2 and until > time.monotonic():
                     providers.clear()
                 providers.append((fallback, True))
+            if cfg.transport == "forge" and role in {"goal", "game", "plan", "build", "replan", "autonomy"}:
+                system += forge_hint(state.get("forge_actions", []))
             prompt = dump(evidence)
             for backend, is_backup in providers:
                 if is_backup:

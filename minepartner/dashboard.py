@@ -21,6 +21,7 @@ from .settings import Refused, Settings, clean
 
 CONNECTION = (
     "transport",
+    "forge_route",
     "host",
     "port",
     "version",
@@ -51,6 +52,8 @@ class Dashboard:
                 for name, raw in stored.items()
                 if isinstance(raw, dict) and self.valid_name(name)
             }
+            for profile in self.profiles.values():
+                profile.setdefault("forge_route", "reverse")
         self.revision = secrets.token_hex(6)
         self.lock = asyncio.Lock()
         self.installing = None
@@ -176,6 +179,9 @@ class Dashboard:
             raise Refused("未知配置字段。")
         cfg = Settings.from_dict({**asdict(old), **raw})
         restart = (cfg.transport, cfg.relay_port) != (old.transport, old.relay_port)
+        restart |= cfg.transport == "forge" and (
+            cfg.world != old.world or cfg.username != old.username or cfg.forge_route != old.forge_route
+        )
         if cfg.engine() != old.engine() or restart:
             self._offline()
         changed_world = cfg.world != old.world
@@ -450,6 +456,9 @@ class Dashboard:
                 return await self._select(data.get("name"), data.get("join", False))
             if op in ("bookmark", "remove_bookmark"):
                 return await self._profile(data, op == "remove_bookmark")
+            if op in ("pair_forge", "export_pc"):
+                self._offline()
+                return await s.engine.game_pair(export=op == "export_pc")
             if op == "rotate":
                 self._offline()
                 return {"message": "仅显示一次，请妥善保管。", "token": await s.engine.rotate()}

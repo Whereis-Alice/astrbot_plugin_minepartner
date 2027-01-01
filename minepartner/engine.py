@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import secrets
@@ -14,6 +15,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from . import forge_link
 from .diagnostics import engine_detail
 from .settings import Refused, Settings, clean
 
@@ -48,7 +50,11 @@ class Engine:
         self.socket = self.runner = None
         self.provision = False
         self.smart_work = False
+        self.rooms_capable = False
         self.relay_secret = ""
+        self.pair: dict = {}
+        self.forge_actions: tuple[str, ...] = ()
+        self.mod_version = ""
         self.ready = False
         self.last_frame = 0.0
         self.started = 0.0
@@ -63,6 +69,25 @@ class Engine:
     async def submit_action(self, ticket: int, *, _guard=None, **args):
         if type(ticket) is not int or ticket <= max(self.action_fence, self.action_latest):
             raise Refused("操作已过期，未提交到游戏。")
+        if (
+            self.cfg.transport == "forge"
+            and self.socket is not None
+            and any(step.get("op") not in self.forge_actions for step in args.get("actions", []))
+        ):
+            raise Refused("当前 Forge 伙伴版本不支持此动作，整组未执行。")
+        if (
+            self.cfg.transport == "forge"
+            and self.mod_version == "0.1.0"
+            and any("hand" in step for step in args.get("actions", []))
+        ):
+            raise Refused("副手照明需要 Forge 服务端伙伴 0.1.1 或更新版本。")
+        if (
+            self.cfg.transport == "connector"
+            and self.socket is not None
+            and not self.rooms_capable
+            and any(step.get("op") in ("enter", "bedspawn") for step in args.get("actions", []))
+        ):
+            raise Refused("请将电脑连接器升级至 v1.8.0-beta.3 再使用进屋和设置重生点。")
         if (
             self.cfg.transport == "connector"
             and self.socket is not None
@@ -116,6 +141,8 @@ class Engine:
             "connecting": self.connecting,
             "desired": self.desired,
             "connector": self.socket is not None,
+            "forge_actions": list(self.forge_actions),
+            "mod_version": self.mod_version,
             "smart_work": self.cfg.transport == "local" or (self.socket is not None and self.smart_work),
             "provision": self.cfg.transport == "local" or (self.socket is not None and self.provision),
             "login": self.login,
@@ -135,13 +162,18 @@ class Engine:
 
     async def initialize(self, *, autostart: bool = True) -> None:
         self.home.mkdir(parents=True, exist_ok=True)
-        if self.cfg.transport == "connector":
+        self.pair = forge_link.load(self.key_file, self.cfg) if self.cfg.game_link else {}
+        self.relay_secret = self.pair.get("token", "")
+        if self.needs_listener:
             await self.listen()
         self.ready = True
         self.spawn(self.events())
         self.spawn(self.watch())
         if autostart and self.cfg.auto_connect and not self.cfg.login_error:
-            self.desired = True
+            if self.cfg.game_link and not self.pair:
+                self.reason = "请先在服务器设置里生成本服的配对文件。"
+            else:
+                self.desired = True
 
     async def events(self) -> None:
         while True:
@@ -176,8 +208,10 @@ class Engine:
                         await self._close()
                         self._lost("未收到引擎心跳")
             if self.desired and not self.connecting and not self.active and now >= self.next_try:
-                if self.cfg.transport == "connector" and self.socket is None:
-                    self.reason = "正在等待内网连接器"
+                if self.needs_listener and self.socket is None:
+                    self.reason = (
+                        "正在等待 Forge 伙伴" if self.cfg.transport == "forge" else "正在等待内网连接器"
+                    )
                     continue
                 with contextlib.suppress(Refused):
                     await self.start(manual=False)
@@ -195,8 +229,10 @@ class Engine:
                 fut.set_exception(Refused("游戏连接已断开"))
         if self.desired and self.cfg.reconnect:
             self.failures += 1
-            if self.failures <= 8:
-                self.next_try = time.monotonic() + min(150, 3 * 2 ** (self.failures - 1))
+            if self.cfg.game_link or self.failures <= 8:
+                self.next_try = time.monotonic() + min(
+                    60 if self.cfg.game_link else 150, 3 * 2 ** min(self.failures - 1, 6)
+                )
             else:
                 self.desired = False
                 self.reason = "达到重试上限，" + self.reason
@@ -215,12 +251,19 @@ class Engine:
             self.desired = True
             if self.on_event:
                 self.on_event("connection", "正在连接游戏" if manual else f"开始第 {self.failures} 次重连")
-            if self.cfg.transport == "connector" and self.socket is None:
-                self.reason = "等待内网连接器，设备上线后将自动加入"
+            if self.cfg.game_link and not self.pair:
+                self.desired = False
+                raise Refused("请先在服务器设置里生成本服的配对文件。")
+            if self.needs_listener and self.socket is None:
+                self.reason = (
+                    "等待 Forge 模组接入后加入"
+                    if self.cfg.transport == "forge"
+                    else "等待内网连接器，设备上线后将自动加入"
+                )
                 if self.on_event:
                     self.on_event("connection", self.reason)
                 return self.status()
-            if self.proc:
+            if self.proc or (self.cfg.forge_host and self.socket is not None):
                 await self._close()
             self.connecting = True
             self.session += 1
@@ -228,7 +271,9 @@ class Engine:
             self.reason = "正在连接服务器"
             self.next_try = 0
             try:
-                if self.cfg.transport == "local":
+                if self.cfg.forge_host:
+                    await self.dial_forge()
+                elif self.cfg.transport == "local":
                     info = self.status()
                     if not info["node"] or not info["dependencies"]:
                         self.desired = False
@@ -323,6 +368,8 @@ class Engine:
                 and self.on_reset
             ):
                 self.on_reset(self.state)
+            if self.cfg.transport == "forge" and data.get("online"):
+                data["forge_actions"] = list(self.forge_actions)
             self.state = data
             if self.on_progress and isinstance(data.get("task"), dict):
                 self.on_progress(data["task"])
@@ -337,6 +384,8 @@ class Engine:
             else:
                 self.reason = "等待重生或切换维度"
         elif event == "end":
+            if self.cfg.transport == "forge" and data.get("manual") is True:
+                self.desired = False
             self._lost(engine_detail(data.get("reason"), "游戏连接已关闭"))
         elif event == "login":
             self.login = {
@@ -407,6 +456,10 @@ class Engine:
         if self.socket is not None:
             with contextlib.suppress(Refused):
                 await self.rpc("close", timeout=2)
+            if self.cfg.forge_host and self.socket is not None:
+                old = self.socket
+                self.clear_socket()
+                await old.close()
         proc, self.proc = self.proc, None
         if proc and proc.returncode is None:
             if proc.stdin:
@@ -438,11 +491,119 @@ class Engine:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
 
+    @property
+    def needs_listener(self) -> bool:
+        return self.cfg.transport == "connector" or (
+            self.cfg.transport == "forge" and not self.cfg.forge_host
+        )
+
+    @property
+    def key_file(self) -> Path:
+        if self.cfg.transport == "forge":
+            scope = hashlib.sha256(self.cfg.world.encode()).hexdigest()[:32]
+            if self.cfg.game_link:
+                return self.home / f"forge-{scope}.pair"
+            return self.home / f"forge-{scope}.key"
+        return self.home / "connector.key"
+
+    def forge_hello(self, hello: dict) -> bool:
+        actions = hello.get("actions")
+        return (
+            hello.get("minecraft") == "1.20.1"
+            and hello.get("username") == self.cfg.username
+            and str(hello.get("host", "")).lower() == self.cfg.host.lower()
+            and type(hello.get("port")) is int
+            and hello.get("port") == self.cfg.port
+            and isinstance(actions, list)
+            and 0 < len(actions) <= 100
+            and all(isinstance(op, str) and op.isidentifier() and len(op) <= 32 for op in actions)
+        )
+
+    async def game_pair(self, *, export: bool = False) -> dict:
+        async with self.lock:
+            if not self.cfg.game_link or self.cfg.login_error or not self.ready:
+                raise Refused("请先选好 Forge 本机直连或电脑中转，保存当前服务器配置。")
+            if self.active or self.connecting or self.desired:
+                raise Refused("请先离开游戏并取消重连。")
+            if export:
+                if not self.pair or self.cfg.forge_route != "pc":
+                    raise Refused("请先为本服生成配对文件，选择电脑中转。")
+                client = {**self.pair, "token": secrets.token_urlsafe(32)}
+                result = {}
+            else:
+                server, client = await asyncio.to_thread(forge_link.issue, self.cfg)
+                result = {"server": server}
+            try:
+                forge_link.save(self.key_file, client)
+            except OSError as exc:
+                raise Refused("无法保存本服配对，请检查插件数据目录。") from exc
+            self.pair = client
+            self.relay_secret = client["token"]
+            if self.socket is not None:
+                await self.socket.close(code=4003)
+            if self.cfg.forge_route == "pc":
+                result["pc"] = {**client, "relay_port": self.cfg.relay_port}
+            self.reason = "请启动电脑中转" if self.cfg.forge_route == "pc" else "已配对，加入时连接游戏服"
+            return result
+
+    def clear_socket(self) -> None:
+        self.socket = None
+        self.provision = self.smart_work = False
+        self.rooms_capable = False
+        self.forge_actions = ()
+        self.mod_version = ""
+
+    async def dial_forge(self) -> None:
+        link = await forge_link.ForgeStream.open(self.home, self.cfg, self.pair)
+        try:
+            async with asyncio.timeout(8):
+                hello = await link.receive_json()
+            if not (
+                hello.get("protocol") == hello.get("forge") == hello.get("terrain") == 1
+                and self.forge_hello(hello)
+                and "token" not in hello
+            ):
+                raise Refused("游戏端口返回的伙伴档案不匹配，请核对游戏名、地址和端口。")
+            await link.send_str('{"ready":true,"forge":1,"want":true}')
+        except (TimeoutError, OSError, ValueError, RecursionError) as exc:
+            await link.close()
+            if isinstance(exc, Refused):
+                raise
+            raise Refused("未收到 Forge 伙伴握手，请核对本服配对文件和是否已有其他连接。") from exc
+        except BaseException:
+            await link.close()
+            raise
+        self.socket = link
+        self.forge_actions = tuple(hello["actions"])
+        self.mod_version = clean(hello.get("mod_version"), 18)
+        self.provision = "obtain" in self.forge_actions
+        self.spawn(self.read_forge(link))
+
+    async def read_forge(self, link: forge_link.ForgeStream) -> None:
+        try:
+            while self.socket is link:
+                msg = await link.receive_json()
+                if self.socket is not link:
+                    return
+                if "heartbeat" in msg:
+                    self.last_frame = time.monotonic()
+                    await link.send_str('{"heartbeat":true}')
+                else:
+                    self.handle(msg)
+        except (OSError, ValueError, TimeoutError, RecursionError):
+            pass
+        finally:
+            if self.socket is link:
+                self.clear_socket()
+                if self.active or self.connecting:
+                    self._lost("Forge 本机直连断开")
+            await link.close()
+
     async def listen(self) -> None:
         from aiohttp import web
 
-        file = self.home / "connector.key"
-        if file.exists():
+        file = self.key_file
+        if not self.cfg.game_link and file.exists():
             self.relay_secret = file.read_text(encoding="utf-8").strip()
         app = web.Application(client_max_size=65536)
         app.router.add_get("/minepartner", self.accept)
@@ -456,11 +617,13 @@ class Engine:
             raise Refused("连接器回环端口不可用，请更换端口。") from exc
 
     async def rotate(self) -> str:
+        if self.cfg.game_link:
+            raise Refused("请在本服档案中生成 Forge 配对文件。")
         if self.runner is None:
-            raise Refused("请先切换到内网连接器模式。")
+            raise Refused("请先切换到电脑连接器或 Forge 伙伴模式。")
         await self.disconnect()
         secret = secrets.token_urlsafe(32)
-        file = self.home / "connector.key"
+        file = self.key_file
         with os.fdopen(
             os.open(file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8"
         ) as f:
@@ -478,7 +641,13 @@ class Engine:
         socket = web.WebSocketResponse(heartbeat=18, max_msg_size=65536, compress=False)
         await socket.prepare(request)
         try:
-            hello = await socket.receive_json(timeout=6)
+            # The PC is already on the AstrBot websocket when it starts the game-side handshake.
+            hello = await socket.receive_json(timeout=22 if self.cfg.game_link else 6)
+            forge = self.cfg.transport == "forge"
+            # Leave an idle PC connector able to retry after changing server profiles.
+            if isinstance(hello, dict) and (hello.get("forge") == 1) != forge:
+                await socket.close(code=4004, message=b"Inactive backend")
+                return socket
             if (
                 not isinstance(hello, dict)
                 or hello.get("protocol") != 1
@@ -490,6 +659,14 @@ class Engine:
             ):
                 await socket.close(code=4003)
                 return socket
+            if forge and (not self.forge_hello(hello) or self.cfg.game_link != (hello.get("pc") == 1)):
+                self.reason = "Forge 配对的服务器地址、端口、游戏名或模组版本不匹配"
+                await socket.close(code=4004)
+                return socket
+            if forge and hello.get("terrain") != 1:
+                self.reason = "Forge 模组缺少建筑保护能力，请更新服务端伙伴"
+                await socket.close(code=4004)
+                return socket
             if hello.get("terrain") != 1:
                 # Older connectors run their own unguarded pathfinder. They
                 # cannot safely interpret independent travel/work permissions.
@@ -500,19 +677,28 @@ class Engine:
                 await socket.close(code=4003, message=b"Update MinePartner Connector to v1.4.0+")
                 return socket
             self.socket = socket
-            self.provision = hello.get("provision") == 1
+            if forge:
+                self.forge_actions = tuple(hello["actions"])
+                self.mod_version = clean(hello.get("mod_version"), 18)
+            self.provision = "obtain" in self.forge_actions if forge else hello.get("provision") == 1
             self.smart_work = hello.get("smart_work") == 1
-            if self.provision and not self.smart_work and self.on_event:
+            self.rooms_capable = hello.get("rooms") == 1
+            if not forge and self.provision and not self.smart_work and self.on_event:
                 self.on_event("warning", "旧电脑连接器不支持物品核对和新版建筑识别，请更新至 v1.7.0 或以上")
-            if not self.provision and self.on_event:
+            if not forge and not self.provision and self.on_event:
                 self.on_event("warning", "自动备料需要 v1.6.0 或更新的电脑连接器，原有功能仍可使用")
-            await socket.send_json({"ready": True})
-            self.reason = "连接器已就绪，等待加入服务器"
+            welcome = {"ready": True, "forge": 1} if forge else {"ready": True}
+            if self.cfg.game_link:
+                welcome["want"] = self.desired
+            await socket.send_json(welcome)
+            self.reason = "Forge 伙伴已配对，等待加入" if forge else "连接器已就绪，等待加入服务器"
             async for msg in socket:
                 if msg.type != WSMsgType.TEXT:
                     break
                 frame = msg.json()
                 if isinstance(frame, dict) and "heartbeat" in frame:
+                    if socket is self.socket and self.cfg.game_link:
+                        self.last_frame = time.monotonic()
                     await socket.send_json({"heartbeat": True})
                 else:
                     self.handle(frame)
@@ -520,9 +706,8 @@ class Engine:
             pass
         finally:
             if self.socket is socket:
-                self.socket = None
-                self.provision = self.smart_work = False
+                self.clear_socket()
                 if self.active or self.connecting:
-                    self._lost("内网连接器断开")
+                    self._lost("Forge 模组断开" if self.cfg.transport == "forge" else "内网连接器断开")
             await socket.close()
         return socket

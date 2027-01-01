@@ -29,6 +29,16 @@ auth/
 .gradle/
 fabric/build/
 fabric/run/
+forge/build/
+forge/run/
+forge/logs/
+forge-known-hosts
+minepartner-forge.json
+minepartner-bots/
+*.pair
+forge-pc*.json
+forge-ssh.json
+mp-server-*.json
 *.jks
 *.hprof
 *.kts.bak

@@ -581,7 +581,7 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已提交", receipt)
         await wait_for(lambda: sum(p.get("command") == "weather clear" for p in self.packets) == 2)
 
-    async def laboratory(self, version="1.20.4", **overrides):
+    async def laboratory(self, version="1.20.4", *, via_qq=False, **overrides):
         async def receive(kind, data):
             self.events.append((kind, data))
 
@@ -595,9 +595,15 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         cfg = Settings(
             host="127.0.0.1", port=self.packets[0]["port"], version=version, reconnect=False, **overrides
         )
-        e = Engine(cfg, self.home, receive)
-        self.addAsyncCleanup(e.shutdown)
-        await e.initialize()
+        if via_qq:
+            self.service = Service(None, cfg, self.home, AsyncMock(return_value=True))
+            self.addAsyncCleanup(self.service.shutdown)
+            await self.service.initialize()
+            e = self.service.engine
+        else:
+            e = Engine(cfg, self.home, receive)
+            self.addAsyncCleanup(e.shutdown)
+            await e.initialize()
         await e.start()
         await wait_for(lambda: e.online, 20)
         return e
@@ -792,6 +798,121 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_follow_opens_wooden_door_once_1201(self):
         await self._door_route("1.20.1", "closed", True)
+
+    async def _house(self, mode, *, via_qq=False):
+        e = await self.laboratory("1.20.1", via_qq=via_qq, follow_distance=7)
+        for z in range(2, 9):
+            for y in range(64, 67):
+                if z != 5 or y == 66:
+                    await self._inject("resource", f"oak_planks 10 {y} {z}")
+            for x in range(11, 16):
+                await self._inject("resource", f"oak_planks {x} 67 {z}")
+        await self._inject("door", "oak_door " + mode)
+        await asyncio.sleep(0.4)
+        return e
+
+    async def _room(self, mode, follow):
+        e = await self._house(mode)
+        step = {"op": "follow", "player": "Alex"} if follow else {"op": "enter"}
+        await e.rpc("action", id="inside", actions=[step])
+        if not follow:
+            result = await wait_for(lambda: self.result_for("inside"), 18)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["proof"]["inside"], [11, 64, 5])
+        await wait_for(lambda: any(p.get("step", [0])[0] >= 11 for p in self.packets), 12)
+        self.assertEqual(sum("clickDoor" in p for p in self.packets), 0 if mode == "open" else 1)
+        self.assertFalse(any("attemptedDig" in p for p in self.packets))
+
+    async def test_enter_house_without_coordinates(self):
+        await self._room("closed", False)
+
+    async def test_follow_into_open_door_inside_normal_range(self):
+        await self._room("open", True)
+
+    async def test_follow_into_closed_door_inside_normal_range(self):
+        await self._room("closed", True)
+
+    async def test_wait_for_guide_inside_before_using_bed(self):
+        e = await self._house("closed")
+        await self._inject("alex", "9.5")
+        await self._inject("bed", "confirm 12 6")
+        await asyncio.sleep(0.3)
+        await e.rpc("action", id="escort", actions=[{"op": "enter", "player": "Alex"}, {"op": "bedspawn"}])
+        await asyncio.sleep(1.1)
+        self.assertFalse(self.result_for("escort"))
+        self.assertFalse(any("clickedBed" in p or "clickDoor" in p for p in self.packets))
+        await self._inject("alex", "14.5")
+        result = await wait_for(lambda: self.result_for("escort"), 18)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["proof"]["confirmed"])
+        self.assertEqual(sum("clickDoor" in p for p in self.packets), 1)
+        self.assertGreaterEqual(next(p["xSelf"] for p in self.packets if "clickedBed" in p), 11)
+        self.assertFalse(any("attemptedDig" in p for p in self.packets))
+
+    async def test_qq_escort_and_spawn_through_local_engine(self):
+        await self._house("closed", via_qq=True)
+        svc = self.service
+        peer = Peer('["test","group","home"]', "test:GroupMessage:home", "aiocqhttp", "caller", "小树", False)
+        svc.rooms.request(peer)
+        svc.rooms.approve(peer.room)
+        code = svc.rooms.issue(peer, "Alex", "00000001222233334444555555555555")
+        svc.rooms.confirm(peer, code)
+        await self._inject("alex", "9.5")
+        await self._inject("bed", "confirm 12 6")
+        await asyncio.sleep(0.3)
+        used, _, _ = await svc.qq(peer, svc.display_name + "，跟着我进屋后去点床", "home1")
+        self.assertTrue(used)
+        await asyncio.sleep(1)
+        self.assertIsNotNone(svc.job)
+        self.assertFalse(any("clickedBed" in p or "clickDoor" in p for p in self.packets))
+        await self._inject("alex", "14.5")
+        await wait_for(lambda: svc.send.await_count > 0, 20)
+        self.assertIn("已设置重生点", svc.send.await_args.args[1])
+        self.assertIn("已完成 · 第 2/2 步", await svc.receipts(peer))
+        self.assertEqual(sum("clickDoor" in p for p in self.packets), 1)
+        self.assertEqual(sum("clickedBed" in p for p in self.packets), 1)
+        self.assertGreaterEqual(next(p["xSelf"] for p in self.packets if "clickedBed" in p), 11)
+        self.assertFalse(any("attemptedDig" in p for p in self.packets))
+
+    async def test_bedspawn_wakes_at_night_and_skips_occupied_bed(self):
+        e = await self.laboratory("1.20.1")
+        await self._inject("time", "15000")
+        await self._inject("bed", "taken")
+        await asyncio.sleep(0.3)
+        await e.rpc("action", id="occupied", actions=[{"op": "bedspawn", "pos": [10, 64, 5]}])
+        result = await wait_for(lambda: self.result_for("occupied"), 5)
+        self.assertFalse(result["ok"], result)
+        self.assertFalse(any("clickedBed" in p for p in self.packets))
+        await self._inject("bed", "night 10 6")
+        await asyncio.sleep(0.3)
+        await e.rpc("action", id="night", actions=[{"op": "bedspawn"}])
+        result = await wait_for(lambda: self.result_for("night"), 10)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(sum("clickedBed" in p for p in self.packets), 1)
+        await wait_for(lambda: any(p.get("woke") for p in self.packets), 3)
+
+    async def test_bedspawn_day_and_false_confirmation(self):
+        e = await self.laboratory("1.20.1")
+        for mode in ("confirm", "plain"):
+            await self._inject("bed", mode)
+            await asyncio.sleep(0.3)
+            await e.rpc("action", id=mode, actions=[{"op": "bedspawn"}])
+            result = await wait_for(lambda mode=mode: self.result_for(mode), 10)
+            self.assertEqual(result["ok"], mode == "confirm", result)
+            self.assertEqual(result.get("proof", {}).get("confirmed", False), mode == "confirm")
+        self.assertEqual(sum("clickedBed" in p for p in self.packets), 2)
+
+    async def test_find_unseen_bed_via_visible_door(self):
+        e = await self._house("closed")
+        await self._inject("bed", "confirm 12 6")
+        await asyncio.sleep(0.3)
+        await e.rpc("action", id="inside-bed", actions=[{"op": "bedspawn"}])
+        result = await wait_for(lambda: self.result_for("inside-bed"), 18)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["proof"]["confirmed"])
+        self.assertEqual(sum("clickDoor" in p for p in self.packets), 1)
+        self.assertGreaterEqual(next(p["xSelf"] for p in self.packets if "clickedBed" in p), 11)
+        self.assertFalse(any("attemptedDig" in p for p in self.packets))
 
     async def test_walk_opens_wooden_door_once_12111(self):
         await self._door_route("1.21.11", "closed")

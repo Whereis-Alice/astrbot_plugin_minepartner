@@ -34,7 +34,20 @@ from .settings import Refused, Settings, clean, player_id
 # Delay only typed tasks. A look direction, demolition order or command is valid
 # in its original turn only. Non-repeatable jobs are never retried on their own.
 REPEATABLE = {"obtain", "supply", "seek", "equip", "gear", "come", "follow", "guard"}
-ONCE = {"collect", "make", "craft", "prepare", "build", "door", "give", "eat", "sleep", "tend"}
+ONCE = {
+    "collect",
+    "make",
+    "craft",
+    "prepare",
+    "build",
+    "door",
+    "give",
+    "eat",
+    "sleep",
+    "tend",
+    "enter",
+    "bedspawn",
+}
 # Match workshop.treeLogs. Bamboo, nether planks and stripped logs are separate items.
 TREE_SPECIES = "oak birch spruce jungle acacia dark_oak cherry mangrove pale_oak".split()
 WOOD = {"logs": tuple(x + "_log" for x in TREE_SPECIES), "planks": tuple(x + "_planks" for x in TREE_SPECIES)}
@@ -271,12 +284,23 @@ def prerequisite(new: list[dict], step: dict) -> dict | None:
 def unmet(step: dict, data: dict, text: str) -> str:
     """Validate the last action independently of the human-readable message."""
     op = step["op"]
-    if op not in ("give", "supply", "obtain"):
+    if op not in ("give", "supply", "obtain", "enter", "bedspawn"):
         return ""
     supplied = "proof" in data
     proof = data.get("proof")
     if not isinstance(proof, dict) or proof.get("op") != op:
         proof = {}
+    if op == "bedspawn":
+        return "" if proof.get("confirmed") is True else "未收到重生点确认，可能已设置或被服务器拒绝"
+    if op == "enter":
+        at = proof.get("inside")
+        if step.get("player") and str(proof.get("player", "")).lower() != str(step["player"]).lower():
+            return "未确认已跟随指定玩家进屋"
+        return (
+            ""
+            if isinstance(at, list) and len(at) == 3 and all(type(v) is int for v in at)
+            else "未确认已进入屋内"
+        )
     old = text.split("；")[-1]
     if op == "give":
         item, player, n = step["item"], step["player"], step["count"]
@@ -598,7 +622,9 @@ class Goals:
             if raw.get("pos") is not None or raw.get("end") is not None:
                 raise Refused("待办按目标自动选址。指定位置的操作请直接下达。")
             step = validate([raw], s.cfg, s.engine.state, link.player if link else "")[0]
-            if step["op"] in ("give", "come", "follow", "guard"):
+            if step["op"] in ("give", "come", "follow", "guard") or (
+                step["op"] == "enter" and "player" in step
+            ):
                 if not link or step.get("player", "").lower() != link.player.lower():
                     raise Refused("延后交付、会合与护卫仅支持自己绑定的角色。")
                 step["player"] = "me"

@@ -119,7 +119,24 @@ async function run () {
         apiPost: async (key, payload) => {
           window.actions.push(payload)
           if (payload.op === 'site') return { site: { origin: [6, 64, 8], dimension: 'overworld', total: 71, remaining: 71, missing: {}, grounded: 15 } }
-          if (payload.op === 'save') Object.assign(data.settings.settings, payload.settings)
+          if (payload.op === 'save') {
+            Object.assign(data.settings.settings, payload.settings)
+            data.state.listening = data.settings.settings.transport !== 'local'
+            data.state.revision = data.settings.revision += '1'
+            if (payload.settings.host) data.settings.active_profile = Object.keys(data.settings.profiles).find(n =>
+              Object.entries(data.settings.profiles[n]).every(([k, v]) => data.settings.settings[k] === v)) || ''
+            return { revision: data.state.revision, active_profile:data.settings.active_profile, message: '已保存' }
+          }
+          if (payload.op === 'rotate') {
+            data.state.paired = true
+            return { token: 'demo'.repeat(11) }
+          }
+          if (['pair_forge', 'export_pc'].includes(payload.op)) {
+            data.state.paired = true
+            const { forge_route, username } = data.settings.settings
+            return { ...(payload.op === 'pair_forge' && { server: { username, gameLink: { name: 'sample' } } }),
+              ...(forge_route === 'pc' && { pc: { username, mode: 'minepartner-forge-1', token: 'private-pc-demo' } }) }
+          }
           const { profiles, settings } = data.settings
           if (['bookmark', 'remove_bookmark', 'select_profile'].includes(payload.op)) {
             if (payload.op === 'bookmark') {
@@ -614,8 +631,113 @@ async function run () {
     assert.equal(await page.evaluate(() => actions.at(-1).action), 'build cabin 6 64 8')
     await page.locator('#panic').click()
     assert.equal(await page.evaluate(() => actions.at(-1).op), 'stop')
+    await nav('server')
+    await page.evaluate(async () => {
+      Object.assign(window.mock.state, { desired: false, state: { online: false }, paired: false, connector: false })
+      await refresh(true)
+    })
+    const saveServer = () => page.locator('#serverForm button[type="submit"]').click()
+    await page.fill('[name="version"]', '1.21.4')
+    await page.selectOption('[name="transport"]', 'forge')
+    assert.equal(await page.isVisible('[name="auth"]'), false)
+    assert.equal(await page.isVisible('[name="version"]'), false)
+    assert.equal(await page.inputValue('[name="version"]'), '1.20.1')
+    await page.selectOption('[name="transport"]', 'local')
+    assert.equal(await page.inputValue('[name="version"]'), '1.21.4')
+    await page.selectOption('[name="transport"]', 'forge')
+    await page.fill('[name="username"]', 'Alice')
+    await saveServer()
+    await page.locator('#forgeUrl').waitFor({state:'visible'})
+    const pair = page.locator('#runtime button')
+    await page.fill('#forgeUrl', 'ws://public.example.org')
+    await pair.click()
+    assert.equal(await page.evaluate(() => window.actions.at(-1).op), 'save')
+    await page.fill('#forgeUrl', 'wss://bot.example.org')
+    await page.evaluate(() => refresh(true))
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'forgeUrl')
+    await page.fill('[name="port"]', '25578')
+    await pair.click()
+    assert.equal(await page.evaluate(() => window.actions.at(-1).op), 'save')
+    await saveServer()
+    assert.equal(await page.inputValue('#forgeUrl'), '')
+    await page.fill('#forgeUrl', 'wss://bot.example.org')
+    await pair.click()
+    await page.locator('#secret').waitFor()
+    const cfg = JSON.parse(await page.inputValue('#secret'))
+    assert.deepEqual(cfg, {host:'mc.example.org',port:25578,username:'Alice',url:'wss://bot.example.org/minepartner',token:'demo'.repeat(11)})
+    await page.click('#confirm')
+    await page.waitForFunction(() => !document.querySelector('#secret').value)
+    await pair.click()
+    await page.click('#cancel')
+    assert.equal(await page.evaluate(() => actions.filter(a => a.op === 'rotate').length), 1)
+    for (const route of ['pc', 'host']) {
+      await page.selectOption('[name="forge_route"]', route)
+      await page.fill('[name="username"]', 'Moss_24')
+      await saveServer()
+      assert.equal(await page.isVisible('#forgeUrl'), false)
+      assert.equal(await page.isVisible('[name="relay_port"]'), route === 'pc')
+      await page.locator('#runtime .compact').click()
+      await page.click('#confirm')
+      await page.locator('#pairFiles a').first().waitFor()
+      const files = await page.locator('#pairFiles a').evaluateAll(list => list.map(a => a.download))
+      assert.deepEqual(files, ['mp-server-Moss_24.json', ...(route === 'pc' ? ['forge-pc-Moss_24.json'] : [])])
+      await page.locator('#pairFiles button').first().click()
+      const file = await page.inputValue('#secret')
+      assert.equal(JSON.parse(file).username, 'Moss_24')
+      assert.ok(!file.includes('private-pc-demo'))
+      await page.setViewportSize({ width: 320, height: 700 })
+      assert.ok(await page.evaluate(() => document.querySelector('#dialog').scrollWidth <= document.querySelector('#dialog').clientWidth))
+      await page.click('#confirm')
+      await page.waitForFunction(() => !document.querySelector('#secret').value && !document.querySelector('#pairFiles a'))
+      if (route === 'pc') {
+        await page.locator('#runtime .link').click()
+        await page.click('#confirm')
+        await page.locator('#pairFiles a').first().waitFor()
+        assert.equal(await page.locator('#pairFiles a').count(), 1)
+        assert.equal(await page.locator('#pairFiles a').getAttribute('download'), 'forge-pc-Moss_24.json')
+        await page.click('#confirm')
+      }
+      await page.setViewportSize({ width: 1280, height: 930 })
+    }
+    await page.evaluate(async () => {
+      Object.assign(window.mock.state, { connector: true, desired: true, mod_version:'0.1.2',
+        forge_actions:['follow','guard','enter','bedspawn','seek','collect','obtain','craft','activate','gear','door','dig','give','supply','build'],
+        state: { online:true, version:'1.20.1', name:'Moss_24',food:18,hp:20, time:'白天',home_protected:false,
+          forge:{version:'47.4.6',items:2800,blocks:1910,botania:'1.20.1-457-FORGE',ysm:'2.6.5',ftbultimine:'2001.1.8',
+            aiotbotania:'1.20.1-4.0.8',mythicbotany:'1.20.1-4.0.4',libx:'1.20.1-5.0.14',
+            sophisticatedbackpacks:'3.26.30.2331',sophisticatedcore:'1.5.54.2580',dynamiclights:'1.20.1.3',
+            ftblibrary:'2001.2.13',architectury:'9.2.14',curios:'5.14.1+1.20.1',voicechat:'2.6.28',patchouli:'1.20.1-85-FORGE'} } })
+      document.getElementById('toast').hidden = true
+      await refresh(true)
+    })
+    assert.match(await page.textContent('#runtime'), /FTB Ultimine/)
+    assert.match(await page.textContent('#runtime'), /2001\.2\.13/)
+    for (const label of ['植物魔法全能工具', '神话植物学', 'LibX', '5.0.14', '精妙核心', '精妙背包', '3.26.30.2331', '动态光源', '1.20.1.3']) {
+      assert.ok((await page.textContent('#runtime .forgeMods')).includes(label), label)
+    }
+    assert.ok(await pair.isDisabled())
+    await page.click('#runtime summary')
+    await page.evaluate(() => refresh(true))
+    assert.ok(await page.isVisible('#runtime details p'))
+    assert.match(await page.textContent('#runtime details'), /精妙背包/)
+    assert.match(await page.textContent('#runtime details'), /用这张床设重生点/)
+    assert.match(await page.textContent('#runtime details'), /mpmsg Moss_24 跟着我/)
+    assert.match(await page.textContent('#runtime details'), /副手拿火把/)
+    assert.match(await page.textContent('#runtime details'), /精灵凝聚板/)
+    assert.match(await page.textContent('#runtime'), /范围外 · 自动识别建筑/)
+    await page.evaluate(async () => { window.mock.state.state.home_protected = true; await refresh(true) })
+    assert.match(await page.textContent('#runtime'), /家园保护范围内/)
+    assert.match(await page.textContent('#runtime details'), /取消这里的保护/)
+    assert.ok(await page.isVisible('#runtime details p'))
+    await page.evaluate(() => window.scrollTo(0, 0))
+    for (const width of [1280, 840, 390, 320]) {
+      await page.setViewportSize({ width, height: 930 })
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, 'forge ' + width)
+      if (width === 390) await page.evaluate(() => { document.documentElement.dataset.theme = 'light' })
+      await shot('forge' + width)
+    }
     assert.deepEqual(errors, [])
-    console.log('9 sections, 10 widths, dark mode, history, goals, usage filters, CSV, errors, settings, safe rendering, plans, confirmation and stop passed.')
+    console.log('9 sections, 10 widths, Forge pairing, dark mode, history, goals, usage filters, CSV, errors, settings, safe rendering, plans, confirmation and stop passed.')
   } finally { await browser.close() }
 }
 run().catch(e => { console.error(e); process.exitCode = 1 })

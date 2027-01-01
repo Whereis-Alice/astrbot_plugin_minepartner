@@ -24,7 +24,7 @@ const items = ['oak_log', 'oak_planks', 'glass', 'cobblestone', 'stone_bricks', 
 const Item = require('prismarine-item')(version)
 const stacks = items.map(name => new Item(data.itemsByName[name].id, data.itemsByName[name].stackSize))
 const placed = new Map()
-let door, recordRoute = false
+let door, recordRoute = false, bedAck, bedX = 10, bedZ = 5
 function setDoor (open) {
   const Block = require('prismarine-block')(version)
   const { name, x, z } = door
@@ -150,8 +150,26 @@ server.on('playerJoin', client => {
   client.on('close_window', packet => { if (packet.windowId === 1) out({ closedTable: true }) })
   let hotbar = 0
   client.on('held_item_slot', packet => { hotbar = packet.slotId })
+  client.on('entity_action', packet => {
+    if (packet.actionId === 'stop_sleeping' || packet.actionId === 2) {
+      out({ woke: true })
+      client.write('animation', { entityId: 7, animation: 2 })
+    }
+  })
   client.on('block_place', packet => {
     const loc = packet.location
+    if (bedAck && loc.y === 64 && loc.z === bedZ && [bedX, bedX + 1].includes(loc.x)) {
+      out({ clickedBed: true, xSelf })
+      client.write('system_chat', {
+        content: JSON.stringify(bedAck === 'plain' ? { text: 'Respawn point set' } : { translate: 'block.minecraft.set_spawn' }),
+        isActionBar: false
+      })
+      if (bedAck === 'night') {
+        const key = data.entitiesByName.player.metadataKeys.indexOf('pose')
+        client.write('entity_metadata', { entityId: 7, metadata: [{ key, type: 'pose', value: 2 }] })
+      }
+      return
+    }
     if (door && loc.x === door.x && loc.z === door.z && [64, 65].includes(loc.y)) {
       out({ clickDoor: door.name, open: door.open })
       if (!door.denied && door.name !== 'iron_door') setTimeout(() => { if (peer) setDoor(!door.open) }, 220)
@@ -255,6 +273,21 @@ input.on('line', line => {
   const { op, text } = JSON.parse(line)
   if (!peer) return
   if (op === 'route') { recordRoute = true; return }
+  if (op === 'alex') {
+    return peer.write('entity_teleport', { entityId: 8, x: Number(text), y: 64, z: 5.5, yaw: 0, pitch: 0, onGround: true })
+  }
+  if (op === 'bed') {
+    const [mode, x0 = '10', z0 = '5'] = text.split(' ')
+    bedAck = mode
+    bedX = Number(x0)
+    bedZ = Number(z0)
+    const Block = require('prismarine-block')(version)
+    for (const [part, x] of [['foot', bedX], ['head', bedX + 1]]) {
+      const block = Block.fromProperties(data.blocksByName.white_bed.id, { facing: 'east', occupied: mode === 'taken', part }, 0)
+      peer.write('block_change', { location: new Vec3(x, 64, bedZ), type: block.stateId })
+    }
+    return
+  }
   if (op === 'door') {
     const [name, mode] = text.split(' ')
     door = { name, x: 10, z: 5, denied: mode === 'deny' }

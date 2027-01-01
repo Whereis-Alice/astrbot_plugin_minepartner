@@ -21,7 +21,7 @@ const icons = {
   rotate: 'M3 11a9 9 0 1 1 2 7M3 4v7h7'
 }
 const groups = {
-  server: 'transport auth host port username version view_distance relay_port paper_channel legacy_chat auto_connect reconnect',
+  server: 'transport forge_route auth host port username version view_distance relay_port paper_channel legacy_chat auto_connect reconnect',
   chat: 'private_public_mode',
   brain: 'alias persona worldtree_mode worldtree_visitors visitor_chat companion_mode autonomy_mode autonomy_interval followup_seconds followup_turns scene_interval scene_calls_hour max_calls_hour local_survival goal_assist chat_provider visitor_provider scene_provider autonomy_provider goal_provider plan_provider build_provider replan_provider model_timeout scene_timeout fallback_provider routine_fallback_provider max_reply_tokens history_lines memory_minutes allow_replan native_tool native_snapshot official_push',
   rules: 'follow_distance follow_memory retreat_hp max_range max_blocks auto_eat auto_defend allow_dig allow_build allow_path_dig allow_path_build allow_storage allow_commands confirm_commands command_mode command_types report_tasks log_days'
@@ -31,8 +31,8 @@ const replies = {
   whisper: '在公屏点名也能安排任务。旅伴会参考你的专属私聊记录，答复和任务结果只发游戏私信。只有点名的请求会进入 QQ 私聊记录。',
   visitor: '公屏点名只按访客聊天，关掉访客聊天后公屏不回复。想安排任务，请用 /msg 游戏名 跟着我。'
 }
-const options = { off: '关闭', follow: '跟随世界树设定和模型', context: '只用设定，保留模型分工', assist: '智能同行', survival: '自由生存', whitelist: '白名单', blacklist: '黑名单', quiet: '安静', natural: '自然', lively: '活跃', local: '本地引擎 · AstrBot 主机', connector: '内网连接器 · 电脑', offline: '离线账号', microsoft: '微软正版账号', tiny: '极小', short: '较小', normal: '普通' }
-const labels = { seek: '寻找目标', door: '安装门', hunt: '狩猎', nearby: '在身边', clear: '清理敌怪', retreat: '撤退', disengage: '脱战', revisit: '重访地点', contents: '查看箱子', store: '存入', take: '取出', smelt: '烧炼', jump: '跳跃', wait: '等待', face: '注视', pickup: '拾取', ride: '乘坐', dismount: '下车', wake: '起床', use: '使用物品', activate: '使用开关', interact: '交互', command: '发送指令', gear: '整备', equip: '装备', follow: '跟随', guard: '护卫', attack: '战斗', collect: '采集', place: '放置', go: '移动', build: '建造', design: '定制施工', give: '交付', craft: '合成', make: '连锁合成', prepare: '备料', eat: '进食', sleep: '睡眠', dig: '挖掘', come: '靠近', wave: '挥手', dance: '跳舞', fish: '钓鱼', look: '看向', tend: '农作' }
+const options = { off: '关闭', follow: '跟随世界树设定和模型', context: '只用设定，保留模型分工', assist: '智能同行', survival: '自由生存', whitelist: '白名单', blacklist: '黑名单', quiet: '安静', natural: '自然', lively: '活跃', local: '本地引擎 · AstrBot 主机', connector: '内网连接器 · 电脑', forge: 'Forge 1.20.1 · 服务端伙伴', offline: '离线账号', microsoft: '微软正版账号', tiny: '极小', short: '较小', normal: '普通' }
+const labels = { enter: '进屋', bedspawn: '设置重生点', seek: '寻找目标', door: '安装门', hunt: '狩猎', nearby: '在身边', clear: '清理敌怪', retreat: '撤退', disengage: '脱战', revisit: '重访地点', contents: '查看箱子', store: '存入', take: '取出', smelt: '烧炼', jump: '跳跃', wait: '等待', face: '注视', pickup: '拾取', ride: '乘坐', dismount: '下车', wake: '起床', use: '使用物品', activate: '使用开关', interact: '交互', command: '发送指令', gear: '整备', equip: '装备', follow: '跟随', guard: '护卫', attack: '战斗', collect: '采集', place: '放置', go: '移动', build: '建造', design: '定制施工', give: '交付', craft: '合成', make: '连锁合成', prepare: '备料', eat: '进食', sleep: '睡眠', dig: '挖掘', come: '靠近', wave: '挥手', dance: '跳舞', fish: '钓鱼', look: '看向', tend: '农作' }
 const blueprints = { cabin: '林间小屋', pavilion: '观景亭', camp: '营地', bridge: '木桥', tower: '瞭望塔', wall: '城墙' }
 labels.obtain = '备齐物资'
 labels.supply = '自动备齐建材'
@@ -84,13 +84,20 @@ function ask (title, message, confirm = '确认', secret = '') {
   $('dialogText').textContent = message
   $('confirm').textContent = confirm
   $('secret').value = secret
+  $('secret').rows = secret.includes('\n') ? 9 : 2
+  $('secret').setAttribute('aria-label', secret.includes('\n') ? 'Forge 配对配置' : '连接器密钥')
   $('secret').hidden = !secret
   $('cancel').hidden = Boolean(secret)
   $('dialog').showModal()
   if (secret) $('secret').select()
   return new Promise(resolve => {
-    $('dialog').onclose = () => { $('secret').value = ''; resolve(false) }
-    $('confirm').onclick = () => { resolve(true); $('dialog').close() }
+    let accepted = false
+    $('dialog').onclose = () => {
+      $('secret').value = ''
+      $('dialog').onclose = null
+      resolve(accepted)
+    }
+    $('confirm').onclick = () => { accepted = true; $('dialog').close() }
     $('cancel').onclick = () => $('dialog').close()
   })
 }
@@ -199,6 +206,45 @@ function renderForm (id) {
     }
     form.append(label)
   }
+  if (id === 'server') {
+    const field = key => form.elements.namedItem(key)
+    let original = [field('auth').value, field('version').value]
+    const note = el('small', '仅用于独立 Forge 1.20.1 服。游戏名须与服内角色一致。首次使用请先保存设置，再生成配对配置。', 'wide forgeNote')
+    form.prepend(note)
+    const toggleForge = () => {
+      const forge = field('transport').value === 'forge'
+      note.hidden = !forge
+      if (forge) {
+        const route = field('forge_route').value
+        note.textContent = {
+          pc: '电脑分别连接 AstrBot 和游戏服，无需家庭公网地址。保存后下载服主和电脑各自的配对文件。',
+          host: '由 AstrBot 所在主机直接连接游戏服。保存后下载服主的配对文件，加入时建立连接。',
+          reverse: '游戏服主动连接 AstrBot。需要从游戏服可达的 WSS 入口，同机可用回环地址。'
+        }[route]
+      }
+      const username = field('username').closest('label')
+      username.querySelector('span').textContent = forge ? '伙伴游戏名' : config.schema.username.description
+      username.querySelector('small').textContent = forge ? '自定 1–16 位字母、数字或下划线。同服名称不能重复，改名会使用另一份存档。' : config.schema.username.hint
+      field('forge_route').closest('label').hidden = !forge
+      field('relay_port').closest('label').hidden = forge && field('forge_route').value === 'host'
+      field('transport').closest('label').classList.toggle('wide', forge)
+      for (const key of ['auth', 'version', 'paper_channel', 'legacy_chat', 'view_distance']) {
+        field(key).closest('label').hidden = forge
+      }
+      if (forge) {
+        if (!field('auth').closest('label').dataset.forge) original = [field('auth').value, field('version').value]
+        field('auth').value = 'offline'
+        field('version').value = '1.20.1'
+      } else if (field('auth').closest('label').dataset.forge) {
+        field('auth').value = original[0]
+        field('version').value = original[1]
+      }
+      field('auth').closest('label').dataset.forge = forge ? '1' : ''
+    }
+    field('transport').addEventListener('change', toggleForge)
+    field('forge_route').addEventListener('change', toggleForge)
+    toggleForge()
+  }
   const save = el('button', preset ? '保存到列表' : '保存设置', 'solid')
   save.type = 'submit'
   const revert = btn(preset ? '取消编辑' : '还原', () => {
@@ -302,17 +348,105 @@ function renderProfiles (selected = '') {
   })
   picker.onchange = () => {
     const p = profiles[picker.value]
-    info.textContent = [serverTitle(p), p.username, p.version || '自动版本', options[p.transport]].join(' · ')
+    info.textContent = [serverTitle(p), p.username, p.version || '自动版本', p.transport === 'forge' ? routeName(p) : options[p.transport]].join(' · ')
     set.disabled = picker.value === current
     join.textContent = set.disabled ? '加入游戏' : '切换并加入'
   }
   picker.onchange()
   $('profiles').replaceChildren(div('profileInfo', picker, info), div('row actions', edit, remove, set, join))
 }
+let forgeUrl = '', forgeProfile = '', forgeView = ''
+function routeName (settings) {
+  return { host: 'Forge · 本机直连', pc: 'Forge · 电脑中转', reverse: 'Forge · 反向连接' }[settings.forge_route] || 'Forge'
+}
+
+function showPairFiles (files, name) {
+  const dialog = $('dialog')
+  const block = $('pairFiles')
+  const urls = []
+  const add = (filename, data, where) => {
+    const content = JSON.stringify(data, null, 2)
+    const url = URL.createObjectURL(new Blob([content], { type: 'application/json' }))
+    urls.push(url)
+    const save = el('a', '下载 ' + filename)
+    save.href = url
+    save.download = filename
+    const copy = btn('查看并复制', () => {
+      $('secret').value = content
+      $('secret').hidden = false
+      $('secret').rows = 6
+      $('secret').setAttribute('aria-label', filename)
+      $('secret').select()
+    }, 'link')
+    block.append(div('fileItem', el('p', where), div('row', save, copy)))
+  }
+  $('dialogTitle').textContent = name + ' 的配对文件'
+  $('dialogText').textContent = '关闭后将清空本页内容。文件含私钥，请分别保管。'
+  block.replaceChildren()
+  block.hidden = false
+  if (files.server) add('mp-server-' + name + '.json', files.server, '交给服主，放进 config/minepartner-bots/。同名旧文件只留一份，再执行 minepartner reload。')
+  if (files.pc) add('forge-pc-' + name + '.json', files.pc, '仅留在自己电脑。把文件拖到 Forge 连接器启动脚本上导入，再双击启动。请勿上传游戏服。')
+  $('secret').value = ''
+  $('secret').hidden = $('cancel').hidden = true
+  $('confirm').textContent = '已保存，关闭'
+  dialog.onclose = () => {
+    for (const url of urls) URL.revokeObjectURL(url)
+    $('secret').value = ''
+    block.replaceChildren()
+    block.hidden = true
+    dialog.onclose = null
+  }
+  $('confirm').onclick = () => dialog.close()
+  dialog.showModal()
+}
+
+async function pairGame (existing = false) {
+  if (dirty.has('server') || editingProfile) return toast('请先保存并选中要配对的服务器档案。', true)
+  const { revision, settings } = config
+  if (state.paired && !await ask(existing ? '重新导出电脑配置？' : '更换 ' + settings.username + ' 的配对？',
+    existing ? '旧电脑配对码会失效。游戏服文件保持不变。' : '需要替换游戏服的对应文件。其他伙伴不受影响。')) return
+  if (config.revision !== revision || config.settings.transport !== 'forge') return toast('服务器已切换，请重新生成。', true)
+  const result = await control(existing ? 'export_pc' : 'pair_forge')
+  if (result?.server || result?.pc) showPairFiles(result, settings.username)
+}
+async function pairForge () {
+  if (dirty.has('server')) return toast('请先保存服务器设置，再生成配置。', true)
+  const revision = config.revision
+  const raw = $('forgeUrl').value.trim()
+  let url
+  try {
+    url = new URL(raw)
+    if (!(url.protocol === 'wss:' || (url.protocol === 'ws:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))) ||
+        url.username || url.password || raw.includes('?') || raw.includes('#') || url.port === '0') throw new Error()
+  } catch { return toast('请填可从游戏服访问的 WSS 地址，例如 wss://mc.example.org/minepartner', true) }
+  if (url.pathname === '/') url.pathname = '/minepartner'
+  if (state.paired && !await ask('重新生成本服配置？', '当前 Forge 模组将断开。其他服务器档案和电脑连接器的密钥不变。')) return
+  if (config.revision !== revision || config.settings.transport !== 'forge') return toast('服务器已切换，请重新生成。', true)
+  const { host, port, username } = config.settings
+  const result = await control('rotate')
+  if (result?.token) {
+    const json = JSON.stringify({ url: url.href, host, port, username, token: result.token }, null, 2)
+    await ask('保存到 config/minepartner-forge.json', '整段复制到游戏服配置文件，再在服主控制台输入 minepartner reload。密钥只展示一次，请勿外传。', '已保存', json)
+  }
+}
 function renderRuntime () {
   const local = config.settings.transport === 'local'
   const root = $('runtime')
+  $('server').classList.toggle('forgeProfile', config.settings.transport === 'forge')
+  const profile = JSON.stringify([config.settings.transport, config.settings.forge_route, serverTitle(), config.settings.username])
+  if (forgeProfile !== profile) {
+    forgeUrl = ''
+    forgeView = ''
+    forgeProfile = profile
+  }
+  const view = JSON.stringify([state.paired, state.listening, state.connector, state.mod_version,
+    state.forge_actions, state.state?.forge, state.state?.home_protected, state.desired, state.login_error, config.settings.relay_port])
+  if (config.settings.transport === 'forge' && forgeView === view) return
+  const open = root.querySelector('details')?.open && Boolean(forgeView)
+  const previous = forgeView && root.querySelector('#forgeUrl')
+  const editing = document.activeElement === previous
   root.replaceChildren()
+  forgeView = ''
   let hint = ''
   if (local) {
     root.append(line('Node.js 22+', state.node ? '已找到运行时' : '未找到'), line('游戏依赖', state.dependencies ? '已安装' : '待安装'))
@@ -322,6 +456,83 @@ function renderRuntime () {
     button.disabled = state.installing || state.desired || !state.node
     root.append(el('p', state.install_message || '仅在加入游戏时启动引擎。'), button)
     if (!state.dependencies || !state.node) hint = '本地游戏引擎尚未就绪，请前往服务器设置完成安装。'
+  } else if (config.settings.transport === 'forge') {
+    forgeView = view
+    const pc = config.settings.forge_route === 'pc'
+    const direct = config.settings.forge_route === 'host'
+    const pending = !state.paired ? '尚未配对' : direct ? '加入时建立连接' : pc ? '等待电脑连接器' : '等待游戏服接入'
+    root.append(line('接入线路', routeName(config.settings)),
+      line(config.settings.username, state.connector ? '已接通 · ' + state.mod_version : pending))
+    if (!direct) root.append(line('回环端口', state.listening ? String(config.settings.relay_port) : '未监听'))
+    if (state.connector) {
+      const mods = state.state?.forge || {}
+      root.append(line('可执行动作', String(state.forge_actions?.length || 0) + ' 项'))
+      const home = state.state?.home_protected
+      if (typeof home === 'boolean') {
+        root.append(line('伙伴当前位置', home ? '家园保护范围内' : '范围外 · 自动识别建筑'))
+      }
+      if (mods.version) {
+        const list = div('forgeMods', line('Forge', mods.version), line('植物魔法', mods.botania || '未加载'), line('YSM', mods.ysm || '未检测到'))
+        root.append(list)
+        for (const [field, title] of Object.entries({
+          patchouli: '帕秋莉手册', curios: '饰品栏', aiotbotania: '植物魔法全能工具',
+          mythicbotany: '神话植物学', libx: 'LibX', sophisticatedbackpacks: '精妙背包', sophisticatedcore: '精妙核心',
+          ftbultimine: 'FTB Ultimine', ftblibrary: 'FTB Library', architectury: 'Architectury API',
+          dynamiclights: '动态光源', voicechat: '语音聊天', terralith: 'Terralith', ending: 'True Ending',
+          oreharvester: 'Ore Harvester', collective: 'Collective', veinminer: 'VeinMiner'
+        })) {
+          if (mods[field]) list.append(line(title, mods[field]))
+        }
+        root.append(el('p', '可查询 ' + mods.items + ' 种物品和 ' + mods.blocks + ' 种方块。皮肤以游戏内显示为准，伙伴使用文字交流。'))
+        const details = el('details')
+        details.open = Boolean(open)
+        details.append(el('summary', '查看本服支持的动作'), el('p', (state.forge_actions || []).map(k => labels[k] || k).join('、')))
+        if (state.forge_actions?.includes('enter') && state.forge_actions.includes('bedspawn')) {
+          details.append(el('p', '对我说「进屋」「跟着我进屋，然后找张床设重生点」。想指定床时，指着它说「用这张床设重生点」。'))
+          details.append(el('p', '同服有多个伙伴时，游戏内私信用 /mpmsg ' + config.settings.username + ' 跟着我，公屏用 !mp @' + config.settings.username + ' 进屋。'))
+        }
+        if (mods.dynamiclights) details.append(el('p', '说「副手拿火把」可以腾出主手挖矿或战斗。「收起副手火把」会把火把放回背包。副手已有物品时会保留原物。'))
+        if (mods.sophisticatedbackpacks) details.append(el('p', config.settings.allow_storage
+          ? '用 /mp backpacks 查看伙伴携带的精妙背包。仅列出包内物品，跳过链接背包。'
+          : '查看精妙背包前，请在规则中允许容器与物品交互。'))
+        if (mods.mythicbotany) details.append(el('p', '可查询精灵钢的材料及魔力用量，精灵凝聚板由玩家投料。'))
+        if (mods.aiotbotania) details.append(el('p', '采掘时会避开已开启范围模式的泰拉和精灵钢全能工具。'))
+        if (typeof home === 'boolean') details.append(el('p', '在家里对伙伴说「保护这里 16 格」，以你绑定角色的站位为中心。说「查看这里的保护」或「取消这里的保护」管理自己的标记。指定拆除和定点施工仍可用。'))
+        root.append(details)
+        if (mods.ftbultimine) root.append(el('p', '玩家连锁挖矿需要客户端同步安装 FTB Ultimine、FTB Library 和 Architectury API。伙伴沿矿脉逐块采掘。', 'forgeNote'))
+      }
+    }
+    if (pc || direct) {
+      root.append(el('p', pc ? '电脑主动连接游戏服和 AstrBot。玩家退出游戏后，保持电脑连接器运行即可。' : '加入时由 AstrBot 直接连接游戏端口，无需电脑连接器。'))
+      root.append(el('p', '需要服务端伙伴 0.1.2+ 和支持透传的游戏端口。每位伙伴用不同游戏名，分别生成配对。同名切换这两条线路可复用服端文件。', 'forgeNote'))
+      const pair = btn(state.paired ? '重新配对' : '生成配对文件', () => pairGame(), 'compact')
+      pair.disabled = state.desired || (pc && !state.listening) || !!state.login_error
+      const row = div('row', pair)
+      if (pc && state.paired) {
+        const download = btn('重新导出电脑配置', () => pairGame(true), 'link')
+        download.disabled = pair.disabled
+        row.append(download)
+      }
+      root.append(row)
+      if (state.desired) root.append(el('small', '先离开游戏，再更改配对。', 'forgeHelp'))
+      if (!state.paired) hint = '请生成配对文件，服主为每个伙伴安装一份服务端配置。'
+      else if (pc && !state.connector) hint = '等待 Forge 电脑连接器。玩家客户端可以关闭。'
+      else if (direct && !state.connector && state.desired) hint = state.reason
+    } else {
+      root.append(el('p', '将伙伴 JAR 放入游戏服 mods。填写该服能访问的 WSS 地址，反向代理至 AstrBot 的回环端口和 /minepartner。'))
+      const input = previous || el('input')
+      Object.assign(input, { id: 'forgeUrl', type: 'url', value: forgeUrl, placeholder: 'wss://域名/minepartner', autocomplete: 'off' })
+      input.setAttribute('aria-label', 'AstrBot 连接器 WSS 地址')
+      input.oninput = () => { forgeUrl = input.value }
+      const pair = btn(state.paired ? '重新生成本服配置' : '生成本服配对配置', pairForge, 'compact')
+      pair.disabled = state.desired || !state.listening || !!state.login_error
+      const form = el('label', 'AstrBot 连接器地址', 'forgeAddress')
+      form.append(input)
+      root.append(form, pair)
+      if (editing) input.focus({ preventScroll: true })
+      if (state.desired) root.append(el('small', '请先离开游戏，再重新生成配置。', 'forgeHelp'))
+      if (!state.connector) hint = state.paired ? '等待 Forge 模组接入。可在游戏服控制台输入 minepartner status 查看状态。' : '在服务器设置中生成本服配对配置。'
+    }
   } else {
     root.append(line('回环端口', state.listening ? String(config.settings.relay_port) : '未监听'), line('连接器', state.connector ? '已连接' : '等待设备'))
     const rotate = btn(state.paired ? '轮换连接器密钥' : '生成连接器密钥', async () => {
